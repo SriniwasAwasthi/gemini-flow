@@ -54,6 +54,8 @@ Rules:
 class OllamaEngine:
     _instance = None
     _is_available: Optional[bool] = None
+    _last_probe_ts: float = 0.0
+    _probe_ttl_sec: float = 30.0
     _default_model: str = "llama3.2:1b"
     _FAST_MODELS = [
         "llama3.2:1b",
@@ -124,16 +126,26 @@ class OllamaEngine:
         return False
 
     @classmethod
-    def is_available(cls, timeout: float = 0.5) -> bool:
-        """Quickly checks if the Ollama daemon is running at localhost:11434."""
+    def is_available(cls, timeout: float = 0.5, force_refresh: bool = False) -> bool:
+        """Quickly checks if the Ollama daemon is running at localhost:11434 with TTL caching."""
+        now = time.monotonic()
+        if (
+            not force_refresh
+            and cls._is_available is not None
+            and cls._last_probe_ts > 0.0
+            and (now - cls._last_probe_ts) < cls._probe_ttl_sec
+        ):
+            return cls._is_available
         try:
             req = urllib.request.Request(OLLAMA_TAGS_URL, headers={"User-Agent": "GeminiFlow"})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 if resp.status == 200:
                     cls._is_available = True
+                    cls._last_probe_ts = now
                     return True
         except Exception:
             cls._is_available = False
+            cls._last_probe_ts = now
         return False
 
     @classmethod

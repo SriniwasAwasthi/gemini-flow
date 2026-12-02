@@ -615,7 +615,8 @@ class AppIntelligenceManager:
             ide_project=ide_info["project"]
         )
 
-    def get_prompt_directives(self, context: AppContext) -> str:
+    @staticmethod
+    def get_prompt_directives(context: AppContext) -> str:
         """Returns the system prompt block representing application context."""
         res = (
             f"\n\nActive Application Context ({context.icon} {context.app_name} - {context.category.upper()}):\n"

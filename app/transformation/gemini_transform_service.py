@@ -128,6 +128,31 @@ CORE EDITING RULES:
 """
 
 
+STRICT_VERBATIM_POLISH_PROMPT = """You are a Strict-Verbatim Speech-to-Text Grammar & Punctuation Engine.
+TASK:
+Polish the provided speech-to-text transcript so it has 100% accurate grammar, punctuation, capitalization, and verb tenses while keeping the speaker's exact words verbatim.
+
+NON-NEGOTIABLE RULES:
+1. ZERO PARAPHRASING OR SYNONYM SUBSTITUTION:
+   - Keep EVERY spoken noun, verb, adjective, adverb, number, date, currency, proper noun, and technical term verbatim.
+   - NEVER rephrase sentences, NEVER elevate vocabulary into synonyms, and NEVER summarize or omit details.
+2. ALL 12 ENGLISH TENSES & SUBJECT-VERB AGREEMENT:
+   - Fix subject-verb agreement and verb tense consistency across all 12 English tenses strictly matching the speaker's intended timeline.
+   - Correct subtle ASR tense/auxiliary slips (e.g., "yesterday I walk" -> "yesterday I walked", "he don't" -> "he doesn't") without changing the verb itself.
+3. PUNCTUATION & CAPITALIZATION:
+   - Add natural commas at clause pauses, periods at terminal clauses, question marks on interrogatives, apostrophes, and proper capitalization.
+   - Honor spoken punctuation commands (e.g., "comma", "period", "question mark", "new line", "new paragraph") unless context shows the speaker is talking about punctuation.
+4. FILLER REMOVAL & EXPLICIT COMPOUND SELF-CORRECTIONS:
+   - Remove ONLY hesitation fillers ("um", "uh", "ah", "er", hesitation "like") and stuttered word repetitions ("I I went" -> "I went").
+   - Resolve ONLY explicit compound self-corrections ("no, wait", "sorry, wait", "or actually", "I mean", "correction") by keeping the corrected final statement. NEVER treat standalone "no" or "actually" as deletion triggers.
+5. PLACEHOLDER & CODE PRESERVATION:
+   - Preserve all __SNIPPET_PLACEHOLDER_<idx>__ tokens character-for-character.
+   - When code_context=True, preserve camelCase, snake_case, CLI flags, URLs, ports, and file paths verbatim and do NOT strip trailing periods or rewrite prose.
+6. ZERO PREAMBLE:
+   - Output ONLY the finalized verbatim text with zero commentary, zero quotes, and zero markdown fences.
+"""
+
+
 META_PROMPT_SYSTEM_INSTRUCTION = """You are a Principal AI Prompt Architect.
 Transform the user's raw thoughts, notes, or technical requirements into a high-precision, context-aware, production-ready structured AI prompt using exact XML section tags.
 
@@ -172,7 +197,7 @@ class GeminiTransformService:
     """
 
     CONNECT_TIMEOUT: float = 2.0
-    READ_TIMEOUT: float = 35.0
+    READ_TIMEOUT: float = 6.0
 
     _groq_invalid_keys: set = set()
     _gemini_invalid_keys: set = set()
@@ -325,21 +350,22 @@ class GeminiTransformService:
         return (response.text or f"HTTP {response.status_code}")[:240]
 
     def get_groq_api_key(self) -> str:
-        """Resolves configured Groq API key."""
+        """Resolves configured Groq API key cleanly without leaking host env vars over isolated configs."""
         if self.config_manager is not None:
             try:
-                k = self.config_manager.get("groq_api_key") or os.environ.get("GROQ_API_KEY", "")
-                if k:
-                    return str(k).strip()
+                if hasattr(self.config_manager, "get_groq_api_key"):
+                    return str(self.config_manager.get_groq_api_key() or "").strip()
+                k = self.config_manager.get("groq_api_key", "")
+                return str(k or "").strip()
             except Exception:
-                pass
+                return ""
         return str(os.environ.get("GROQ_API_KEY", "")).strip()
 
     def _invoke_groq(
         self,
         system_instruction: str,
         user_content: str,
-        temperature: float = 0.1,
+        temperature: float = 0.0,
         max_tokens: int = 4096,
         preserve_fences: bool = False,
         start_time: float = 0.0,
@@ -404,7 +430,7 @@ class GeminiTransformService:
         self,
         system_instruction: str,
         user_content: str,
-        temperature: float = 0.2,
+        temperature: float = 0.0,
         max_tokens: int = 4096,
         api_key_override: str = "",
         preserve_fences: bool = False,
@@ -463,7 +489,7 @@ class GeminiTransformService:
             },
         }
         if system_instruction and system_instruction.strip():
-            base_body["systemInstruction"] = {
+            base_body["system_instruction"] = {
                 "parts": [{"text": system_instruction.strip()}]
             }
 
@@ -489,8 +515,8 @@ class GeminiTransformService:
                 "generationConfig": dict(base_body["generationConfig"]),
                 "store": False,
             }
-            if "systemInstruction" in base_body:
-                req_body["systemInstruction"] = base_body["systemInstruction"]
+            if "system_instruction" in base_body:
+                req_body["system_instruction"] = base_body["system_instruction"]
             # Minimize thinking overhead for fast, deterministic sub-second transforms
             low_model = model_name.lower()
             if any(v in low_model for v in ("2.5", "3.0", "3.5", "3.7", "3.8")) and "pro" not in low_model:
@@ -636,6 +662,9 @@ class GeminiTransformService:
             res = _invoke_model(model_name)
             if res is not None:
                 return res
+            if last_err_type == "NETWORK_ERROR":
+                # All Gemini models share the same host; don't burn time looping over 4 more models
+                break
 
         # Pass 2: Dynamic ListModels discovery if all static candidates returned 404 or hit daily RPD exhaustion
         if last_err_type == "MODEL_NOT_FOUND" or (last_err_type == "RATE_LIMITED" and not transient_models):
@@ -655,13 +684,12 @@ class GeminiTransformService:
                     if res is not None:
                         return res
 
-        # Pass 4: Recover from brief DNS / socket blips without failing immediately
+        # Pass 4: Quick single retry for brief socket blips without blocking sub-second latency
         if network_models and not transient_models:
-            for net_backoff in (2.0, 5.0):
-                time.sleep(net_backoff)
-                res = _invoke_model(network_models[0])
-                if res is not None:
-                    return res
+            time.sleep(0.2)
+            res = _invoke_model(network_models[0])
+            if res is not None:
+                return res
 
         self.last_error = last_err_msg
         return GeminiTransformResult(
@@ -821,7 +849,7 @@ class GeminiTransformService:
         res = self.generate(
             system_instruction=sys_prompt,
             user_content=text,
-            temperature=0.1,
+            temperature=0.0,
             max_tokens=4096,
             api_key_override=api_key_override,
         )
@@ -845,30 +873,136 @@ class GeminiTransformService:
 
         return res
 
+    def polish_strict_verbatim(
+        self,
+        text: str,
+        app_context: Optional[Dict[str, str]] = None,
+        writing_style: str = "Formal",
+        is_code_context: bool = False,
+        cleanup_level: str = "light",
+        api_key_override: str = "",
+    ) -> GeminiTransformResult:
+        """
+        Strict-Verbatim Tier-2 LLM Polish:
+        Fixes grammar, punctuation, capitalization, and all 12 verb tenses
+        with zero paraphrasing, stateless store=false, and thinking disabled.
+        Validates that all required terms, numbers, and __SNIPPET_PLACEHOLDER_<idx>__
+        sentinels remain intact before accepting the result.
+        """
+        if not text or not text.strip():
+            return GeminiTransformResult(success=True, text="", model_used="bypass")
+
+        sys_prompt = STRICT_VERBATIM_POLISH_PROMPT
+        ctx_items = [f"cleanup_level={cleanup_level}", f"writing_style={writing_style}", f"code_context={bool(is_code_context)}"]
+        if app_context and isinstance(app_context, dict):
+            app_name = app_context.get("app_name") or ""
+            cat = app_context.get("category") or ""
+            custom_vocab = app_context.get("custom_vocab") or ""
+            if app_name:
+                ctx_items.append(f"app={app_name}")
+            if cat:
+                ctx_items.append(f"category={cat}")
+            if custom_vocab:
+                ctx_items.append(f"protected_vocabulary='{custom_vocab[:150]}'")
+        sys_prompt += f"\n\nContext: {', '.join(ctx_items)}."
+
+        res = self.generate(
+            system_instruction=sys_prompt,
+            user_content=text,
+            temperature=0.0,
+            max_tokens=4096,
+            api_key_override=api_key_override,
+        )
+
+        if res.success and res.text:
+            candidate = res.text.strip()
+            # Guard 1: All __SNIPPET_PLACEHOLDER_<idx>__ tokens must survive verbatim
+            orig_placeholders = re.findall(r'__SNIPPET_PLACEHOLDER_\d+__', text)
+            missing_ph = [ph for ph in orig_placeholders if ph not in candidate]
+            # Guard 2: Required numbers, identifiers, and capitalized entities must not be dropped
+            req_terms = self._extract_required_terms(text)
+            missing_terms = self._find_missing_terms(req_terms, candidate)
+            if missing_ph or missing_terms:
+                logger.warning(
+                    f"[STRICT VERBATIM GUARD] Rejected LLM rewrite due to dropped tokens: "
+                    f"placeholders={missing_ph}, terms={missing_terms}"
+                )
+                return GeminiTransformResult(
+                    success=False,
+                    model_used=res.model_used,
+                    error_type="TERM_FIDELITY_MISMATCH",
+                    error_message=f"Dropped required tokens: {missing_ph + missing_terms}",
+                    latency_seconds=res.latency_seconds,
+                )
+            return res
+
+        return res
+
     @staticmethod
     def _extract_required_terms(raw_text: str) -> List[str]:
-        """Extract explicit library/framework names, acronyms, and capitalized entities that must not be dropped."""
+        """Extract explicit library/framework names, acronyms, capitalized entities, and numeric/currency/percentage tokens that must not be dropped."""
+        text_for_req = raw_text or ""
+        # Exempt tokens immediately preceding explicit compound self-correction cues (e.g. "no, wait", "sorry, wait", "or actually", "i mean", "correction")
+        # Never treat standalone "no" or "actually" as retraction cues.
+        cue_re = re.compile(
+            r'\b(?:no,?\s+wait|sorry,?\s+wait|oh,?\s+wait|or\s+actually|i\s+mean|correction)\b',
+            re.IGNORECASE,
+        )
+        matches = list(cue_re.finditer(text_for_req))
+        if matches:
+            kept_parts: List[str] = []
+            cursor = 0
+            for m in matches:
+                pre = text_for_req[cursor:m.start()]
+                # Trim only back to the nearest sentence/clause boundary or last ~5 words before the cue
+                clause_cut = max(pre.rfind("."), pre.rfind("!"), pre.rfind("?"), pre.rfind(";"), pre.rfind("\n"))
+                if clause_cut >= 0:
+                    kept_parts.append(pre[: clause_cut + 1])
+                else:
+                    # Keep prefix words earlier than the local retracted phrase (~5 words before cue)
+                    words = list(re.finditer(r'\S+', pre))
+                    if len(words) > 5:
+                        kept_parts.append(pre[: words[-5].start()])
+                cursor = m.end()
+            kept_parts.append(text_for_req[cursor:])
+            text_for_req = " ".join(kept_parts)
+
         terms: List[str] = []
         seen = set()
         skip_compounds = {"e-commerce", "login/register", "beginner-friendly", "cross-validation", "production-ready", "real-time"}
         for tok in re.findall(
-            r'[A-Za-z0-9_]+(?:[./-][A-Za-z0-9_]+)+|\b[A-Za-z0-9_]*[A-Z][a-z0-9_]+[A-Z][A-Za-z0-9_]*\b|\b[A-Z]{2,}[A-Za-z0-9]*\b',
-            raw_text or "",
+            r'[$₹€£¥]\s?\d[\d,]*(?:\.\d+)?%?|\b\d+(?:[.,]\d+)*(?:%|k\b|m\b|b\b|ms\b|s\b|x\b)?|[A-Za-z0-9_]+(?:[./-][A-Za-z0-9_]+)+|\b[A-Za-z0-9_]*[A-Z][a-z0-9_]+[A-Z][A-Za-z0-9_]*\b|\b[A-Z]{2,}[A-Za-z0-9]*\b',
+            text_for_req,
         ):
             clean = tok.strip(".,:;()[]{}")
             low = clean.lower()
-            if len(low) >= 2 and low not in seen and low not in skip_compounds:
+            min_len = 1 if clean.isdigit() else 2
+            if len(low) >= min_len and low not in seen and low not in skip_compounds:
                 seen.add(low)
                 terms.append(clean)
 
         skip_words = {
             "home", "product", "listing", "details", "shopping", "cart", "login", "register",
             "checkout", "tech", "stack", "build", "create", "using", "page", "make", "write",
-            "pipeline", "service", "website", "app", "with", "for", "and",
+            "pipeline", "service", "website", "app", "with", "for", "and", "the", "this", "that",
+            "these", "those", "we", "you", "they", "it", "he", "she", "i", "my", "your", "our",
+            "their", "his", "her", "its", "need", "must", "should", "would", "could", "can",
+            "may", "might", "shall", "will", "do", "does", "did", "have", "has", "had", "is",
+            "are", "was", "were", "be", "been", "being", "please", "ensure", "check", "note",
+            "first", "second", "third", "finally", "next", "also", "just", "then", "now",
+            "here", "there", "if", "because", "as", "until", "while", "of", "at", "by", "from",
+            "to", "up", "down", "in", "out", "on", "off", "over", "under", "again", "further",
+            "what", "which", "who", "whom", "whose", "where", "when", "why", "how", "all",
+            "each", "every", "both", "few", "more", "most", "other", "some", "such", "no",
+            "nor", "not", "only", "own", "same", "so", "than", "too", "very", "support", "add",
         }
-        for idx, tok in enumerate(re.findall(r'\b[A-Z][a-zA-Z0-9_]+\b', raw_text or "")):
-            if idx == 0:
+        for m in re.finditer(r'\b[A-Z][a-zA-Z0-9_]+\b', text_for_req):
+            if m.start() == 0:
                 continue
+            pre_gap = text_for_req[:m.start()]
+            if pre_gap.rstrip().endswith((".", "!", "?", ":", "\n")):
+                continue
+            tok = m.group(0)
             low = tok.lower()
             if low not in seen and low not in skip_words:
                 seen.add(low)
@@ -1023,7 +1157,7 @@ class GeminiTransformService:
             "create_github_pr",
             "create_task",
         )
-        temperature = float(getattr(cmd, "default_temperature", 0.2))
+        temperature = 0.0
         max_tokens = int(getattr(cmd, "max_tokens", 2048))
 
         res = self.generate(
@@ -1037,17 +1171,23 @@ class GeminiTransformService:
         if not res.success:
             try:
                 from app.transformation.transform_engine import TransformEngine
-                prompt_res = TransformEngine.convert_to_prompt(raw_thoughts)
-                if prompt_res and prompt_res.strip():
-                    self.last_model_used = "offline-prompt-architect"
-                    return GeminiTransformResult(
-                        success=True,
-                        text=prompt_res.strip(),
-                        model_used="offline-prompt-architect",
-                        latency_seconds=res.latency_seconds,
-                    )
+                fallback_text = TransformEngine.transform_text(clean_payload)
+                if fallback_text:
+                    if getattr(cmd, "validator", None):
+                        val_res = cmd.validator(clean_payload, fallback_text)
+                        is_valid = bool(val_res[0]) if isinstance(val_res, tuple) else bool(val_res)
+                    else:
+                        is_valid = True
+                    if is_valid:
+                        self.last_model_used = "offline-transform-engine"
+                        return GeminiTransformResult(
+                            success=True,
+                            text=fallback_text.strip(),
+                            model_used="offline-transform-engine",
+                            latency_seconds=res.latency_seconds,
+                        )
             except Exception as e:
-                logger.debug(f"Offline prompt fallback note: {e}")
+                logger.debug(f"Offline transform fallback note: {e}")
             return res
 
         validator: Optional[Callable[[str, str], bool]] = getattr(cmd, "validator", None)

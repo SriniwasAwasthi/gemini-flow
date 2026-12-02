@@ -495,19 +495,22 @@ class HotkeyManager:
                         threading.Thread(target=self.on_cancel, daemon=True, name="HotkeyCancelThread").start()
                     return
 
-            # 2. Prompt enhancement hotkey check
+            # 2. Prompt enhancement hotkey check (ignore OS key-repeat while held)
             if self.prompt_hotkey_str and self._check_match(self.prompt_hotkey_str):
-                self._handle_prompt_trigger(source="pynput_hook")
+                if not self._prompt_hotkey_active:
+                    self._handle_prompt_trigger(source="pynput_hook")
                 return
 
-            # 3. Universal text transformation hotkey check
+            # 3. Universal text transformation hotkey check (ignore OS key-repeat while held)
             if self.transform_hotkey_str and self._check_match(self.transform_hotkey_str):
-                self._handle_transform_trigger(source="pynput_hook")
+                if not self._transform_hotkey_active:
+                    self._handle_transform_trigger(source="pynput_hook")
                 return
 
-            # 4. Main Dictation hotkey check
+            # 4. Main Dictation hotkey check (ignore OS key-repeat while held)
             if self._check_match(self.hotkey_str):
-                self._handle_main_trigger(source="pynput_hook")
+                if not self._main_hotkey_active:
+                    self._handle_main_trigger(source="pynput_hook")
 
     def _on_key_release(self, key):
         with self._lock:

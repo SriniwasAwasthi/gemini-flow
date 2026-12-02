@@ -2707,28 +2707,6 @@ class SettingsDialog(QDialog):
         if hasattr(self, '_debounce_save_timer') and self._debounce_save_timer:
             self._debounce_save_timer.start()
 
-    def _poll_live_updates(self):
-        """Polls for background history/config changes and updates UI safely."""
-        try:
-            history = self.config.get_history()
-            cur_len = len(history)
-            top_id = history[0].get("id") if history else ""
-            if cur_len != self._last_history_len or top_id != self._last_top_id:
-                self._last_history_len = cur_len
-                self._last_top_id = top_id
-                self._refresh_history()
-                self._refresh_cost_stats()
-        except Exception as e:
-            logger.debug(f"Live poll update skipped: {e}")
-
-    def notify_history_changed(self):
-        """Called immediately when a new dictation/transform completes."""
-        try:
-            self._refresh_history()
-            self._refresh_cost_stats()
-        except Exception as e:
-            logger.debug(f"Notify history change error: {e}")
-
     def _create_hero_banner(self, icon: str, title: str, subtitle: str, quote: str = "", quote_icon: str = "✦") -> QFrame:
         banner = QFrame(self)
         banner.setObjectName("tabHeroBanner")
@@ -2785,6 +2763,9 @@ class SettingsDialog(QDialog):
         except Exception as e:
             logger.debug(f"Could not persist theme_mode: {e}")
         self._apply_theme()
+        if self.main_app and hasattr(self.main_app, "hud") and self.main_app.hud:
+            if hasattr(self.main_app.hud, "set_theme"):
+                self.main_app.hud.set_theme(self.theme_mode)
 
     def _apply_theme(self):
         is_light = (self.theme_mode == "light")
@@ -4541,11 +4522,11 @@ class SettingsDialog(QDialog):
         cx_layout.addWidget(caret_desc)
 
         # 3. Auto-Learning Dictionary Checkbox
-        self.cb_auto_learner = QCheckBox("💡 Passive Auto-Learning Dictionary (5-second Keystroke Monitor)", context_card)
+        self.cb_auto_learner = QCheckBox("💡 Passive Auto-Learning Dictionary (Smart Correction Monitor)", context_card)
         self.cb_auto_learner.setStyleSheet("font-weight: 600; font-size: 13px; color: #A855F7;")
         cx_layout.addWidget(self.cb_auto_learner)
 
-        al_desc = QLabel("   Passively detects manual word corrections and backspaces immediately after pasting, automatically registering phonetic pairs into the custom dictionary.", context_card)
+        al_desc = QLabel("   Passively detects manual word corrections (backspaces, selection overwrites, or edits) immediately after pasting and registers them into your Custom Dictionary & Vocabulary Engine.", context_card)
         al_desc.setObjectName("descLabel")
         al_desc.setStyleSheet("font-size: 11px; margin-bottom: 4px;")
         al_desc.setWordWrap(True)
@@ -4816,6 +4797,12 @@ class SettingsDialog(QDialog):
         self.btn_delete_dict.setObjectName("dangerBtn")
         self.btn_delete_dict.clicked.connect(self._delete_dict_entry)
         action_box.addWidget(self.btn_delete_dict)
+
+        self.btn_undo_auto_learn = QPushButton("↩️ Undo Last Learned", self)
+        self.btn_undo_auto_learn.setObjectName("secondaryBtn")
+        self.btn_undo_auto_learn.setToolTip("Revert the most recent word automatically learned after dictation")
+        self.btn_undo_auto_learn.clicked.connect(self._undo_last_auto_learned)
+        action_box.addWidget(self.btn_undo_auto_learn)
 
         self.dict_selection_info = QLabel("", self)
         self.dict_selection_info.setStyleSheet("color: #38BDF8; font-weight: 600; font-size: 13px; padding-left: 8px;")
@@ -6399,6 +6386,25 @@ class SettingsDialog(QDialog):
         self._refresh_history()
         self._refresh_cost_stats()
 
+    def notify_dictionary_changed(self):
+        """Called live on the Qt UI thread when AutoLearner adds or reverts a correction pair."""
+        try:
+            if hasattr(self, "dict_table") and self.dict_table is not None:
+                self._refresh_dictionary()
+                if hasattr(self, "dict_search") and self.dict_search and self.dict_search.text():
+                    self._filter_dictionary(self.dict_search.text())
+        except Exception as e:
+            logger.debug(f"Notify dictionary refresh error: {e}")
+        try:
+            if hasattr(self, "vocab_table") and self.vocab_table is not None:
+                self._refresh_vocab_table()
+                if hasattr(self, "vocab_search") and self.vocab_search and self.vocab_search.text():
+                    self._filter_vocab_table(self.vocab_search.text())
+            if hasattr(self, "vocab_test_input") and self.vocab_test_input is not None:
+                self._on_vocab_test_changed(self.vocab_test_input.text())
+        except Exception as e:
+            logger.debug(f"Notify vocab refresh error: {e}")
+
     def _poll_live_updates(self):
         """Polls for background file changes every 2.5s to update UI automatically without restart."""
         from ..config import HISTORY_FILE, CONFIG_FILE
@@ -6475,10 +6481,26 @@ class SettingsDialog(QDialog):
         dlg = DictEditDialog(parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             data = dlg.get_data()
-            dictionary = self.config.get_dictionary()
-            dictionary.append(data)
-            self.config.set_dictionary(dictionary)
-            self._refresh_dictionary()
+            sp = (data.get("spoken") or "").strip()
+            rep = (data.get("replacement") or "").strip()
+            if sp and rep:
+                old_rep = next(
+                    (
+                        (d.get("replacement") or "").strip()
+                        for d in (self.config.get_dictionary() or [])
+                        if isinstance(d, dict) and (d.get("spoken") or "").strip().lower() == sp.lower()
+                    ),
+                    "",
+                )
+                self.config.add_dictionary_pair(sp, rep)
+                try:
+                    ve = VocabularyEngine.get_instance()
+                    if old_rep and old_rep.lower() != rep.lower():
+                        ve.remove_pair(sp, old_rep)
+                    ve.add_pair(sp, rep)
+                except Exception:
+                    pass
+                self.notify_dictionary_changed()
 
     def _edit_dict_entry(self):
         row = self.dict_table.currentRow()
@@ -6492,11 +6514,24 @@ class SettingsDialog(QDialog):
         if actual_idx >= len(dictionary):
             return
         entry = dictionary[actual_idx]
-        dlg = DictEditDialog(spoken=entry.get("spoken", ""), replacement=entry.get("replacement", ""), parent=self)
+        old_sp = (entry.get("spoken") or "").strip() if isinstance(entry, dict) else ""
+        old_rep = (entry.get("replacement") or "").strip() if isinstance(entry, dict) else ""
+        dlg = DictEditDialog(spoken=old_sp, replacement=old_rep, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            dictionary[actual_idx] = dlg.get_data()
+            new_data = dlg.get_data()
+            dictionary[actual_idx] = new_data
             self.config.set_dictionary(dictionary)
-            self._refresh_dictionary()
+            try:
+                ve = VocabularyEngine.get_instance()
+                new_sp = (new_data.get("spoken") or "").strip()
+                new_rep = (new_data.get("replacement") or "").strip()
+                if old_sp and old_rep and (old_sp.lower() != new_sp.lower() or old_rep.lower() != new_rep.lower()):
+                    ve.remove_pair(old_sp, old_rep)
+                if new_sp and new_rep:
+                    ve.add_pair(new_sp, new_rep)
+            except Exception:
+                pass
+            self.notify_dictionary_changed()
 
     def _delete_dict_entry(self):
         row = self.dict_table.currentRow()
@@ -6508,9 +6543,31 @@ class SettingsDialog(QDialog):
             actual_idx = row
         dictionary = self.config.get_dictionary()
         if actual_idx < len(dictionary):
-            dictionary.pop(actual_idx)
+            removed_entry = dictionary.pop(actual_idx)
             self.config.set_dictionary(dictionary)
-            self._refresh_dictionary()
+            if isinstance(removed_entry, dict):
+                sp = (removed_entry.get("spoken") or "").strip()
+                rep = (removed_entry.get("replacement") or "").strip()
+                if sp and rep:
+                    try:
+                        VocabularyEngine.get_instance().remove_pair(sp, rep)
+                    except Exception:
+                        pass
+            self.notify_dictionary_changed()
+
+    def _undo_last_auto_learned(self):
+        try:
+            from ..vocabulary.auto_learner import AutoLearner
+            pair = getattr(AutoLearner, "_last_learned_pair", None)
+            if AutoLearner.undo_last_learned(self.config):
+                self.notify_dictionary_changed()
+                if hasattr(self, "dict_selection_info") and self.dict_selection_info and pair:
+                    self.dict_selection_info.setText(f"Reverted auto-learned: \"{pair[0]}\" ➔ \"{pair[1]}\"")
+            else:
+                if hasattr(self, "dict_selection_info") and self.dict_selection_info:
+                    self.dict_selection_info.setText("No recent auto-learned word to undo.")
+        except Exception as e:
+            logger.debug(f"Undo last auto-learned note: {e}")
 
     # --- Quick Text (Snippets) Management ---
     def _refresh_snippets(self):
@@ -7501,6 +7558,28 @@ class SettingsDialog(QDialog):
         trans_inter = self.transform_hotkey_btn.internal_str
         recover_disp = getattr(self, "recover_hotkey_btn", None).display_str if hasattr(self, "recover_hotkey_btn") else "Shift + Alt + Z"
         recover_inter = getattr(self, "recover_hotkey_btn", None).internal_str if hasattr(self, "recover_hotkey_btn") else "<shift>+<alt>+z"
+
+        # Hotkey conflict detection across all configured shortcuts
+        assigned_hotkeys = [
+            ("Main Dictation", hotkey_inter, hotkey_disp),
+            ("AI Prompt Transformation", prompt_inter, prompt_disp),
+            ("Universal Text Transformation", trans_inter, trans_disp),
+            ("Paste Last Transcript", recover_inter, recover_disp),
+        ]
+        seen_hk: Dict[str, str] = {}
+        for label, hk_int, hk_dsp in assigned_hotkeys:
+            norm_hk = (hk_int or "").strip().lower()
+            if not norm_hk:
+                continue
+            if norm_hk in seen_hk:
+                QMessageBox.warning(
+                    self,
+                    "Hotkey Conflict Detected",
+                    f"Shortcut '{hk_dsp}' is assigned to both '{seen_hk[norm_hk]}' and '{label}'.\n"
+                    "Please choose distinct shortcuts before saving."
+                )
+                return
+            seen_hk[norm_hk] = label
 
         preset = self.config.get("mode_preset", "clean_dictation")
         custom_prompt = self.custom_prompt_edit.toPlainText().strip()

@@ -200,7 +200,7 @@ class GeminiEngine:
         if not wav_bytes or len(wav_bytes) < 800:
             return False, "Audio is too short or empty."
 
-# Check if user explicitly chose offline mode, or if API key is not configured
+        # Check if user explicitly chose offline mode, or if API key is not configured
         # Check if user selected Groq Whisper Turbo for ultra-fast LPU processing
         if "groq" in str(self.model_name).lower():
             logger.info("Executing ultra-low latency Groq Whisper Turbo pipeline (< 0.25s)...")
@@ -648,11 +648,11 @@ class GeminiEngine:
                         full_text = "".join([self._extract_part_text(p) for p in parts])
                         cleaned_text = self._clean_output(full_text)
                         if cleaned_text:
-                            try:
-                                from app.intelligence.ai_polish_brain import AIPolishBrain
-                                cleaned_text = AIPolishBrain.polish_speech(cleaned_text)
-                            except Exception:
-                                pass
+                            # NOTE: AIPolishBrain.polish_speech() is applied once at the
+                            # top-level transcribe_audio() exit path (line ~342).  Applying
+                            # it here as well would double-process the text, potentially
+                            # over-correcting grammar and collapsing intentional structure.
+                            # Removed duplicate call to prevent double-polish.
                             return True, cleaned_text
                         if finish_reason == "STOP" or not parts:
                             # Model processed audio normally and heard no speech (clean silence)

@@ -138,10 +138,11 @@ Featuring a luxury **10-Module Left-Sidebar Control Center**, a reactive **Profi
 - **Repetition & Stutter Collapse**: Eliminates redundant repeated phrases and stutters while preserving intentional narrative repetitions.
 - **12 Tenses Grammatical Consistency**: Flawlessly enforces past, present, and future tense harmony across simple, continuous, perfect, and perfect continuous tenses.
 
-### 8. ⚡ Guaranteed Sub-2-Second Voice Turnaround (< 1.0s Tail Latency)
-- **Real-Time Rolling Background Slices**: Automatically slices and transcribes speech concurrently in the background as you speak, keeping ~95%+ of long speech pre-computed before you release the hotkey.
-- **Zero-Latency Stop (< 1.0s Turnaround)**: When `Ctrl + Space` is released, only the tiny residual tail chunk is processed by `gemini-2.5-flash` or `offline-whisper`, delivering an instantaneous turnaround (typically **0.04s to 0.25s**).
-- **Zero-Latency In-Memory Bullet Structuring (0ms)**: Instantaneous in-memory smart bullet formatting with automated spoken ordinal stripping (*"First is..."*, *"Second is..."* $\rightarrow$ clean bullets `• `).
+### 8. ⚡ Sub-200ms Streaming Stop-to-Paste (1–10 Min Dictations)
+- **Streaming from $t=0$ + `0.25s` Speculative Tail**: Continuously slices and transcribes speech in `2.0s–3.2s` pause-aligned chunks while you speak, with aggressive speculative tail pre-transcription during `250ms` micro-pauses.
+- **Incremental Clause Polish + `150ms` Cloud Budget**: Pre-polishes completed clauses in the background (`AIPolishBrain` in `<5ms` + async cloud polish) with Quick Text `__SNIPPET_PLACEHOLDER_<idx>__` token shielding.
+- **Verified `< 200ms` Stop-to-Paste**: **50 / 50 PASSED** across 1m, 2m, 3m, 5m, and 10m dictations (`12.58 ms` min, `14.94 ms` avg, `52.27 ms` max) in `tests/test_50x_latency_under_200ms.py`.
+- **Zero-Latency In-Memory Bullet Structuring (0ms)**: Instantaneous in-memory smart bullet formatting with automated spoken ordinal stripping (*"First is..."*, *"Second is..."* $\rightarrow$ clean bullets `• `) and `100/100` grammar verification (`tests/test_grammar_100.py`).
 
 ### 9. 📝 Wispr Flow Adaptive Point-Wise Structuring vs. Clean Paragraphs
 - **Zero Forced Bullets on Prose**: Continuous speech, reflections, and meeting dialogue are preserved as clean, fluent paragraphs without unsolicited bullet points.
@@ -203,19 +204,19 @@ Gemini Flow supports 4 curated speech and AI engines, spanning cloud and 100% of
 
 Explore the live, pixel-perfect interface of Gemini Flow captured directly from the running v2.0 application:
 
-### 1. Minimalist Glassmorphic Floating HUD
+### 1. Compact Liquid Glass Floating HUD (`36×36` Idle / `156×40` Active)
 <div align="center">
-  <img src="docs/screenshots/00-floating-hud.png?v=2" alt="Glassmorphic Floating HUD" width="800px" />
+  <img src="docs/screenshots/00-floating-hud.png?v=3" alt="Liquid Glass Floating HUD" width="800px" />
 </div>
 
-> **Real-Time Dynamic Audio Waveform**: Displays pulsating sound wave bars in real time as you speak and provides subtle visual status updates during AI processing.  
-> **Non-Intrusive Floating Overlay**: Stays floating above your active workspace without stealing keyboard focus, fading away smoothly once dictation completes.
+> **Instant `< 25 ms` Wake-Up & 12px Vector Icons**: Opens immediately on `Ctrl + Space` into a compact `156×40` liquid-glass pill with Cancel (`×`), a 15-bar live speech waveform, and Send (`↑`) / Stop (`■`), then melts smoothly back into a `36×36` idle glass drop.  
+> **Right-Click Quick Toggles**: Toggle **🤫 Whisper Mode**, **👁️ Vision-Guided Voice**, **🙈 Auto-Hide When Idle**, or **Dark/Light Glass** directly from the HUD without stealing focus.
 
 ---
 
 ### 2. API Configuration & General Preferences (Luxury Sidebar Navigation)
 <div align="center">
-  <img src="docs/screenshots/01-main-dashboard.png?v=2" alt="API Configuration Dashboard" width="100%" />
+  <img src="docs/screenshots/01-main-dashboard.png?v=3" alt="API Configuration Dashboard" width="100%" />
 </div>
 
 > **Secure API Key Management**: Configure your free personal Google Gemini API key with built-in connection validation, latency diagnostics, and Windows DPAPI encryption with securely masked bullet characters.  
@@ -225,7 +226,7 @@ Explore the live, pixel-perfect interface of Gemini Flow captured directly from 
 
 ### 3. Audio Device Hardware Card, 80 Hz Fan Filter & Multilingual Catalog
 <div align="center">
-  <img src="docs/screenshots/02-audio-device.png?v=2" alt="Audio Device Hardware Interface" width="100%" />
+  <img src="docs/screenshots/02-audio-device.png?v=3" alt="Audio Device Hardware Interface" width="100%" />
 </div>
 
 > **Real-Time Microphone Diagnostics & Testing**: Select any input microphone and verify live audio reception with the integrated `Test Microphone` button and responsive level progress meter bar.  
@@ -236,7 +237,7 @@ Explore the live, pixel-perfect interface of Gemini Flow captured directly from 
 
 ### 4. Interactive Global Hotkey Recorder
 <div align="center">
-  <img src="docs/screenshots/03-hotkeys-mode.png?v=2" alt="Hotkeys & Triggers Configuration" width="100%" />
+  <img src="docs/screenshots/03-hotkeys-mode.png?v=3" alt="Hotkeys & Triggers Configuration" width="100%" />
 </div>
 
 > **Custom Shortcut Hooks**: Record custom key combinations for Push-to-Talk and Hands-Free Toggle modes with an interactive key listener.  
@@ -246,7 +247,7 @@ Explore the live, pixel-perfect interface of Gemini Flow captured directly from 
 
 ### 5. Cost Productivity & Token Economizer
 <div align="center">
-  <img src="docs/screenshots/04-cost-productivity.png?v=2" alt="Cost Productivity Dashboard" width="100%" />
+  <img src="docs/screenshots/04-cost-productivity.png?v=3" alt="Cost Productivity Dashboard" width="100%" />
 </div>
 
 > **Real-Time Token Usage Tracking**: Accurately monitors your daily token usage against the 1,000,000 free tokens/day Google Gemini quota with live typing speed (WPM) tracking.  
@@ -256,7 +257,7 @@ Explore the live, pixel-perfect interface of Gemini Flow captured directly from 
 
 ### 6. Contextual Vocabulary & Jargon Engine
 <div align="center">
-  <img src="docs/screenshots/05-vocabulary-engine.png?v=2" alt="Vocabulary Engine Dashboard" width="100%" />
+  <img src="docs/screenshots/05-vocabulary-engine.png?v=3" alt="Vocabulary Engine Dashboard" width="100%" />
 </div>
 
 > **Technical Terminology Guarantee**: Define programming libraries, company names, and technical terms to ensure 100% transcription accuracy.  
@@ -266,7 +267,7 @@ Explore the live, pixel-perfect interface of Gemini Flow captured directly from 
 
 ### 7. Custom Phonetic Dictionary & Sound-Alikes
 <div align="center">
-  <img src="docs/screenshots/06-custom-dictionary.png?v=2" alt="Custom Dictionary Dashboard" width="100%" />
+  <img src="docs/screenshots/06-custom-dictionary.png?v=3" alt="Custom Dictionary Dashboard" width="100%" />
 </div>
 
 > **Phonetic Sound-Alike Mapping**: Map commonly misheard words, proper nouns, and regional names to their exact intended spellings.  
@@ -276,7 +277,7 @@ Explore the live, pixel-perfect interface of Gemini Flow captured directly from 
 
 ### 8. Quick Text Snippets & Auto-Expansion
 <div align="center">
-  <img src="docs/screenshots/07-quick-text.png?v=2" alt="Quick Text Voice Snippets" width="100%" />
+  <img src="docs/screenshots/07-quick-text.png?v=3" alt="Quick Text Voice Snippets" width="100%" />
 </div>
 
 > **Voice-Activated Macro Expansions**: Trigger multi-line templates, email signatures, and boilerplate code using simple spoken shortcut keywords.  
@@ -286,7 +287,7 @@ Explore the live, pixel-perfect interface of Gemini Flow captured directly from 
 
 ### 9. Searchable Dictation History & Inspection Center
 <div align="center">
-  <img src="docs/screenshots/08-history.png?v=2" alt="Dictation History Inspector" width="100%" />
+  <img src="docs/screenshots/08-history.png?v=3" alt="Dictation History Inspector" width="100%" />
 </div>
 
 > **Comprehensive Activity Log & Real-Time Audit**: Review, search, and inspect past dictations organized cleanly by date categories. Each record displays the active foreground application (e.g. `VS Code`, `Slack`, `Chrome`), AI model utilized (`gemini-2.5-flash`), exact timestamp, and transcription snippet.  
@@ -297,7 +298,7 @@ Explore the live, pixel-perfect interface of Gemini Flow captured directly from 
 
 ### 10. Voice Commands & Intent Categories (All 16 Built-in Modes)
 <div align="center">
-  <img src="docs/screenshots/09-profiles-commands.png?v=2" alt="Voice Commands Profiles Dashboard" width="100%" />
+  <img src="docs/screenshots/09-profiles-commands.png?v=3" alt="Voice Commands Profiles Dashboard" width="100%" />
 </div>
 
 > **16 Universal Spoken Voice Commands**: Seamlessly execute voice commands (*"Make this professional"*, *"Fix my grammar"*, *"Generate code"*, *"Summarize this"*, *"Format as table"*) with automated clipboard fallback for selected on-screen text.  
@@ -307,7 +308,7 @@ Explore the live, pixel-perfect interface of Gemini Flow captured directly from 
 
 ### 11. Multi-Mode AI Dictation & Combination Showcase (A–F)
 <div align="center">
-  <img src="docs/screenshots/10-ai-dictation.png?v=2" alt="AI Dictation Combinations Showcase" width="100%" />
+  <img src="docs/screenshots/10-ai-dictation.png?v=3" alt="AI Dictation Combinations Showcase" width="100%" />
 </div>
 
 > **Profile & Dictation Style Combination Showcase**: Select from 6 pre-engineered combinations (A–F) that instantly align developer profiles, active prompts, and AI models with single-click activation.  

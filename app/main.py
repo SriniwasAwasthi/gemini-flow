@@ -9,8 +9,14 @@ Main Application Entrypoint & Coordinator.
 import sys
 
 import os
+os.environ.setdefault('OMP_WAIT_POLICY', 'PASSIVE')
+os.environ.setdefault('KMP_BLOCKTIME', '0')
+
+import re
 
 import time
+
+import uuid
 
 import logging
 
@@ -236,9 +242,16 @@ def terminate_other_gemini_flow_instances(exclude_pid: int = None):
 
             if old_pid != exclude_pid:
 
-                import subprocess
-
-                subprocess.run(["taskkill", "/F", "/PID", str(old_pid)], capture_output=True)
+                try:
+                    import signal
+                    os.kill(old_pid, signal.SIGTERM)
+                except (ProcessLookupError, OSError):
+                    pass
+                try:
+                    import subprocess
+                    subprocess.run(["taskkill", "/F", "/PID", str(old_pid)], capture_output=True, timeout=1.0)
+                except Exception:
+                    pass
 
         except Exception:
 
@@ -500,6 +513,8 @@ class WorkerSignals(QObject):
 
     transform_finished = pyqtSignal(bool, str, str)  # (success, result_text, transform_name)
 
+    dictionary_learned = pyqtSignal(str, str)        # (spoken, replacement)
+
 class GeminiFlowApp:
 
     def __init__(self):
@@ -570,9 +585,14 @@ class GeminiFlowApp:
 
         self.signals.transform_finished.connect(self._on_transform_finished)
 
+        self.signals.dictionary_learned.connect(self._on_dictionary_learned)
+
         # UI Components
 
-        self.hud = FloatingHUD(self.config)
+        self.hud = FloatingHUD(self.config, main_app=self)
+        self.hud.mic_clicked.connect(self.on_start_speech)
+        self.hud.cancel_clicked.connect(self.on_cancel_speech)
+        self.hud.send_clicked.connect(self.on_stop_speech)
 
         self.tray = SystemTrayManager(self)
 
@@ -664,10 +684,24 @@ class GeminiFlowApp:
         self._streaming_lock = threading.Lock()
         self._chunk_transcribe_sem = threading.Semaphore(1)
         self._streaming_thread_active = False
+        if hasattr(self, '_streaming_stop_event'):
+            self._streaming_stop_event.set()
         self._streaming_pending_futures = []
         self._reorder_buffer = {}
         self._next_expected_seq = 0
         self._context_reconciler = CumulativeContextReconciler()
+
+        # Instant-Delivery Streaming Pipeline State
+        self._streaming_consumer_done = threading.Event()  # Signals consumer thread has exited
+        self._streaming_finalized_text = ""  # Pre-computed finalized transcript ready at stop time
+        self._streaming_tail_text = ""  # Tail chunk transcript computed at stop time
+        self._streaming_tail_dur = 0.0
+        self._streaming_tail_launched = False
+        self._streaming_tail_done = threading.Event()  # Signals tail transcription is complete
+        self._streaming_stop_event = threading.Event()  # Wakes _streaming_loop immediately on stop
+        self._speculative_tail_in_flight = False
+        self._pre_polished_cache = None  # (raw_text, final_text, mode, lang) pre-computed during pause
+        self._incremental_polished_prefix = None  # (raw_prefix, polished_prefix, mode, lang, session_id)
 
         # Asynchronous zero-delay background warmup (Pre-warms Groq/Gemini TLS Keep-Alive, PortAudio mic stack, Whisper offline weights)
 
@@ -702,6 +736,15 @@ class GeminiFlowApp:
 
                     logger.debug(f"Whisper warmup note: {w_err}")
 
+                # Pre-warm AIPolishBrain & UniversalPipeline so first stop-to-paste has 0ms import lag
+                try:
+                    from app.intelligence.ai_polish_brain import AIPolishBrain
+                    from app.transcription.universal_pipeline import UniversalPipeline
+                    AIPolishBrain.polish_speech("warmup check.")
+                    UniversalPipeline(self.config).process(raw_text="warmup check.", mode="quick_grammar", language="en")
+                except Exception as p_err:
+                    logger.debug(f"Pipeline warmup note: {p_err}")
+
                 if self.config.get("start_with_windows", True) and not is_windows_startup_enabled():
                     setup_windows_startup(True)
 
@@ -732,6 +775,20 @@ class GeminiFlowApp:
             except Exception as e:
 
                 logger.debug(f"Lazy pre-init settings note: {e}")
+
+    def _on_dictionary_learned(self, target: str, replacement: str):
+
+        """UI-thread slot: refreshes SettingsDialog when AutoLearner saves a new correction pair."""
+
+        try:
+
+            if getattr(self, "settings_dialog", None) is not None and hasattr(self.settings_dialog, "notify_dictionary_changed"):
+
+                self.settings_dialog.notify_dictionary_changed()
+
+        except Exception as e:
+
+            logger.debug(f"Auto-learner settings refresh note: {e}")
 
     def _on_audio_amplitude(self, amp: float):
 
@@ -776,15 +833,25 @@ class GeminiFlowApp:
             return
 
         self._is_cancelled = False
+        self._active_session_id = uuid.uuid4().hex[:12]
 
         self.hotkey_mgr.set_recording_state(True)
-        self._context_reconciler.reset()
+        self._context_reconciler.reset(session_id=self._active_session_id)
+        if hasattr(self, '_streaming_consumer_done'):
+            self._streaming_consumer_done.clear()
+        self._streaming_finalized_text = ""
+        self._streaming_tail_text = ""
+        self._streaming_tail_dur = 0.0
+        self._streaming_tail_launched = False
+        if hasattr(self, '_streaming_tail_done'):
+            self._streaming_tail_done.clear()
+        self._speculative_tail_in_flight = False
 
         # 1. Capture active foreground window immediately with zero lag
         self.text_injector.capture_active_window()
         self._pre_recorded_selected_text = ""
 
-        # 1b. Password Field Guard & Caret Context Inspection
+        # 1b. Password Field Guard & Caret Context Inspection (must run BEFORE Vision & recording)
         try:
             from app.intelligence.caret_context_reader import CaretContextReader
             self._active_caret_context = CaretContextReader.get_context()
@@ -798,6 +865,12 @@ class GeminiFlowApp:
             logger.debug(f"Password guard check error: {e}")
             self._active_caret_context = None
 
+        # Immediately wake the HUD & tray (< 10ms) before Beep/Vision/PortAudio
+        if hasattr(self, 'hud') and self.hud:
+            self.hud.show_state(FloatingHUD.STATE_LISTENING, "")
+        if hasattr(self, 'tray') and self.tray:
+            self.tray.update_status("🎙️ Recording Speech...", state="recording")
+
         # 1c. Screen-Aware Vision Dictation (Vision-Guided Voice)
         self._active_screen_b64 = None
         try:
@@ -807,17 +880,13 @@ class GeminiFlowApp:
         except Exception as ve_err:
             logger.debug(f"Vision capture check error: {ve_err}")
 
-        # 2. Audio feedback (subtle high beep)
-
+        # 2. Audio feedback (non-blocking high beep)
         if self.config.get("play_sounds", True):
-
-            try:
-
-                winsound.Beep(750, 60)
-
-            except Exception:
-
-                pass
+            threading.Thread(
+                target=lambda: winsound.Beep(750, 60),
+                daemon=True,
+                name="StartBeep"
+            ).start()
 
         # 3. Start Recording
 
@@ -875,8 +944,8 @@ class GeminiFlowApp:
 
             self.tray.update_status("🎙️ Recording Speech...", state="recording")
 
-            # Step 2: Background Rolling Chunk Coordinator (Instant <1s paste regardless of speech length)
-            if self.config.get("enable_marathon_streaming", True):
+            # Step 2: Background Rolling Chunk Coordinator (skip when Vision-Guided screenshot is active so Gemini processes full multimodal audio+image)
+            if self.config.get("enable_marathon_streaming", True) and not getattr(self, '_active_screen_b64', None):
                 self._start_streaming_chunk_worker()
         else:
 
@@ -885,6 +954,36 @@ class GeminiFlowApp:
             self.hud.show_state(FloatingHUD.STATE_ERROR, "Microphone Error")
 
             self.tray.update_status("⚠️ Mic Error", state="ready")
+
+    def _resolve_active_asr_model(self) -> str:
+        """Resolves active ASR model, honoring explicit asr_provider routing over model_name."""
+        provider = ""
+        if hasattr(self.config, "get_asr_provider"):
+            provider = str(self.config.get_asr_provider() or "").strip().lower()
+        else:
+            provider = str(self.config.get("asr_provider", "auto") or "").strip().lower()
+
+        raw_model = self.config.get("model_name") or self.config.get("model_mode")
+        if provider == "deepgram":
+            if raw_model and "deepgram" in str(raw_model).lower():
+                return str(raw_model)
+            return "deepgram-nova-3"
+        if provider == "groq":
+            if raw_model and "groq" in str(raw_model).lower():
+                return str(raw_model)
+            return "groq-whisper-turbo"
+        if provider in ("faster_whisper", "faster-whisper", "whisper", "offline", "local"):
+            return "Offline Local Speech (Whisper AI)"
+        if provider == "gemini":
+            if raw_model and "gemini" in str(raw_model).lower():
+                return str(raw_model)
+            return "gemini-2.5-flash"
+
+        groq_key = self.config.get_groq_api_key() if hasattr(self.config, "get_groq_api_key") else self.config.get("groq_api_key")
+        active_model = raw_model or ("groq-whisper-turbo" if groq_key else "Offline Local Speech (Whisper AI)")
+        if not active_model or active_model == "auto":
+            active_model = "groq-whisper-turbo" if groq_key else "Offline Local Speech (Whisper AI)"
+        return str(active_model)
 
     def _start_streaming_chunk_worker(self):
         """
@@ -896,91 +995,283 @@ class GeminiFlowApp:
         import queue as _queue
 
         with self._streaming_lock:
+            session_id = getattr(self, "_active_session_id", None) or uuid.uuid4().hex[:12]
+            self._active_session_id = session_id
             self._streaming_chunks = []
             self._streaming_pending_futures = []
             self._reorder_buffer = {}
             self._next_expected_seq = 0
             self._streaming_thread_active = True
-            self._context_reconciler.reset()
+            self._context_reconciler.reset(session_id=session_id)
             self._streaming_chunk_queue = _queue.Queue()
+            # Reset instant-delivery state for new session
+            self._streaming_consumer_done.clear()
+            self._streaming_finalized_text = ""
+            self._streaming_tail_text = ""
+            self._streaming_tail_dur = 0.0
+            self._streaming_tail_launched = False
+            self._streaming_tail_done.clear()
+            self._streaming_stop_event.clear()
+            self._speculative_tail_in_flight = False
+            self._pre_polished_cache = None
+            self._incremental_polished_prefix = None
 
-        active_model = self.config.get("model_name") or ("groq-whisper-turbo" if self.config.get("groq_api_key") else "Offline Local Speech (Whisper AI)")
-        if not active_model or active_model == "auto":
-            active_model = "groq-whisper-turbo" if self.config.get("groq_api_key") else "Offline Local Speech (Whisper AI)"
+        def _prewarm_post_asr():
+            try:
+                from app.intelligence.ai_polish_brain import AIPolishBrain  # noqa: F401
+                from app.transcription.universal_pipeline import UniversalPipeline
+                from app.transformation.gemini_transform_service import GeminiTransformService
+                from app.intelligence.ollama_engine import OllamaEngine
+                if getattr(self, "_universal_pipeline_instance", None) is None:
+                    self._universal_pipeline_instance = UniversalPipeline(self.config)
+                if getattr(self, "gemini_transform_service", None) is None:
+                    self.gemini_transform_service = GeminiTransformService(config_manager=self.config)
+                if OllamaEngine._is_available is None:
+                    OllamaEngine.is_available(timeout=0.05)
+            except Exception:
+                pass
+
+        threading.Thread(target=_prewarm_post_asr, daemon=True, name="StreamingPostPrewarm").start()
+
+        active_model = self._resolve_active_asr_model()
         primary_lang = self.config.get_primary_language_code() if hasattr(self.config, 'get_primary_language_code') else "en"
 
         whisper_sz = str(self.config.get("whisper_model", "small.en")).lower()
         if "tiny" in whisper_sz:
-            c_min, c_max, c_overlap, loop_interval = 1.8, 2.8, 0.35, 0.25
+            # Model-adaptive audio chunking per GEMINI.md standards:
+            # tiny.en: min_sec=2.0s, max_sec=3.2s, interval=0.30s
+            c_min, c_max, c_overlap, loop_interval = 2.0, 3.2, 0.35, 0.30
         elif "base" in whisper_sz:
-            # Larger chunk window to give base.en CPU inference headroom without backlog
-            c_min, c_max, c_overlap, loop_interval = 3.5, 5.0, 0.50, 0.40
-        else:  # small.en: 6s chunking avoids CPU queue explosion while retaining boundary quality
-            c_min, c_max, c_overlap, loop_interval = 5.0, 7.5, 0.60, 0.50
+            # base.en: min_sec=3.0s, max_sec=4.5s, interval=0.45s
+            c_min, c_max, c_overlap, loop_interval = 3.0, 4.5, 0.45, 0.45
+        else:
+            # small.en: min_sec=3.8s, max_sec=5.8s, interval=0.65s
+            c_min, c_max, c_overlap, loop_interval = 3.8, 5.8, 0.60, 0.65
 
         def _sequential_consumer():
             """Strict FIFO consumer guaranteeing Chunk k always sees Chunks 1..(k-1) context."""
-            while True:
-                item = self._streaming_chunk_queue.get()
-                if item is None:
-                    self._streaming_chunk_queue.task_done()
-                    break
-                c_id, c_bytes = item
-                if self._is_cancelled:
-                    self._streaming_chunk_queue.task_done()
-                    continue
-                chunk_dur = 0.0
-                try:
-                    from app.transcription.chunker import get_audio_info
-                    chunk_dur, _, _, _ = get_audio_info(c_bytes)
-                except Exception:
-                    pass
-                try:
-                    with self._chunk_transcribe_sem:
-                        if self._is_cancelled:
-                            self._streaming_chunk_queue.task_done()
-                            continue
-                        api_k = self.config.get_api_key()
-                        self.transcription_engine.set_api_key(api_k)
-                        with self._streaming_lock:
-                            ctx_prompt = self._context_reconciler.get_context_prompt_for_model(max_words=60) if c_id > 0 else ""
-                        t_res = self.transcription_engine.transcribe(
-                            c_bytes,
-                            model_name=active_model,
-                            language=primary_lang,
-                            previous_context=ctx_prompt
-                        )
-                        c_text = t_res.text.strip() if (t_res and t_res.success) else ""
-                        with self._streaming_lock:
-                            if c_text:
-                                # Apply VocabEngine phonetic normalization
-                                try:
-                                    from app.vocabulary.vocab_engine import VocabEngine
-                                    c_text = VocabEngine.get_instance().normalize(c_text)
-                                except Exception:
-                                    pass
-                                # Apply Quick Text expansion
-                                try:
-                                    from app.transcription.universal_pipeline import VoiceTriggerExpander
-                                    snips = self.config.get_snippets()
-                                    if snips:
-                                        c_text = VoiceTriggerExpander.expand_triggers(c_text, snips)
-                                except Exception:
-                                    pass
+            try:
+                while True:
+                    item = self._streaming_chunk_queue.get()
+                    if item is None:
+                        self._streaming_chunk_queue.task_done()
+                        break
+                    if len(item) == 4:
+                        c_id, c_bytes, s_start, s_end = item
+                    else:
+                        c_id, c_bytes = item
+                        s_start, s_end = 0, 0
+                    if self._is_cancelled:
+                        self._streaming_chunk_queue.task_done()
+                        continue
+                    chunk_dur = 0.0
+                    try:
+                        from app.transcription.chunker import get_audio_info
+                        chunk_dur, _, _, _ = get_audio_info(c_bytes)
+                    except Exception:
+                        pass
+                    try:
+                        with self._chunk_transcribe_sem:
+                            if self._is_cancelled:
+                                self._streaming_chunk_queue.task_done()
+                                continue
+                            api_k = self.config.get_api_key()
+                            self.transcription_engine.set_api_key(api_k)
+                            with self._streaming_lock:
+                                ctx_prompt = self._context_reconciler.get_context_prompt_for_model(max_words=60) if c_id > 0 else ""
+                            t_chunk_asr0 = time.perf_counter()
+                            t_res = self.transcription_engine.transcribe(
+                                c_bytes,
+                                model_name=active_model,
+                                language=primary_lang,
+                                previous_context=ctx_prompt,
+                                decode_mode="streaming",
+                            )
+                            chunk_asr_ms = round((time.perf_counter() - t_chunk_asr0) * 1000.0, 2)
+                            c_text = t_res.text.strip() if (t_res and t_res.success) else ""
+                            if session_id != getattr(self, "_active_session_id", session_id):
+                                logger.warning(f"[SESSION ISOLATION] Discarding stale streaming chunk {c_id} for session {session_id}.")
+                                continue
+                            with self._streaming_lock:
+                                if c_text:
+                                    t_chunk_post0 = time.perf_counter()
+                                    # Apply VocabEngine phonetic normalization
+                                    try:
+                                        from app.vocabulary.vocab_engine import VocabEngine
+                                        c_text = VocabEngine.get_instance().normalize(c_text)
+                                    except Exception:
+                                        pass
+                                    # Apply Quick Text expansion
+                                    try:
+                                        from app.transcription.universal_pipeline import VoiceTriggerExpander
+                                        snips = self.config.get_snippets()
+                                        if snips:
+                                            c_text = VoiceTriggerExpander.expand_triggers(c_text, snips)
+                                    except Exception:
+                                        pass
 
-                                reconciled_so_far = self._context_reconciler.add_chunk(
-                                    chunk_id=c_id,
-                                    raw_text=c_text,
-                                    language=primary_lang,
-                                    duration=chunk_dur
+                                    reconciled_so_far = self._context_reconciler.add_chunk(
+                                        chunk_id=c_id,
+                                        raw_text=c_text,
+                                        language=primary_lang,
+                                        duration=chunk_dur,
+                                        session_id=session_id,
+                                        start_sample=s_start,
+                                        end_sample=s_end,
+                                    )
+                                    self._streaming_chunks.append((c_id, c_text))
+
+                                    chunk_post_ms = round((time.perf_counter() - t_chunk_post0) * 1000.0, 2)
+                                    logger.info(f"[CONTEXT CHUNKER] [TIMING] session={session_id} chunk_id={c_id} dur={chunk_dur:.2f}s asr_ms={chunk_asr_ms} post_ms={chunk_post_ms} committed='{reconciled_so_far[:60]}...'")
+
+                            # Pass-2 Background Clause Reconciliation (outside _streaming_lock, inside _chunk_transcribe_sem)
+                            if self._streaming_chunk_queue.empty() and not self._is_cancelled and self.recorder.is_recording:
+                                pending_span = self._context_reconciler.get_pending_clause_span(
+                                    max_clause_sec=18.0,
+                                    min_chunks=2,
+                                    include_open_tail=False,
                                 )
-                                self._streaming_chunks.append((c_id, c_text))
-                                logger.info(f"[CONTEXT CHUNKER] Sequential chunk {c_id} ({chunk_dur:.2f}s) committed: '{reconciled_so_far[:60]}...'")
-                            self._next_expected_seq = c_id + 1
-                except Exception as ex:
-                    logger.debug(f"[CONTEXT CHUNKER] Chunk {c_id} note: {ex}")
-                finally:
-                    self._streaming_chunk_queue.task_done()
+                                if pending_span is not None:
+                                    sc_id, ec_id, sp_start, sp_end, prior_ctx = pending_span
+                                    clause_wav = self.recorder.get_wav_slice(sp_start, sp_end) if hasattr(self.recorder, "get_wav_slice") else None
+                                    if clause_wav and len(clause_wav) > 1000 and self._streaming_chunk_queue.empty():
+                                        t_p2_0 = time.perf_counter()
+                                        p2_res = self.transcription_engine.transcribe(
+                                            clause_wav,
+                                            model_name=active_model,
+                                            language=primary_lang,
+                                            previous_context=prior_ctx,
+                                            decode_mode="final",
+                                        )
+                                        if (
+                                            p2_res
+                                            and p2_res.success
+                                            and p2_res.text.strip()
+                                            and session_id == getattr(self, "_active_session_id", session_id)
+                                        ):
+                                            p2_txt = p2_res.text.strip()
+                                            try:
+                                                from app.vocabulary.vocab_engine import VocabEngine
+                                                p2_txt = VocabEngine.get_instance().normalize(p2_txt)
+                                            except Exception:
+                                                pass
+                                            try:
+                                                from app.transcription.universal_pipeline import VoiceTriggerExpander
+                                                snips = self.config.get_snippets()
+                                                if snips:
+                                                    p2_txt = VoiceTriggerExpander.expand_triggers(p2_txt, snips)
+                                            except Exception:
+                                                pass
+                                            self._context_reconciler.replace_clause_span(
+                                                start_chunk_id=sc_id,
+                                                end_chunk_id=ec_id,
+                                                pass2_text=p2_txt,
+                                                language=primary_lang,
+                                                session_id=session_id,
+                                            )
+                                            with self._streaming_lock:
+                                                self._pre_polished_cache = None
+                                                self._incremental_polished_prefix = None
+                                            logger.info(
+                                                f"[TWO-PASS RECONCILE] Background clause [{sc_id}..{ec_id}] upgraded in "
+                                                f"{round((time.perf_counter() - t_p2_0) * 1000.0, 1)}ms: '{p2_txt[:60]}...'"
+                                            )
+
+                            with self._streaming_lock:
+                                if c_text:
+                                    # Option #1 + Option #4: Always pre-polish locally (<5ms) AND trigger non-blocking
+                                    # background cloud clause polish when cloud keys are active.
+                                    if self._streaming_chunk_queue.empty():
+                                        try:
+                                            active_mode = self.config.get("mode_preset", "quick_grammar")
+                                            cleanup_lvl = self.config.get_cleanup_level() if hasattr(self.config, 'get_cleanup_level') else self.config.get("cleanup_level", "light")
+                                            is_qg = active_mode in ("quick_grammar", "clean_dictation", "light", "default", "standard") or not active_mode
+                                            if is_qg and cleanup_lvl != "heavy":
+                                                from app.intelligence.ai_polish_brain import AIPolishBrain
+                                                from app.transcription.universal_pipeline import UniversalPipeline, VoiceTriggerExpander
+                                                preview_raw = self._context_reconciler.preview_finalize(language=primary_lang, session_id=session_id)
+                                                snips_bg = self.config.get_snippets() if hasattr(self.config, "get_snippets") else []
+                                                sh_in, sh_pairs = VoiceTriggerExpander.shield_snippets(preview_raw, snips_bg)
+                                                pol_sh = AIPolishBrain.polish_speech(sh_in) or sh_in
+                                                pol = VoiceTriggerExpander.restore_snippets(pol_sh, sh_pairs)
+                                                self._incremental_polished_prefix = (preview_raw, pol, active_mode, primary_lang, session_id)
+                                                pipe = getattr(self, "_universal_pipeline_instance", None)
+                                                if pipe is None:
+                                                    pipe = UniversalPipeline(self.config)
+                                                    self._universal_pipeline_instance = pipe
+                                                fin = pipe.process(
+                                                    raw_text=pol,
+                                                    mode=active_mode,
+                                                    language=primary_lang,
+                                                    snippets=snips_bg,
+                                                    dictionary=self.config.get_dictionary(),
+                                                    cleanup_level=cleanup_lvl,
+                                                )
+                                                self._pre_polished_cache = (preview_raw, fin, active_mode, primary_lang, session_id)
+
+                                                # Option #4: Non-blocking background cloud clause polish
+                                                has_cloud_polish = bool(
+                                                    (hasattr(self.config, "get_api_key") and self.config.get_api_key())
+                                                    or (hasattr(self.config, "get") and self.config.get("groq_api_key"))
+                                                )
+                                                if (
+                                                    has_cloud_polish
+                                                    and str(primary_lang or "en").lower().startswith("en")
+                                                    and len(preview_raw) >= 12
+                                                    and not getattr(self, "_bg_cloud_polish_in_flight", False)
+                                                    and self.recorder.is_recording
+                                                ):
+                                                    self._bg_cloud_polish_in_flight = True
+                                                    def _bg_cloud_clause_polish(snap_raw=preview_raw, snap_sh=sh_in, snap_pairs=sh_pairs, snap_snips=snips_bg, snap_mode=active_mode, snap_lang=primary_lang, snap_lvl=cleanup_lvl, snap_sess=session_id):
+                                                        try:
+                                                            svc = getattr(self, "gemini_transform_service", None)
+                                                            if svc is None:
+                                                                from app.transformation.gemini_transform_service import GeminiTransformService
+                                                                svc = GeminiTransformService(config_manager=self.config)
+                                                                self.gemini_transform_service = svc
+                                                            has_valid = bool(
+                                                                (svc.get_api_key() and svc.get_api_key() not in svc._gemini_invalid_keys)
+                                                                or (svc.get_groq_api_key() and svc.get_groq_api_key() not in svc._groq_invalid_keys)
+                                                            )
+                                                            if not has_valid:
+                                                                return
+                                                            c_res = svc.polish_strict_verbatim(
+                                                                text=snap_sh,
+                                                                app_context={},
+                                                                writing_style=self.config.get("writing_style", "Formal") if hasattr(self.config, "get") else "Formal",
+                                                                is_code_context=False,
+                                                                cleanup_level=snap_lvl,
+                                                            )
+                                                            if c_res and c_res.success and c_res.text and snap_sess == getattr(self, "_active_session_id", snap_sess):
+                                                                c_pol = VoiceTriggerExpander.restore_snippets(c_res.text.strip(), snap_pairs)
+                                                                c_fin = pipe.process(
+                                                                    raw_text=c_pol,
+                                                                    mode=snap_mode,
+                                                                    language=snap_lang,
+                                                                    snippets=snap_snips,
+                                                                    dictionary=self.config.get_dictionary(),
+                                                                    cleanup_level=snap_lvl,
+                                                                )
+                                                                with self._streaming_lock:
+                                                                    if snap_sess == getattr(self, "_active_session_id", snap_sess):
+                                                                        self._incremental_polished_prefix = (snap_raw, c_pol, snap_mode, snap_lang, snap_sess)
+                                                                        self._pre_polished_cache = (snap_raw, c_fin, snap_mode, snap_lang, snap_sess)
+                                                        except Exception:
+                                                            pass
+                                                        finally:
+                                                            self._bg_cloud_polish_in_flight = False
+                                                    threading.Thread(target=_bg_cloud_clause_polish, daemon=True, name="BgCloudClausePolish").start()
+                                        except Exception:
+                                            pass
+                                self._next_expected_seq = c_id + 1
+                    except Exception as ex:
+                        logger.debug(f"[CONTEXT CHUNKER] Chunk {c_id} note: {ex}")
+                    finally:
+                        self._streaming_chunk_queue.task_done()
+            finally:
+                # Signal that the consumer has finished processing all queued chunks
+                self._streaming_consumer_done.set()
+                logger.info(f"[INSTANT DELIVERY] Consumer thread exited for session {session_id}. All queued chunks processed.")
 
         consumer_thread = threading.Thread(target=_sequential_consumer, daemon=True, name="ContextChunkSequentialWorker")
         consumer_thread.start()
@@ -989,17 +1280,120 @@ class GeminiFlowApp:
 
         def _streaming_loop():
             chunk_seq = 0
+            self._speculative_tail = None
             while self._streaming_thread_active and self.recorder.is_recording and not self._is_cancelled:
-                time.sleep(loop_interval)
+                if self._streaming_stop_event.wait(timeout=loop_interval):
+                    break
                 if not self.recorder.is_recording or self._is_cancelled:
                     break
 
                 chunk_bytes = self.recorder.get_next_streaming_chunk(min_sec=c_min, max_sec=c_max, overlap_sec=c_overlap)
                 if chunk_bytes and len(chunk_bytes) > 1000 and not self._is_cancelled:
+                    self._speculative_tail = None
+                    c_start_sample, c_end_sample = self.recorder.get_last_chunk_sample_range() if hasattr(self.recorder, "get_last_chunk_sample_range") else (0, 0)
                     seq_id = chunk_seq
                     chunk_seq += 1
                     logger.info(f"[CONTEXT CHUNKER] Captured dynamic chunk {seq_id} ({len(chunk_bytes)} bytes, model='{whisper_sz}'). Queuing sequentially...")
-                    self._streaming_chunk_queue.put((seq_id, chunk_bytes))
+                    self._streaming_chunk_queue.put((seq_id, chunk_bytes, c_start_sample, c_end_sample))
+                elif (
+                    self._streaming_chunk_queue.empty()
+                    and not self._is_cancelled
+                    and self._chunk_transcribe_sem.acquire(blocking=False)
+                ):
+                    try:
+                        self._speculative_tail_in_flight = True
+                        peek = self.recorder.peek_tail_chunk(min_sec=0.35) if hasattr(self.recorder, 'peek_tail_chunk') else None
+                        if peek is not None and not self._is_cancelled and self.recorder.is_recording:
+                            t_wav, t_end_sample, t_dur = peek
+                            prev_end = self._speculative_tail["end_sample"] if self._speculative_tail else 0
+                            if (t_end_sample - prev_end) >= int(0.25 * 16000):
+                                with self._streaming_lock:
+                                    ctx_prompt = self._context_reconciler.get_context_prompt_for_model(max_words=40)
+                                api_k = self.config.get_api_key()
+                                self.transcription_engine.set_api_key(api_k)
+                                spec_has_speech = True
+                                try:
+                                    spec_has_speech = AudioRecorder.contains_speech(t_wav, threshold_rms=0.005, threshold_peak=0.02)
+                                except Exception:
+                                    spec_has_speech = True
+
+                                if spec_has_speech:
+                                    spec_res = self.transcription_engine.transcribe(
+                                        t_wav,
+                                        model_name=active_model,
+                                        language=primary_lang,
+                                        previous_context=ctx_prompt,
+                                        decode_mode="streaming",
+                                    )
+                                    ok_spec = bool(spec_res and spec_res.success)
+                                    s_txt = spec_res.text.strip() if (ok_spec and spec_res.text) else ""
+                                else:
+                                    ok_spec = True
+                                    s_txt = ""
+
+                                if (
+                                    ok_spec
+                                    and session_id == getattr(self, "_active_session_id", session_id)
+                                    and not self._is_cancelled
+                                ):
+                                    if s_txt:
+                                        try:
+                                            from app.vocabulary.vocab_engine import VocabEngine
+                                            s_txt = VocabEngine.get_instance().normalize(s_txt)
+                                        except Exception:
+                                            pass
+                                        try:
+                                            from app.transcription.universal_pipeline import VoiceTriggerExpander
+                                            snips = self.config.get_snippets()
+                                            if snips:
+                                                s_txt = VoiceTriggerExpander.expand_triggers(s_txt, snips)
+                                        except Exception:
+                                            pass
+                                    self._speculative_tail = {
+                                        "end_sample": t_end_sample,
+                                        "text": s_txt,
+                                        "dur": t_dur,
+                                        "session_id": session_id,
+                                    }
+                                    # Pre-polish cumulative + speculative tail in background while user pauses
+                                    if s_txt:
+                                        try:
+                                            active_mode = self.config.get("mode_preset", "quick_grammar")
+                                            cleanup_lvl = self.config.get_cleanup_level() if hasattr(self.config, 'get_cleanup_level') else self.config.get("cleanup_level", "light")
+                                            is_qg = active_mode in ("quick_grammar", "clean_dictation", "light", "default", "standard") or not active_mode
+                                            if is_qg and cleanup_lvl != "heavy":
+                                                preview_raw = self._context_reconciler.preview_finalize(
+                                                    tail_text=s_txt,
+                                                    language=primary_lang,
+                                                    session_id=session_id,
+                                                )
+                                                from app.intelligence.ai_polish_brain import AIPolishBrain
+                                                from app.transcription.universal_pipeline import UniversalPipeline, VoiceTriggerExpander
+                                                snips_bg = self.config.get_snippets() if hasattr(self.config, "get_snippets") else []
+                                                sh_in, sh_pairs = VoiceTriggerExpander.shield_snippets(preview_raw, snips_bg)
+                                                pol_sh = AIPolishBrain.polish_speech(sh_in) or sh_in
+                                                pol = VoiceTriggerExpander.restore_snippets(pol_sh, sh_pairs)
+                                                pipe = getattr(self, "_universal_pipeline_instance", None)
+                                                if pipe is None:
+                                                    pipe = UniversalPipeline(self.config)
+                                                    self._universal_pipeline_instance = pipe
+                                                fin = pipe.process(
+                                                    raw_text=pol,
+                                                    mode=active_mode,
+                                                    language=primary_lang,
+                                                    snippets=snips_bg,
+                                                    dictionary=self.config.get_dictionary(),
+                                                    cleanup_level=cleanup_lvl,
+                                                )
+                                                self._pre_polished_cache = (preview_raw, fin, active_mode, primary_lang, session_id)
+                                        except Exception:
+                                            pass
+                                    logger.debug(f"[INSTANT DELIVERY] Speculative tail cached ({t_dur:.2f}s @ {t_end_sample}): '{s_txt[:50]}...'")
+                    except Exception as spec_err:
+                        logger.debug(f"[INSTANT DELIVERY] Speculative tail note: {spec_err}")
+                    finally:
+                        self._speculative_tail_in_flight = False
+                        self._chunk_transcribe_sem.release()
 
             # Signal sequential consumer to drain remaining queued chunks and exit
             self._streaming_chunk_queue.put(None)
@@ -1008,21 +1402,34 @@ class GeminiFlowApp:
 
     def on_stop_speech(self):
 
-        """Triggered globally when user stops hotkey."""
+        """Triggered globally when user stops hotkey.
+        Instant Delivery Architecture: Launches tail transcription immediately
+        in parallel with consumer queue drain to achieve <200ms stop-to-paste latency.
+        """
 
         if not self.recorder.is_recording:
 
             return
 
+        t_stop_start = time.perf_counter()
+
         self.hotkey_mgr.set_recording_state(False)
 
         self._streaming_thread_active = False
+        if hasattr(self, '_streaming_stop_event'):
+            self._streaming_stop_event.set()
 
-        # 1. Stop audio capture & save complete playable recording to disk
+        streaming_used = (
+            hasattr(self.recorder, 'rolling_chunks_were_emitted')
+            and self.recorder.rolling_chunks_were_emitted()
+            and not getattr(self, '_active_screen_b64', None)
+        )
 
-        wav_path, wav_bytes, duration, sample_count, rms = self.recorder.stop_recording()
+        # 1. Stop audio capture (fast O(1) when streaming_used=True, skipping 5-min VAD/DSP/WAV encode)
 
-        self._last_saved_audio_path = wav_path or (ConfigManager.save_recorded_audio(wav_bytes) if duration > 30.0 else "")
+        wav_path, wav_bytes, duration, sample_count, rms = self.recorder.stop_recording(fast_streaming=streaming_used)
+
+        self._last_saved_audio_path = wav_path or (ConfigManager.save_recorded_audio(wav_bytes) if (wav_bytes and duration > 30.0) else "")
 
         if self._is_cancelled:
 
@@ -1030,29 +1437,19 @@ class GeminiFlowApp:
 
             return
 
-        # FIX 1: Guard rolling chunk calls
-
-        chunk_wav = None
-
-        if hasattr(self.recorder, 'get_rolling_chunk'):
-
-            chunk_wav = self.recorder.get_rolling_chunk(min_sec=30.0, max_sec=45.0)
-
-        # 2. Audio feedback (subtle descending beep)
+        # 2. Audio feedback (subtle descending beep — non-blocking so stop-to-paste stays <200ms)
 
         if self.config.get("play_sounds", True):
 
-            try:
-
-                winsound.Beep(520, 60)
-
-            except Exception:
-
-                pass
+            threading.Thread(
+                target=lambda: winsound.Beep(520, 60),
+                daemon=True,
+                name="StopBeep"
+            ).start()
 
         # Ignore if speech was under 0.3s or empty
 
-        if duration < 0.3 or not wav_bytes or len(wav_bytes) < 1000:
+        if duration < 0.3 or (not streaming_used and (not wav_bytes or len(wav_bytes) < 1000)):
 
             logger.info(f"Speech too brief or empty (duration: {duration:.2f}s), ignoring.")
 
@@ -1061,6 +1458,102 @@ class GeminiFlowApp:
             self.tray.update_status("🟢 Ready", state="ready")
 
             return
+
+        # === INSTANT DELIVERY: Use speculative tail if up-to-date, else launch parallel tail transcriber ===
+        self._streaming_tail_launched = False
+        if streaming_used:
+            active_model = self._resolve_active_asr_model()
+            primary_lang = self.config.get_primary_language_code() if hasattr(self.config, 'get_primary_language_code') else "en"
+            session_id = getattr(self, "_active_session_id", None)
+
+            spec = getattr(self, "_speculative_tail", None)
+            if (
+                spec
+                and spec.get("session_id") == session_id
+                and spec.get("text")
+                and not (hasattr(self.recorder, "has_speech_after_offset") and self.recorder.has_speech_after_offset(spec["end_sample"], min_sec=0.25))
+            ):
+                self._streaming_tail_text = spec["text"]
+                self._streaming_tail_dur = spec.get("dur", 0.0)
+                self._streaming_tail_launched = True
+                self._streaming_tail_done.set()
+                logger.info(f"[INSTANT DELIVERY] Speculative tail HIT at stop+{round((time.perf_counter() - t_stop_start) * 1000, 1)}ms: '{self._streaming_tail_text[:60]}...'")
+            else:
+                def _instant_tail_transcriber():
+                    """Transcribe the un-emitted tail chunk immediately at stop time.
+                    Serialized via _chunk_transcribe_sem so it never contends for CPU cores
+                    with an in-flight chunk and always sees the latest context prompt.
+                    """
+                    try:
+                        tail_wav = self.recorder.get_tail_chunk(min_sec=0.25)
+                        if (
+                            tail_wav
+                            and len(tail_wav) > 100
+                            and not self._is_cancelled
+                            and AudioRecorder.contains_speech(tail_wav, threshold_rms=0.005, threshold_peak=0.02)
+                        ):
+                            try:
+                                from app.transcription.chunker import get_audio_info
+                                self._streaming_tail_dur, _, _, _ = get_audio_info(tail_wav)
+                            except Exception:
+                                self._streaming_tail_dur = 0.0
+                            with self._chunk_transcribe_sem:
+                                if self._is_cancelled or session_id != getattr(self, "_active_session_id", session_id):
+                                    return
+                                # Reuse speculative tail if consumer completed it while we waited on _chunk_transcribe_sem
+                                spec_late = getattr(self, "_speculative_tail", None)
+                                if (
+                                    spec_late
+                                    and spec_late.get("session_id") == session_id
+                                    and hasattr(self.recorder, "has_speech_after_offset")
+                                    and not self.recorder.has_speech_after_offset(spec_late.get("end_sample", 0), min_sec=0.2)
+                                ):
+                                    self._streaming_tail_text = spec_late.get("text", "")
+                                    self._streaming_tail_dur = spec_late.get("dur", 0.0)
+                                    logger.info(f"[INSTANT DELIVERY] Speculative tail reused after wait: '{self._streaming_tail_text[:60]}...'")
+                                    return
+                                with self._streaming_lock:
+                                    ctx_prompt = self._context_reconciler.get_context_prompt_for_model(max_words=40)
+                                t_tail_asr0 = time.perf_counter()
+                                api_k = self.config.get_api_key()
+                                self.transcription_engine.set_api_key(api_k)
+                                tail_trans = self.transcription_engine.transcribe(
+                                    tail_wav,
+                                    model_name=active_model,
+                                    language=primary_lang,
+                                    previous_context=ctx_prompt,
+                                    decode_mode="streaming",
+                                )
+                                tail_ms = round((time.perf_counter() - t_tail_asr0) * 1000.0, 2)
+                                if tail_trans.success and tail_trans.text.strip():
+                                    t_txt = tail_trans.text.strip()
+                                    try:
+                                        from app.vocabulary.vocab_engine import VocabEngine
+                                        t_txt = VocabEngine.get_instance().normalize(t_txt)
+                                    except Exception:
+                                        pass
+                                    try:
+                                        from app.transcription.universal_pipeline import VoiceTriggerExpander
+                                        snips = self.config.get_snippets()
+                                        if snips:
+                                            t_txt = VoiceTriggerExpander.expand_triggers(t_txt, snips)
+                                    except Exception:
+                                        pass
+                                    self._streaming_tail_text = t_txt
+                                    logger.info(f"[INSTANT DELIVERY] Tail transcribed in {tail_ms}ms: '{self._streaming_tail_text[:60]}...'")
+                                else:
+                                    logger.info(f"[INSTANT DELIVERY] Tail chunk was empty/silence (asr took {tail_ms}ms).")
+                        else:
+                            logger.info("[INSTANT DELIVERY] No tail audio to transcribe (all audio covered by streaming chunks).")
+                    except Exception as ex:
+                        logger.debug(f"[INSTANT DELIVERY] Tail transcription note: {ex}")
+                    finally:
+                        self._streaming_tail_done.set()
+
+                # Launch tail transcription immediately
+                self._streaming_tail_launched = True
+                threading.Thread(target=_instant_tail_transcriber, daemon=True, name="InstantTailTranscriber").start()
+                logger.info(f"[INSTANT DELIVERY] Launched parallel tail transcriber at stop+{round((time.perf_counter() - t_stop_start) * 1000, 1)}ms")
 
         # 3. Update UI to processing state
 
@@ -1095,8 +1588,17 @@ class GeminiFlowApp:
         self._is_cancelled = True
 
         self._streaming_thread_active = False
+        if hasattr(self, '_streaming_stop_event'):
+            self._streaming_stop_event.set()
         with getattr(self, '_streaming_lock', threading.Lock()):
             self._streaming_chunks = []
+            self._streaming_finalized_text = ""
+            self._streaming_tail_text = ""
+        # Signal events to unblock any waiting threads
+        if hasattr(self, '_streaming_consumer_done'):
+            self._streaming_consumer_done.set()
+        if hasattr(self, '_streaming_tail_done'):
+            self._streaming_tail_done.set()
         self.is_busy_processing = False
 
         self._busy_start_time = 0.0
@@ -1491,6 +1993,14 @@ class GeminiFlowApp:
 
         """
 
+        request_id = uuid.uuid4().hex[:8]
+        t_worker_start = time.perf_counter()
+        stage_timings: Dict[str, Any] = {
+            "request_id": request_id,
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "audio_duration_s": round(float(duration), 3),
+        }
+
         try:
 
             if self._is_cancelled:
@@ -1498,6 +2008,7 @@ class GeminiFlowApp:
                 return
 
             # 1. Resolve Application Context
+            t_ctx0 = time.perf_counter()
             target_hwnd = getattr(self.text_injector, "last_target_hwnd", None)
             app_context = AppIntelligenceManager.get_active_app_context(target_hwnd)
             app_name = app_context.app_name if app_context else self.text_injector.get_target_app_name()
@@ -1514,26 +2025,32 @@ class GeminiFlowApp:
             if category and category != "general":
                 context_parts.append(f"Category: {category}")
 
+            vocab_str = ""
             try:
-                from app.vocabulary.vocab_engine import VocabEngine
-                vocab_str = VocabEngine.get_instance().get_whisper_prompt()
+                if hasattr(self, "transcription_engine") and hasattr(self.transcription_engine, "_build_biasing_terms"):
+                    vocab_terms = self.transcription_engine._build_biasing_terms(max_terms=25)
+                    if vocab_terms:
+                        vocab_str = ", ".join(vocab_terms)
+                if not vocab_str:
+                    from app.vocabulary.vocab_engine import VocabEngine
+                    vocab_str = VocabEngine.get_instance().get_whisper_prompt()
                 if vocab_str:
-                    context_parts.append(f"Key Terms: {vocab_str[:120]}")
+                    context_parts.append(f"Key Terms: {vocab_str[:220]}")
             except Exception:
                 pass
 
             context_prompt = ". ".join(context_parts)
+            stage_timings["context_ms"] = round((time.perf_counter() - t_ctx0) * 1000.0, 2)
             if context_prompt:
                 logger.info(f"[CONTEXT INJECTION] Active context prior: '{context_prompt}'")
 
             active_profile = self.config.get("active_profile", "coding")
 
-            active_mode = self.config.get("mode_preset", "clean_dictation")
+            session_id = getattr(self, "_active_session_id", None) or request_id
+            stage_timings["session_id"] = session_id
+            active_mode = self.config.get("mode_preset", "quick_grammar")
 
-            active_model = self.config.get("model_name") or ("groq-whisper-turbo" if self.config.get("groq_api_key") else "Offline Local Speech (Whisper AI)")
-
-            if not active_model or active_model == "auto":
-                active_model = "groq-whisper-turbo" if self.config.get("groq_api_key") else "Offline Local Speech (Whisper AI)"
+            active_model = self._resolve_active_asr_model()
 
             # Dynamic Vision Routing: If Vision-Guided Voice is enabled, route to Gemini 2.5 Flash
             # because local Whisper and Groq cannot process image inputs!
@@ -1547,7 +2064,12 @@ class GeminiFlowApp:
             primary_lang = self.config.get_primary_language_code() if hasattr(self.config, 'get_primary_language_code') else "en"
 
             # 2. Fast Acoustic Silence Check: Allow all recorded audio through to Whisper ASR
-            if duration <= 0.1 or not wav_bytes or len(wav_bytes) < 400:
+            streaming_used = (
+            hasattr(self.recorder, 'rolling_chunks_were_emitted')
+            and self.recorder.rolling_chunks_were_emitted()
+            and not getattr(self, '_active_screen_b64', None)
+        )
+            if duration <= 0.1 or (not streaming_used and (not wav_bytes or len(wav_bytes) < 400)):
                 logger.info(f"Acoustic check: Audio is empty ({duration:.2f}s). Skipping AI call.")
                 self.signals.finished.emit(True, "", duration, active_mode, app_name, active_model, "")
                 return
@@ -1556,32 +2078,32 @@ class GeminiFlowApp:
             api_key = self.config.get_api_key()
             self.transcription_engine.set_api_key(api_key)
 
-            # Step 2: Intelligent Sequential Chunk Processing & Cumulative Context Reconciliation
-            # For continuous speech where rolling chunks were emitted, finalize sequential cumulative stream.
+            # Step 2: INSTANT DELIVERY — Streaming Chunk Pipeline with Parallel Tail Transcription
+            # For continuous speech where rolling chunks were emitted, finalize using pre-computed results.
+            # Tail transcription was already launched in parallel by on_stop_speech().
             # If no chunks were emitted (< 2.5s quick utterance), transcribe in-memory buffer directly.
-            streaming_used = hasattr(self.recorder, 'rolling_chunks_were_emitted') and self.recorder.rolling_chunks_were_emitted()
-            if streaming_used and (getattr(self, '_streaming_chunks', None) or getattr(self, '_streaming_pending_futures', None) or getattr(self, '_reorder_buffer', None)):
-                logger.info(f"[CONTEXT RECONCILER] Finalizing cumulative stream for {duration:.2f}s dictation...")
-                # 1. Dynamic Queue Draining: wait for sequential consumer to process all remaining audio chunks
-                q_ref = getattr(self, '_streaming_chunk_queue', None)
-                if q_ref is not None:
-                    try:
-                        q_ref.put(None)
-                    except Exception:
-                        pass
-                with self._streaming_lock:
-                    pending_threads = list(getattr(self, '_streaming_pending_futures', []))
+            t_asr_stage0 = time.perf_counter()
+            stage_timings["streaming_used"] = bool(streaming_used)
+            if streaming_used and not getattr(self, '_active_screen_b64', None) and (getattr(self, '_streaming_chunks', None) or getattr(self, '_streaming_pending_futures', None) or getattr(self, '_reorder_buffer', None)):
+                logger.info(f"[INSTANT DELIVERY] [request_id={request_id}] Finalizing streaming pipeline for {duration:.2f}s dictation...")
 
+                # 1. Wait for consumer thread to finish processing all queued chunks
+                #    The streaming loop already sent None sentinel when recording stopped.
+                #    Use Event-based wait instead of polling — typically instant since consumer
+                #    processes chunks faster than they arrive (tiny.en: 2.8s audio in ~0.2s).
+                t_drain0 = time.perf_counter()
                 whisper_sz = str(self.config.get("whisper_model", "small.en")).lower()
-                max_drain_wait = 2.0 if "tiny" in whisper_sz else (3.5 if "base" in whisper_sz else 4.5)
-                drain_start = time.time()
-                if q_ref is not None:
-                    while not q_ref.empty() and (time.time() - drain_start) < max_drain_wait:
-                        time.sleep(0.08)
+                max_consumer_wait = 1.0 if "tiny" in whisper_sz else (2.0 if "base" in whisper_sz else 3.0)
 
-                for pt in pending_threads:
-                    remaining_time = max(0.5, max_drain_wait - (time.time() - drain_start))
-                    pt.join(timeout=remaining_time)
+                consumer_done_evt = getattr(self, "_streaming_consumer_done", None)
+                consumer_done = consumer_done_evt.wait(timeout=max_consumer_wait) if consumer_done_evt is not None else True
+                if not consumer_done:
+                    # Consumer still has an in-flight chunk — wait a bit more with thread join
+                    logger.info(f"[INSTANT DELIVERY] Consumer still running after {max_consumer_wait}s, waiting for in-flight chunk...")
+                    with self._streaming_lock:
+                        pending_threads = list(getattr(self, '_streaming_pending_futures', []))
+                    for pt in pending_threads:
+                        pt.join(timeout=max(0.5, max_consumer_wait * 0.5))
 
                 # 1b. Flush any remaining in-flight items in reorder buffer monotonically
                 with self._streaming_lock:
@@ -1594,42 +2116,137 @@ class GeminiFlowApp:
                                 chunk_id=seq,
                                 raw_text=c_txt,
                                 language=primary_lang,
-                                duration=c_dur
+                                duration=c_dur,
+                                session_id=session_id
                             )
                             self._streaming_chunks.append((seq, c_txt))
 
-                # 2. Transcribe un-emitted tail chunk (< 2 seconds of audio)
-                tail_wav = self.recorder.get_tail_chunk(min_sec=0.2)
-                if tail_wav and len(tail_wav) > 100:
-                    tail_dur = 0.0
+                drain_ms = round((time.perf_counter() - t_drain0) * 1000.0, 2)
+                stage_timings["streaming_drain_ms"] = drain_ms
+                logger.info(f"[INSTANT DELIVERY] Consumer drain completed in {drain_ms}ms (consumer_done={consumer_done})")
+
+                # 2. Wait for parallel tail transcription (launched by on_stop_speech)
+                t_tail0 = time.perf_counter()
+                tail_done_evt = getattr(self, "_streaming_tail_done", None)
+                tail_launched = getattr(self, '_streaming_tail_launched', False)
+                if tail_launched and tail_done_evt is not None and not tail_done_evt.is_set():
+                    max_tail_wait = 0.8 if "tiny" in whisper_sz else (1.5 if "base" in whisper_sz else 2.5)
+                    tail_done_evt.wait(timeout=max_tail_wait)
+
+                # Inject tail text into reconciler
+                tail_raw_text = getattr(self, '_streaming_tail_text', "")
+
+                # Fallback capture: if consumer drained remaining buffer or on_stop_speech did not
+                # launch the instant tail thread, flush any unconsumed audio via get_tail_chunk().
+                if not tail_launched and not tail_raw_text and not self._is_cancelled and hasattr(self.recorder, "get_tail_chunk"):
                     try:
-                        from app.transcription.chunker import get_audio_info
-                        tail_dur, _, _, _ = get_audio_info(tail_wav)
-                    except Exception:
-                        pass
-                    with self._streaming_lock:
-                        ctx_prompt = self._context_reconciler.get_context_prompt_for_model(max_words=40)
-                    tail_trans = self.transcription_engine.transcribe(
-                        tail_wav,
-                        model_name=active_model,
-                        language=primary_lang,
-                        previous_context=ctx_prompt
-                    )
-                    if tail_trans.success and tail_trans.text.strip():
-                        with self._streaming_lock:
-                            self._context_reconciler.add_chunk(
-                                chunk_id=999999,
-                                raw_text=tail_trans.text.strip(),
+                        fb_tail_wav = self.recorder.get_tail_chunk(min_sec=0.2)
+                        if fb_tail_wav and len(fb_tail_wav) > 100 and AudioRecorder.contains_speech(fb_tail_wav, threshold_rms=0.005, threshold_peak=0.02):
+                            try:
+                                from app.transcription.chunker import get_audio_info
+                                self._streaming_tail_dur, _, _, _ = get_audio_info(fb_tail_wav)
+                            except Exception:
+                                self._streaming_tail_dur = 0.0
+                            with self._streaming_lock:
+                                ctx_prompt = self._context_reconciler.get_context_prompt_for_model(max_words=40)
+                            api_k = self.config.get_api_key()
+                            self.transcription_engine.set_api_key(api_k)
+                            fb_res = self.transcription_engine.transcribe(
+                                fb_tail_wav,
+                                model_name=active_model,
                                 language=primary_lang,
-                                duration=tail_dur
+                                previous_context=ctx_prompt,
+                                decode_mode="streaming",
                             )
+                            if fb_res and fb_res.success and fb_res.text.strip():
+                                tail_raw_text = fb_res.text.strip()
+                                self._streaming_tail_text = tail_raw_text
+                    except Exception as fb_tail_err:
+                        logger.debug(f"[INSTANT DELIVERY] Fallback tail capture note: {fb_tail_err}")
+                if tail_raw_text:
+                    tail_dur = getattr(self, '_streaming_tail_dur', 0.0)
+                    with self._streaming_lock:
+                        self._context_reconciler.add_chunk(
+                            chunk_id=999999,
+                            raw_text=tail_raw_text,
+                            language=primary_lang,
+                            duration=tail_dur,
+                            session_id=session_id
+                        )
+
+                tail_ms = round((time.perf_counter() - t_tail0) * 1000.0, 2)
+                stage_timings["tail_asr_ms"] = tail_ms
+                logger.info(f"[INSTANT DELIVERY] Tail integration completed in {tail_ms}ms (tail_text='{tail_raw_text[:50]}...')")
+
+                # 2b. Pass-2 Final Clause Reconciliation for any remaining unreconciled multi-chunk span (<= 18s)
+                #     Run synchronously at stop time only for fast cloud models (Groq/Deepgram); on local CPU
+                #     Whisper, completed clauses are already upgraded in background pauses so stop-to-paste stays <200ms.
+                try:
+                    is_fast_cloud_asr = any(m in str(active_model).lower() for m in ("groq", "deepgram", "nova"))
+                    pending_final = (
+                        self._context_reconciler.get_pending_clause_span(
+                            max_clause_sec=18.0,
+                            min_chunks=2,
+                            include_open_tail=True,
+                        )
+                        if is_fast_cloud_asr
+                        else None
+                    )
+                    if pending_final is not None and not self._is_cancelled and hasattr(self.recorder, "get_wav_slice"):
+                        sc_id, ec_id, sp_start, sp_end, prior_ctx = pending_final
+                        clause_wav = self.recorder.get_wav_slice(sp_start, sp_end)
+                        if clause_wav and len(clause_wav) > 1000:
+                            t_p2_final0 = time.perf_counter()
+                            p2_final_res = self.transcription_engine.transcribe(
+                                clause_wav,
+                                model_name=active_model,
+                                language=primary_lang,
+                                previous_context=prior_ctx,
+                                decode_mode="final",
+                            )
+                            if p2_final_res and p2_final_res.success and p2_final_res.text.strip():
+                                p2_final_txt = p2_final_res.text.strip()
+                                try:
+                                    from app.vocabulary.vocab_engine import VocabEngine
+                                    p2_final_txt = VocabEngine.get_instance().normalize(p2_final_txt)
+                                except Exception:
+                                    pass
+                                try:
+                                    from app.transcription.universal_pipeline import VoiceTriggerExpander
+                                    snips = self.config.get_snippets()
+                                    if snips:
+                                        p2_final_txt = VoiceTriggerExpander.expand_triggers(p2_final_txt, snips)
+                                except Exception:
+                                    pass
+                                self._context_reconciler.replace_clause_span(
+                                    start_chunk_id=sc_id,
+                                    end_chunk_id=ec_id,
+                                    pass2_text=p2_final_txt,
+                                    language=primary_lang,
+                                    session_id=session_id,
+                                )
+                                self._pre_polished_cache = None
+                                self._incremental_polished_prefix = None
+                                stage_timings["pass2_reconcile_ms"] = round((time.perf_counter() - t_p2_final0) * 1000.0, 2)
+                                logger.info(
+                                    f"[TWO-PASS RECONCILE] Stop-time clause [{sc_id}..{ec_id}] upgraded in "
+                                    f"{stage_timings['pass2_reconcile_ms']}ms: '{p2_final_txt[:60]}...'"
+                                )
+                except Exception as p2_err:
+                    logger.debug(f"[TWO-PASS RECONCILE] Stop-time fallback to Pass-1: {p2_err}")
 
                 # 3. Finalize cumulative contextual transcription
+                t_merge0 = time.perf_counter()
                 with self._streaming_lock:
                     merged_text = self._context_reconciler.finalize(language=primary_lang)
+                merge_ms = round((time.perf_counter() - t_merge0) * 1000.0, 2)
+                stage_timings["chunk_merging_ms"] = merge_ms
+
+                total_instant_ms = round((time.perf_counter() - t_asr_stage0) * 1000.0, 2)
+                logger.info(f"[INSTANT DELIVERY] ⚡ Total ASR stage: {total_instant_ms}ms (drain={drain_ms}ms, tail={tail_ms}ms, merge={merge_ms}ms)")
 
                 if merged_text:
-                    logger.info(f"[CONTEXT RECONCILER] Successfully finalized cumulative transcript: '{merged_text[:75]}...'")
+                    logger.info(f"[INSTANT DELIVERY] Successfully finalized cumulative transcript: '{merged_text[:75]}...'")
                     from app.transcription.contract import Transcript
                     transcript = Transcript(
                         text=merged_text,
@@ -1641,7 +2258,9 @@ class GeminiFlowApp:
                         success=True
                     )
                 else:
-                    logger.warning("[CONTEXT RECONCILER] Chunks empty, falling back to full audio transcription.")
+                    logger.warning("[INSTANT DELIVERY] Chunks empty, falling back to full audio transcription.")
+                    if not wav_bytes and hasattr(self.recorder, 'build_full_wav_bytes'):
+                        _, wav_bytes, _, _, _ = self.recorder.build_full_wav_bytes(wall_duration=duration)
                     transcript = self.transcription_engine.transcribe(
                         wav_path_or_bytes=wav_target if (isinstance(wav_target, str) and os.path.exists(wav_target)) else wav_bytes,
                         model_name=active_model,
@@ -1661,6 +2280,8 @@ class GeminiFlowApp:
                     image_b64=screen_img
                 )
 
+            stage_timings["asr_stage_ms"] = round((time.perf_counter() - t_asr_stage0) * 1000.0, 2)
+
             # Resilient offline fallback if online model failed
 
             offline_fallback_on = self.config.get_offline_fallback_enabled() if hasattr(self.config, "get_offline_fallback_enabled") else self.config.get("offline_fallback_enabled", True)
@@ -1671,6 +2292,7 @@ class GeminiFlowApp:
 
                 self.hud.show_state(FloatingHUD.STATE_PROCESSING, "Offline Rescue...")
 
+                t_fb0 = time.perf_counter()
                 transcript = self.transcription_engine.transcribe(
 
                     wav_path_or_bytes=wav_bytes if (wav_bytes and len(wav_bytes) > 800) else wav_target,
@@ -1682,6 +2304,7 @@ class GeminiFlowApp:
                     previous_context=context_prompt
 
                 )
+                stage_timings["fallback_asr_ms"] = round((time.perf_counter() - t_fb0) * 1000.0, 2)
 
             if not transcript.success:
 
@@ -1701,21 +2324,17 @@ class GeminiFlowApp:
 
                 return
 
-            # 4. Voice Intent & Command Routing (All 16 Profile Categories)
-
-            clipboard_text = getattr(self, "_pre_recorded_selected_text", "") or ""
-
-            if not clipboard_text:
-
-                try:
-
-                    clipboard_text = self.text_injector.get_selected_text() or pyperclip.paste() or ""
-
-                except Exception:
-
-                    pass
-
-            matched_cmd_info = match_spoken_command(raw_result, selected_text=clipboard_text)
+            # Fast command check first without touching clipboard (saves ~100-165ms on normal dictation)
+            matched_cmd_info = match_spoken_command(raw_result, selected_text="")
+            if matched_cmd_info is not None and (not matched_cmd_info[1] or len(matched_cmd_info[1].strip()) < 2):
+                clipboard_text = getattr(self, "_pre_recorded_selected_text", "") or ""
+                if not clipboard_text:
+                    try:
+                        clipboard_text = self.text_injector.get_selected_text() or pyperclip.paste() or ""
+                    except Exception:
+                        pass
+                if clipboard_text:
+                    matched_cmd_info = match_spoken_command(raw_result, selected_text=clipboard_text)
 
             if matched_cmd_info is not None:
 
@@ -1727,53 +2346,97 @@ class GeminiFlowApp:
 
                 cmd_success, cmd_output = self._execute_voice_command(matched_cmd, cmd_payload, app_context)
 
-                if cmd_success and cmd_output:
-
-                    cmd_output = GeminiEngine.apply_dictionary(cmd_output, self.config.get_dictionary())
-
+                if cmd_success:
+                    if cmd_output:
+                        cmd_output = GeminiEngine.apply_dictionary(cmd_output, self.config.get_dictionary())
                     cmd_model = (
                         getattr(self, "gemini_transform_service", None) and self.gemini_transform_service.last_model_used
                     ) or transcript.model
-
                     self.signals.finished.emit(True, cmd_output, duration, f"Command: {matched_cmd.name}", app_name, cmd_model, raw_result)
-
                     return
-
                 else:
-
                     err_msg = cmd_output or f"Command '{matched_cmd.name}' failed."
-
                     logger.warning(f"Voice command '{matched_cmd.name}' failed: {err_msg}")
-
                     self.signals.finished.emit(False, err_msg, duration, f"Command: {matched_cmd.name}", app_name, "gemini-2.5-flash", raw_result)
-
                     return
 
             # 5. Shared Universal Transcription Pipeline
+            # Check pre-polished cache first (0ms when speculative tail already pre-polished during pause)
+            pre_cache = getattr(self, "_pre_polished_cache", None)
+            if (
+                pre_cache
+                and pre_cache[0] == raw_result
+                and pre_cache[2] == active_mode
+                and pre_cache[3] == primary_lang
+                and pre_cache[4] == session_id
+            ):
+                final_text = pre_cache[1]
+                stage_timings["tier2_polish_ms"] = 0.0
+                pipeline_timings: Dict[str, float] = {"pipeline_total_ms": 0.0}
+                total_ms = round((time.perf_counter() - t_worker_start) * 1000.0, 2)
+                rtf = round((total_ms / 1000.0) / max(float(duration), 0.001), 4)
+                stage_timings.update({
+                    "model": transcript.model,
+                    "mode": active_mode,
+                    "pipeline_stages_ms": pipeline_timings,
+                    "total_ms": total_ms,
+                    "rtf": rtf,
+                })
+                self._last_timing_metrics = stage_timings
+                logger.info(f"[INSTANT DELIVERY] ⚡ Pre-polished cache HIT! Total worker time: {total_ms}ms")
+                self.signals.finished.emit(True, final_text, duration, active_mode, app_name, transcript.model, raw_result)
+                return
 
-            # Tier-2 Cognitive Grammar & Professional English Polish Layer (Always-On Wispr Flow Standard)
-            # Guarantees 100% grammar accuracy across all 12 tenses, filler removal, self-corrections, and formatting
+            pre_tier2_raw = raw_result
+            t_tier2_0 = time.perf_counter()
             cleanup_lvl = self.config.get_cleanup_level() if hasattr(self.config, 'get_cleanup_level') else self.config.get("cleanup_level", "light")
             if raw_result and len(raw_result.strip()) > 1 and active_mode not in ("raw_verbatim", "verbatim") and cleanup_lvl != "none":
                 words_list = raw_result.strip().split()
-                is_short_utterance = len(words_list) <= 15
-                is_standard_dictation = active_mode in ("clean_dictation", "light", "default", "standard") or not active_mode
-                has_complex_mode = any(m in str(active_mode).lower() for m in ("smart_polish", "code_dev", "prompt_enhancer", "executive", "translate"))
-                has_bullet_command = any(k in raw_result.lower() for k in ("bullet point", "new line", "next line", "format as", "create a table", "table:"))
+                is_quick_grammar_mode = active_mode in ("quick_grammar", "clean_dictation", "light", "default", "standard") or not active_mode
+                has_complex_mode = any(m in str(active_mode).lower() for m in ("smart_polish", "ai_polish", "code_dev", "prompt_enhancer", "executive", "translate"))
 
-                if is_short_utterance and is_standard_dictation and not has_complex_mode and not has_bullet_command and cleanup_lvl != "heavy":
-                    try:
+                # Sentinel Shielding: expand Quick Text snippets before LLM polish and shield bodies with __SNIPPET_PLACEHOLDER_<idx>__
+                from app.transcription.universal_pipeline import VoiceTriggerExpander
+                snips = self.config.get_snippets() if hasattr(self.config, "get_snippets") else []
+
+                # Incremental Clause-Level Tier-2 Prefix Optimization:
+                # If the streaming prefix was already polished during speech, polish only the final tail!
+                inc_prefix = getattr(self, "_incremental_polished_prefix", None)
+                inc_used = False
+                if (
+                    inc_prefix
+                    and is_quick_grammar_mode
+                    and not has_complex_mode
+                    and cleanup_lvl != "heavy"
+                    and inc_prefix[2] == active_mode
+                    and inc_prefix[3] == primary_lang
+                    and inc_prefix[4] == session_id
+                    and inc_prefix[0]
+                    and raw_result.startswith(inc_prefix[0])
+                    and len(raw_result) > len(inc_prefix[0])
+                ):
+                    tail_part = raw_result[len(inc_prefix[0]):].strip()
+                    if tail_part:
+                        sh_tail, sh_tail_pairs = VoiceTriggerExpander.shield_snippets(tail_part, snips)
                         from app.intelligence.ai_polish_brain import AIPolishBrain
-                        fast_polished = AIPolishBrain.polish_speech(raw_result)
-                        if fast_polished and fast_polished.strip():
-                            logger.info(f"[FAST-PATH] Short dictation ({len(words_list)} words) polished via local AIPolishBrain in <1ms (0ms cloud latency).")
-                            raw_result = fast_polished.strip()
-                    except Exception as fp_err:
-                        logger.debug(f"Fast-path polish note: {fp_err}")
-                elif "gemini" in str(active_model).lower():
-                    # Single-Turn Efficiency: Gemini models already perform unified ASR + grammar cleanup in 1 turn
-                    # Skipping redundant second network call cuts latency by 50-70% and preserves authentic greetings
-                    logger.info(f"[SINGLE-TURN GEMINI] '{active_model}' completed transcription and polish in a single unified turn.")
+                        pol_tail_sh = AIPolishBrain.polish_speech(sh_tail) or sh_tail
+                        pol_tail = VoiceTriggerExpander.restore_snippets(pol_tail_sh, sh_tail_pairs)
+                        raw_result = f"{inc_prefix[1].rstrip()} {pol_tail.lstrip()}".strip()
+                    else:
+                        raw_result = inc_prefix[1]
+                    inc_used = True
+                    logger.info(f"[INSTANT DELIVERY] Incremental Tier-2 tail-only polish HIT ({len(tail_part)} tail chars).")
+
+                if inc_used:
+                    shielded_input, shielded_pairs = raw_result, []
+                else:
+                    shielded_input, shielded_pairs = VoiceTriggerExpander.shield_snippets(raw_result, snips)
+
+                if inc_used:
+                    pass
+                elif "gemini" in str(transcript.model).lower() and is_quick_grammar_mode:
+                    logger.info(f"[SINGLE-TURN GEMINI] '{transcript.model}' completed transcription and grammar in a single unified turn.")
+                    raw_result = VoiceTriggerExpander.restore_snippets(shielded_input, shielded_pairs)
                 else:
                     try:
                         service = getattr(self, "gemini_transform_service", None)
@@ -1781,28 +2444,75 @@ class GeminiFlowApp:
                             from app.transformation.gemini_transform_service import GeminiTransformService
                             service = GeminiTransformService(config_manager=self.config)
                             self.gemini_transform_service = service
+
                         ctx_dict = {
                             "app_name": app_name,
                             "window_title": window_title,
                             "category": category,
                             "custom_vocab": vocab_str if ('vocab_str' in locals() and vocab_str) else ""
                         }
-                        polish_res = service.transform_universal_text(
-                            text=raw_result,
-                            app_context=ctx_dict
-                        )
-                        if polish_res.success and polish_res.text:
-                            raw_result = polish_res.text.strip()
+                        is_code_ctx = str(category or "").lower() in ("code", "ide", "terminal", "developer") or str(active_mode).lower() == "code_dev"
+                        writing_style = self.config.get("writing_style", "Formal") if hasattr(self.config, "get") else "Formal"
+
+                        is_english_lang = str(primary_lang or "en").strip().lower().startswith("en")
+                        if is_quick_grammar_mode and not has_complex_mode and cleanup_lvl != "heavy":
+                            has_cloud_key = bool(
+                                (service.get_api_key() and service.get_api_key() not in service._gemini_invalid_keys)
+                                or (service.get_groq_api_key() and service.get_groq_api_key() not in service._groq_invalid_keys)
+                            )
+                            if has_cloud_key and is_english_lang:
+                                # Option #1: Enforce 150ms stop-time budget for quick_grammar/clean_dictation;
+                                # if cloud takes >150ms, fall through immediately to 3ms AIPolishBrain.
+                                _p_holder = [None]
+                                _p_done = threading.Event()
+                                def _run_cloud_polish():
+                                    try:
+                                        _p_holder[0] = service.polish_strict_verbatim(
+                                            text=shielded_input,
+                                            app_context=ctx_dict,
+                                            writing_style=writing_style,
+                                            is_code_context=is_code_ctx,
+                                            cleanup_level=cleanup_lvl,
+                                        )
+                                    except Exception:
+                                        pass
+                                    finally:
+                                        _p_done.set()
+                                threading.Thread(target=_run_cloud_polish, daemon=True, name="FastTier2Polish").start()
+                                if _p_done.wait(timeout=0.15):
+                                    polish_res = _p_holder[0]
+                                else:
+                                    logger.info("[FAST PATH] Cloud Tier-2 exceeded 150ms budget; rescuing via <5ms AIPolishBrain.")
+                                    polish_res = None
+                            else:
+                                polish_res = None
                         else:
-                            # Try local Ollama Qwen 2.5 3B first for intelligent offline 12-tense polish
+                            polish_res = service.transform_universal_text(
+                                text=shielded_input,
+                                app_context=ctx_dict
+                            )
+
+                        if polish_res and polish_res.success and polish_res.text:
+                            raw_result = VoiceTriggerExpander.restore_snippets(polish_res.text.strip(), shielded_pairs)
+                            logger.info(
+                                f"[TIER-2 POLISH] ({len(words_list)} words) via '{polish_res.model_used}' "
+                                f"in {round(polish_res.latency_seconds * 1000.0, 1)}ms"
+                            )
+                        else:
+                            # Offline / Zero-Bypass Fallback: Ollama (only if already running or heavy/complex mode) -> AIPolishBrain
                             ollama_success = False
                             try:
                                 from app.intelligence.ollama_engine import OllamaEngine
-                                if OllamaEngine.ensure_daemon_running(timeout=0.3) and OllamaEngine.is_available():
+                                ollama_ready = (
+                                    OllamaEngine.is_available(timeout=0.05)
+                                    if (is_quick_grammar_mode and not has_complex_mode)
+                                    else (OllamaEngine.ensure_daemon_running(timeout=0.3) and OllamaEngine.is_available())
+                                )
+                                if ollama_ready:
                                     active_ollama_model = self.config.get("ollama_model") or "qwen2.5:3b"
-                                    ok, qwen_text = OllamaEngine.polish_text(raw_result, model_name=active_ollama_model)
+                                    ok, qwen_text = OllamaEngine.polish_text(shielded_input, model_name=active_ollama_model)
                                     if ok and qwen_text:
-                                        raw_result = qwen_text.strip()
+                                        raw_result = VoiceTriggerExpander.restore_snippets(qwen_text.strip(), shielded_pairs)
                                         ollama_success = True
                                         logger.info(f"[OFFLINE POLISH] Polished via local Ollama ({active_ollama_model}).")
                             except Exception as ollama_ex:
@@ -1810,32 +2520,27 @@ class GeminiFlowApp:
 
                             if not ollama_success:
                                 from app.intelligence.ai_polish_brain import AIPolishBrain
-                                raw_result = AIPolishBrain.polish_speech(raw_result)
+                                polished_local = AIPolishBrain.polish_speech(shielded_input) or shielded_input
+                                raw_result = VoiceTriggerExpander.restore_snippets(polished_local, shielded_pairs)
                                 logger.info("[OFFLINE POLISH] Polished via local on-device AIPolishBrain.")
                     except Exception as polish_err:
                         logger.warning(f"Tier-2 Polish fallback to local pipeline: {polish_err}")
-                        ollama_success = False
                         try:
-                            from app.intelligence.ollama_engine import OllamaEngine
-                            if OllamaEngine.ensure_daemon_running(timeout=0.3) and OllamaEngine.is_available():
-                                active_ollama_model = self.config.get("ollama_model") or "qwen2.5:3b"
-                                ok, qwen_text = OllamaEngine.polish_text(raw_result, model_name=active_ollama_model)
-                                if ok and qwen_text:
-                                    raw_result = qwen_text.strip()
-                                    ollama_success = True
-                                    logger.info(f"[OFFLINE POLISH] Rescued via local Ollama ({active_ollama_model}).")
+                            from app.intelligence.ai_polish_brain import AIPolishBrain
+                            polished_local = AIPolishBrain.polish_speech(shielded_input) or shielded_input
+                            raw_result = VoiceTriggerExpander.restore_snippets(polished_local, shielded_pairs)
                         except Exception:
-                            pass
-                        if not ollama_success:
-                            try:
-                                from app.intelligence.ai_polish_brain import AIPolishBrain
-                                raw_result = AIPolishBrain.polish_speech(raw_result)
-                            except Exception:
-                                pass
+                            raw_result = VoiceTriggerExpander.restore_snippets(shielded_input, shielded_pairs)
+
+            stage_timings["tier2_polish_ms"] = round((time.perf_counter() - t_tier2_0) * 1000.0, 2)
 
             from app.transcription.universal_pipeline import UniversalPipeline
 
-            pipeline = UniversalPipeline(self.config)
+            pipeline = getattr(self, "_universal_pipeline_instance", None)
+            if pipeline is None:
+                pipeline = UniversalPipeline(self.config)
+                self._universal_pipeline_instance = pipeline
+            pipeline_timings: Dict[str, float] = {}
 
             final_text = pipeline.process(
 
@@ -1853,13 +2558,30 @@ class GeminiFlowApp:
 
                 app_name=app_name,
 
-                app_category=category
+                app_category=category,
+
+                timing_out=pipeline_timings
 
             )
 
+            total_ms = round((time.perf_counter() - t_worker_start) * 1000.0, 2)
+            rtf = round((total_ms / 1000.0) / max(float(duration), 0.001), 4)
+            stage_timings.update({
+                "model": transcript.model,
+                "mode": active_mode,
+                "pipeline_stages_ms": pipeline_timings,
+                "total_ms": total_ms,
+                "rtf": rtf,
+            })
+            self._last_timing_metrics = stage_timings
+            logger.info(
+                f"[TIMING] request_id={request_id} model={transcript.model} dur={duration:.2f}s "
+                f"asr_ms={stage_timings.get('asr_stage_ms', 0)} tier2_ms={stage_timings.get('tier2_polish_ms', 0)} "
+                f"pipeline_ms={pipeline_timings.get('pipeline_total_ms', 0)} total_ms={total_ms} rtf={rtf}"
+            )
             logger.info(f"[DIAGNOSTIC] Capture={duration:.2f}s, Raw='{raw_result}', Final='{final_text}' (Model={transcript.model})")
 
-            self.signals.finished.emit(True, final_text, duration, active_mode, app_name, transcript.model, raw_result)
+            self.signals.finished.emit(True, final_text, duration, active_mode, app_name, transcript.model, pre_tier2_raw)
 
         except Exception as e:
 
@@ -1872,7 +2594,42 @@ class GeminiFlowApp:
         """
         Executes any of the 16 Profile Command Categories via the dedicated Gemini API Key
         service (strictly decoupled from whichever dictation model transcribed speech).
+        Local formatting action commands (bullet point, numbered list) execute in 0ms with 0 LLM calls.
         """
+        cmd_id = getattr(cmd, "id", "")
+        if cmd_id == "action_bullet_point":
+            clean_p = (payload or "").strip()
+            return (True, f"• {clean_p}") if clean_p else (True, "• ")
+        if cmd_id == "action_numbered_list":
+            clean_p = (payload or "").strip()
+            return (True, f"1. {clean_p}") if clean_p else (True, "1. ")
+        if cmd_id == "action_undo":
+            try:
+                self.text_injector.send_keystroke_combination([0x11, 0x5A])  # Ctrl + Z
+            except Exception:
+                pass
+            return True, ""
+        if cmd_id == "action_select_all":
+            try:
+                self.text_injector.send_keystroke_combination([0x11, 0x41])  # Ctrl + A
+            except Exception:
+                pass
+            return True, ""
+        if cmd_id == "action_copy_all":
+            try:
+                self.text_injector.send_keystroke_combination([0x11, 0x43])  # Ctrl + C
+            except Exception:
+                pass
+            return True, ""
+        if cmd_id == "action_clear_all":
+            try:
+                self.text_injector.send_keystroke_combination([0x11, 0x41])  # Ctrl + A
+                time.sleep(0.04)
+                self.text_injector.send_keystroke_combination([0x2E])        # Delete
+            except Exception:
+                pass
+            return True, ""
+
         ctx_dict = {"app_name": getattr(app_context, "app_name", "")} if app_context is not None else None
         service = getattr(self, "gemini_transform_service", None)
         if service is None:
@@ -1888,7 +2645,11 @@ class GeminiFlowApp:
     def _get_llm_polish_fn(self, active_model: str):
 
         """Returns the LLM copy-editor function for the active model."""
-        groq_k = self.config.get("groq_api_key") or os.environ.get("GROQ_API_KEY", "")
+        groq_k = (
+            self.config.get_groq_api_key()
+            if hasattr(self.config, "get_groq_api_key")
+            else (self.config.get("groq_api_key") or "")
+        )
         if groq_k:
             def _groq_fast_polish(raw_chunk: str, prompt: str) -> Tuple[bool, str]:
                 service = getattr(self, "gemini_transform_service", None)
@@ -2209,18 +2970,23 @@ class GeminiFlowApp:
 
                         self.hud.show_state(FloatingHUD.STATE_OFFLINE, "Offline Dictation Pasted! 🎙️")
 
-                        # Start Auto-Learning Dictionary 5s post-paste listener
+                        # Start Auto-Learning Dictionary post-paste listener
                         if self.config.get("auto_learn_enabled", True):
                             try:
                                 from app.vocabulary.auto_learner import AutoLearner
+                                pasted_for_monitor = getattr(self.text_injector, "_last_injected_text", None) or text_or_error
                                 def _on_offline_learned(target, replacement):
                                     if hasattr(self, 'hud') and self.hud:
                                         self.hud.show_state(FloatingHUD.STATE_OFFLINE, f"Learned: '{replacement}' 💡")
+                                    try:
+                                        self.signals.dictionary_learned.emit(target, replacement)
+                                    except Exception:
+                                        pass
                                 AutoLearner.start_post_paste_monitor(
-                                    text_or_error,
+                                    pasted_for_monitor,
                                     config_manager=self.config,
                                     on_learned_callback=_on_offline_learned,
-                                    timeout_seconds=5.0
+                                    timeout_seconds=10.0
                                 )
                             except Exception as al_err:
                                 logger.debug(f"Offline auto-learner monitor note: {al_err}")
@@ -2237,18 +3003,23 @@ class GeminiFlowApp:
 
                         self.hud.show_state(FloatingHUD.STATE_PASTED, "Pasted!")
 
-                        # Start Auto-Learning Dictionary 5s post-paste listener
+                        # Start Auto-Learning Dictionary post-paste listener
                         if self.config.get("auto_learn_enabled", True):
                             try:
                                 from app.vocabulary.auto_learner import AutoLearner
+                                pasted_for_monitor = getattr(self.text_injector, "_last_injected_text", None) or text_or_error
                                 def _on_learned(target, replacement):
                                     if hasattr(self, 'hud') and self.hud:
                                         self.hud.show_state(FloatingHUD.STATE_PASTED, f"Learned: '{replacement}' 💡")
+                                    try:
+                                        self.signals.dictionary_learned.emit(target, replacement)
+                                    except Exception:
+                                        pass
                                 AutoLearner.start_post_paste_monitor(
-                                    text_or_error,
+                                    pasted_for_monitor,
                                     config_manager=self.config,
                                     on_learned_callback=_on_learned,
-                                    timeout_seconds=5.0
+                                    timeout_seconds=10.0
                                 )
                             except Exception as al_err:
                                 logger.debug(f"Auto-learner monitor note: {al_err}")
@@ -2361,9 +3132,9 @@ class GeminiFlowApp:
 
                     self.tray.update_status("Ready", state="ready")
 
-            # 2. Maximum recording duration safety net (supports 4+ hours continuous marathon dictation)
+            # 2. Maximum recording duration safety net (10 minutes cap for memory & acoustic window stability)
 
-            max_recording_limit = float(self.config.get("max_recording_seconds", 14400.0))
+            max_recording_limit = float(self.config.get("max_recording_seconds", 600.0))
 
             if hasattr(self, 'recorder') and self.recorder and self.recorder.is_recording:
 

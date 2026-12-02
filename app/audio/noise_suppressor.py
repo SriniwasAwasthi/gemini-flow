@@ -28,7 +28,7 @@ class NoiseSuppressor:
         high_pass_hz: float = 80.0,
         gate_threshold_db: float = -42.0,
         whisper_mode: bool = False,
-        whisper_gain_db: float = 10.88  # ~3.5x soft gain as specified
+        whisper_gain_db: float = 7.9588  # Capped at <=2.5x linear gain per noise-floor directive
     ):
         self.sample_rate = sample_rate
         self.high_pass_hz = high_pass_hz
@@ -94,7 +94,8 @@ class NoiseSuppressor:
 
         # Soft sigmoid gain mask: values above threshold get gain ~1.0; below get attenuation
         scale = 10.0 / (linear_threshold + 1e-6)
-        gain = 1.0 / (1.0 + np.exp(-scale * (smooth_env - linear_threshold)))
+        exp_arg = np.clip(-scale * (smooth_env - linear_threshold), -60.0, 60.0)
+        gain = 1.0 / (1.0 + np.exp(exp_arg))
         min_gain = 10.0 ** (attenuation_db / 20.0)  # e.g. -14dB ~ 0.20
         effective_gain = min_gain + (1.0 - min_gain) * gain
 
@@ -106,14 +107,20 @@ class NoiseSuppressor:
         gain_db: Optional[float] = None
     ) -> np.ndarray:
         """
-        Whisper Mode: Boosts quiet whispered speech (+6dB to +12dB) with hyperbolic tangent (tanh)
-        soft limiter to prevent digital clipping or harsh distortion.
+        Whisper Mode: Boosts quiet speech with hyperbolic tangent (tanh) soft limiter,
+        capped at 2.5x linear gain and gated by the speech SNR floor so background
+        fan hiss is never amplified into phantom words.
         """
         if audio is None or len(audio) == 0:
             return audio
 
+        rms = float(np.sqrt(np.mean(audio ** 2) + 1e-9))
+        snr_floor = max(0.004, self._noise_floor_rms * 1.5)
+        if rms < snr_floor:
+            return audio.astype(np.float32)
+
         g_db = gain_db if gain_db is not None else self.whisper_gain_db
-        linear_gain = 10.0 ** (g_db / 20.0)  # +9dB is ~2.82x
+        linear_gain = min(10.0 ** (g_db / 20.0), 2.5)
 
         boosted = audio * linear_gain
         # Soft-saturating tanh limiter keeps amplitudes bounded in [-0.98, 0.98]

@@ -8,6 +8,7 @@ import copy
 import time
 import json
 import logging
+import threading
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 
@@ -159,6 +160,15 @@ DEFAULT_PROMPTS = {
         "Never repeat any word or phrase in an infinite loop. Add proper punctuation, semicolons, colons, and capitalization. "
         "Spoken commands ('new line', 'bullet point', 'colon', 'semicolon') must be formatted into respective symbols and line breaks. "
         "Output ONLY the transcribed text without quotes or commentary."
+    ),
+    "quick_grammar": (
+        "Convert the user's spoken dictation into grammatically correct, natural, readable sentences without unnecessarily changing the original wording or meaning.\n"
+        "Strict Rules:\n"
+        "1. Fix grammatical mistakes, subject-verb agreement, and punctuation (commas, periods, question marks, capitalization).\n"
+        "2. Remove unnecessary verbal fillers ('uh', 'um', 'ah', 'er') and resolve explicit self-corrections.\n"
+        "3. Preserve the speaker's original meaning, tone, simple vocabulary, and technical terminology.\n"
+        "4. Do NOT make ordinary sentences sound corporate, do NOT summarize, and do NOT invent or expand content.\n"
+        "5. Output ONLY the corrected text directly without preamble or quotes."
     )
 }
 GOLDEN_ANCHOR_EXAMPLES = """--- 22 FEW-SHOT GOLDEN ANCHOR DEMONSTRATIONS ---
@@ -260,6 +270,21 @@ DEFAULT_DICTIONARY = [
 
 DEFAULT_SNIPPETS = [
     {
+        "trigger": "my developer bio",
+        "content": "Srinivas Awasthi | AI Engineer & Systems Architect",
+        "text": "Srinivas Awasthi | AI Engineer & Systems Architect"
+    },
+    {
+        "trigger": "license header",
+        "content": "// Copyright 2026 Srinivas Awasthi. Licensed under the MIT License.",
+        "text": "// Copyright 2026 Srinivas Awasthi. Licensed under the MIT License."
+    },
+    {
+        "trigger": "meeting sync agenda",
+        "content": "Meeting Agenda:\n1. Speech pipeline latency & streaming milestones\n2. Model benchmarks\n3. Action items",
+        "text": "Meeting Agenda:\n1. Speech pipeline latency & streaming milestones\n2. Model benchmarks\n3. Action items"
+    },
+    {
         "trigger": "Hey I am Sriniwas LinkedIn GitHub",
         "content": "Hey, hello, I am Sri Srinivas Awasthi, and this is my LinkedIn: https://www.linkedin.com/in/srinivas-awasthi/, my GitHub: https://github.com/srinivas-awasthi"
     },
@@ -339,7 +364,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         {"display": "Ctrl + Shift + T", "internal": "<ctrl>+<shift>+t"},
         {"display": "Ctrl + Alt + T", "internal": "<ctrl>+<alt>+t"}
     ],
-    "mode_preset": "ai_polish",
+    "mode_preset": "quick_grammar",
     "custom_prompt": "",
     "saved_prompts": DEFAULT_SAVED_PROMPTS,
     "custom_vocabulary": ["Gemini Flow", "Faster-Whisper", "Ollama", "Wispr Flow", "localhost", "PyTorch", "LeetCode", "TypeScript"],
@@ -348,6 +373,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "input_device_index": None,
     "input_device_name": "Default System Microphone",
     "auto_paste": True,
+    "auto_learn_enabled": True,
     "play_sounds": True,
     "hud_position": "bottom_center",  # "bottom_center", "custom"
     "hud_custom_x": None,
@@ -356,7 +382,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "hud_theme": "dark_glass",
     "start_with_windows": True,
     "history_limit": 5000,
-    "max_recording_seconds": 14400,  # 4 hours continuous speech support
+    "max_recording_seconds": 600,  # 10 minutes continuous speech safety cap
     "settings_window_state": {
         "x": None,
         "y": None,
@@ -515,6 +541,8 @@ class ConfigManager:
     _instance: Optional["ConfigManager"] = None
 
     def __init__(self):
+        self._lock = threading.RLock()
+        self._explicit_keys: set = set()
         self.config: Dict[str, Any] = copy.deepcopy(DEFAULT_CONFIG)
         self.load_config()
 
@@ -527,7 +555,8 @@ class ConfigManager:
 
     def get_all(self) -> Dict[str, Any]:
         """Returns a shallow copy of the current configuration dictionary."""
-        return dict(self.config)
+        with self._lock:
+            return dict(self.config)
 
     @staticmethod
     def _deep_merge_defaults(target: Dict[str, Any], defaults: Dict[str, Any]) -> bool:
@@ -543,6 +572,10 @@ class ConfigManager:
         return changed
 
     def load_config(self) -> Dict[str, Any]:
+        with self._lock:
+            return self._load_config_unlocked()
+
+    def _load_config_unlocked(self) -> Dict[str, Any]:
         needs_save = False
         loaded = None
         bak_file = CONFIG_FILE.with_suffix(".json.bak")
@@ -563,6 +596,7 @@ class ConfigManager:
 
         if loaded is not None:
             try:
+                self._explicit_keys = set(loaded.keys())
                 self.config.update(loaded)
                 if self._deep_merge_defaults(self.config, DEFAULT_CONFIG):
                     needs_save = True
@@ -649,6 +683,16 @@ class ConfigManager:
                     self.config["translate_target_language"] = "English"
                     needs_save = True
 
+                # Enforce 600s (10 min) safety cap on legacy configs (R4 / F4)
+                try:
+                    curr_max_sec = float(self.config.get("max_recording_seconds", 600))
+                    if curr_max_sec > 600.0 or curr_max_sec <= 0:
+                        self.config["max_recording_seconds"] = 600
+                        needs_save = True
+                except Exception:
+                    self.config["max_recording_seconds"] = 600
+                    needs_save = True
+
                 if needs_save:
                     self.save_config()
                 logger.debug("Configuration loaded.")
@@ -663,23 +707,30 @@ class ConfigManager:
 
     def save_config(self) -> bool:
         """Saves configuration atomically to disk using os.replace and maintains a recovery backup."""
-        try:
-            import os
-            import shutil
-            CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-            if CONFIG_FILE.exists():
-                try:
-                    shutil.copy2(CONFIG_FILE, CONFIG_FILE.with_suffix(".json.bak"))
-                except Exception:
-                    pass
-            tmp_file = CONFIG_FILE.with_suffix(".tmp")
-            with open(tmp_file, "w", encoding="utf-8") as f:
-                json.dump(self.config, f, indent=4)
-            os.replace(tmp_file, CONFIG_FILE)
-            return True
-        except Exception as e:
-            logger.error(f"Failed to save config: {e}")
-            return False
+        with self._lock:
+            tmp_file = None
+            try:
+                import os
+                import shutil
+                CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+                if CONFIG_FILE.exists():
+                    try:
+                        shutil.copy2(CONFIG_FILE, CONFIG_FILE.with_suffix(".json.bak"))
+                    except Exception:
+                        pass
+                tmp_file = CONFIG_FILE.with_name(f"{CONFIG_FILE.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+                with open(tmp_file, "w", encoding="utf-8") as f:
+                    json.dump(self.config, f, indent=4)
+                os.replace(tmp_file, CONFIG_FILE)
+                return True
+            except Exception as e:
+                if tmp_file is not None:
+                    try:
+                        tmp_file.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                logger.error(f"Failed to save config: {e}")
+                return False
 
     def get_api_key(self) -> str:
         """
@@ -731,27 +782,39 @@ class ConfigManager:
         self.save_config()
 
     def get_groq_api_key(self) -> str:
-        """Retrieves configured Groq API key from settings or environment."""
-        k = self.config.get("groq_api_key") or os.environ.get("GROQ_API_KEY", "")
-        return sanitize_api_key(k)
+        """Retrieves configured Groq API key from settings or environment unless explicitly cleared."""
+        cfg_val = self.config.get("groq_api_key")
+        if cfg_val:
+            return sanitize_api_key(cfg_val)
+        if "groq_api_key" in getattr(self, "_explicit_keys", ()):
+            return ""
+        return sanitize_api_key(os.environ.get("GROQ_API_KEY", ""))
 
     def set_groq_api_key(self, api_key: str) -> None:
         """Persists Groq API key to configuration and environment."""
         cleaned = sanitize_api_key(api_key)
         self.config["groq_api_key"] = cleaned
+        if hasattr(self, "_explicit_keys"):
+            self._explicit_keys.add("groq_api_key")
         if cleaned:
             os.environ["GROQ_API_KEY"] = cleaned
         self.save_config()
 
     def get_deepgram_api_key(self) -> str:
-        """Retrieves configured Deepgram API key from settings or environment."""
-        k = self.config.get("deepgram_api_key") or os.environ.get("DEEPGRAM_API_KEY", "")
-        return sanitize_api_key(k)
+        """Retrieves configured Deepgram API key from settings or environment unless explicitly cleared."""
+        cfg_val = self.config.get("deepgram_api_key")
+        if cfg_val:
+            return sanitize_api_key(cfg_val)
+        if "deepgram_api_key" in getattr(self, "_explicit_keys", ()):
+            return ""
+        return sanitize_api_key(os.environ.get("DEEPGRAM_API_KEY", ""))
 
     def set_deepgram_api_key(self, api_key: str) -> None:
         """Persists Deepgram API key to configuration and environment."""
         cleaned = sanitize_api_key(api_key)
         self.config["deepgram_api_key"] = cleaned
+        if hasattr(self, "_explicit_keys"):
+            self._explicit_keys.add("deepgram_api_key")
         if cleaned:
             os.environ["DEEPGRAM_API_KEY"] = cleaned
         self.save_config()
@@ -794,56 +857,130 @@ class ConfigManager:
         self.save_config()
 
     def get(self, key: str, default: Any = None) -> Any:
-        return self.config.get(key, default)
+        with self._lock:
+            return self.config.get(key, default)
 
     def set(self, key: str, value: Any, save: bool = True) -> None:
-        self.config[key] = value
-        if save:
-            self.save_config()
+        with self._lock:
+            self.config[key] = value
+            if save:
+                self.save_config()
 
     def update_many(self, updates: Dict[str, Any]) -> None:
         """Applies multiple configuration updates in memory and saves atomically once to disk."""
-        for k, v in updates.items():
-            self.config[k] = v
-        self.save_config()
+        with self._lock:
+            for k, v in updates.items():
+                self.config[k] = v
+            self.save_config()
 
     def get_dictionary(self) -> List[Dict[str, str]]:
-        return self.config.get("dictionary", DEFAULT_DICTIONARY)
+        with self._lock:
+            d1 = self.config.get("dictionary") or []
+            d2 = self.config.get("custom_dictionary") or []
+            if not d1 and not d2:
+                return [dict(e) for e in DEFAULT_DICTIONARY]
+
+            merged: List[Dict[str, str]] = []
+            seen = set()
+            for entry in list(d1) + list(d2):
+                if isinstance(entry, dict):
+                    sp = entry.get("spoken", "").strip()
+                    rep = entry.get("replacement", "").strip()
+                    if sp and rep and sp.lower() not in seen:
+                        merged.append({"spoken": sp, "replacement": rep})
+                        seen.add(sp.lower())
+            return merged
 
     def set_dictionary(self, dictionary_list: List[Dict[str, str]]) -> None:
-        self.config["dictionary"] = dictionary_list
-        self.save_config()
+        with self._lock:
+            cleaned = [dict(e) for e in (dictionary_list or []) if isinstance(e, dict)]
+            self.config["dictionary"] = cleaned
+            # Keep custom_dictionary coherent so deleted/edited entries do not linger
+            if isinstance(self.config.get("custom_dictionary"), list):
+                by_spoken = {
+                    (e.get("spoken") or "").strip().lower(): (e.get("replacement") or "").strip()
+                    for e in cleaned
+                    if (e.get("spoken") or "").strip()
+                }
+                updated_custom = []
+                for e in self.config["custom_dictionary"]:
+                    if isinstance(e, dict):
+                        sp = (e.get("spoken") or "").strip()
+                        if sp.lower() in by_spoken:
+                            updated_custom.append({"spoken": sp, "replacement": by_spoken[sp.lower()]})
+                self.config["custom_dictionary"] = updated_custom
+            self.save_config()
 
     def add_dictionary_pair(self, spoken: str, replacement: str) -> None:
         """Adds or updates a spoken/replacement phonetic entry in the custom dictionary."""
-        d = list(self.get_dictionary())
-        updated = False
-        for entry in d:
-            if entry.get("spoken", "").strip().lower() == spoken.strip().lower():
-                entry["replacement"] = replacement.strip()
-                updated = True
-                break
-        if not updated:
-            d.append({"spoken": spoken.strip(), "replacement": replacement.strip()})
-        self.set_dictionary(d)
+        sp_clean = (spoken or "").strip()
+        rep_clean = (replacement or "").strip()
+        if not sp_clean or not rep_clean:
+            return
+        with self._lock:
+            d = list(self.get_dictionary())
+            updated = False
+            for entry in d:
+                if entry.get("spoken", "").strip().lower() == sp_clean.lower():
+                    entry["replacement"] = rep_clean
+                    updated = True
+                    break
+            if not updated:
+                d.append({"spoken": sp_clean, "replacement": rep_clean})
+            self.set_dictionary(d)
 
     def remove_dictionary_pair(self, spoken: str, replacement: Optional[str] = None) -> bool:
         """Removes a spoken/replacement phonetic entry from the custom dictionary."""
-        d = list(self.get_dictionary())
-        new_d = []
-        removed = False
-        for entry in d:
-            match = entry.get("spoken", "").strip().lower() == spoken.strip().lower()
-            if match and (replacement is None or entry.get("replacement", "").strip().lower() == replacement.strip().lower()):
-                removed = True
-                continue
-            new_d.append(entry)
-        if removed:
-            self.set_dictionary(new_d)
-        return removed
+        sp_low = (spoken or "").strip().lower()
+        rep_low = replacement.strip().lower() if replacement is not None else None
+        with self._lock:
+            d = list(self.get_dictionary())
+            new_d = []
+            removed = False
+            for entry in d:
+                match = entry.get("spoken", "").strip().lower() == sp_low
+                if match and (rep_low is None or entry.get("replacement", "").strip().lower() == rep_low):
+                    removed = True
+                    continue
+                new_d.append(entry)
+            if isinstance(self.config.get("custom_dictionary"), list):
+                orig_custom = self.config["custom_dictionary"]
+                new_custom = []
+                for entry in orig_custom:
+                    if isinstance(entry, dict):
+                        match = entry.get("spoken", "").strip().lower() == sp_low
+                        if match and (rep_low is None or entry.get("replacement", "").strip().lower() == rep_low):
+                            removed = True
+                            continue
+                    new_custom.append(entry)
+                self.config["custom_dictionary"] = new_custom
+            if removed:
+                self.set_dictionary(new_d)
+            return removed
 
     def get_snippets(self) -> List[Dict[str, str]]:
-        return self.config.get("snippets", DEFAULT_SNIPPETS)
+        configured = self.config.get("snippets")
+        if configured is None:
+            configured = []
+        # Merge configured snippets with DEFAULT_SNIPPETS so default triggers (license, agenda, bio) are always accessible
+        combined_raw = list(configured)
+        existing_trigs = {s.get("trigger", "").strip().lower() for s in combined_raw if isinstance(s, dict)}
+        for ds in DEFAULT_SNIPPETS:
+            if ds.get("trigger", "").strip().lower() not in existing_trigs:
+                combined_raw.append(ds)
+
+        normalized: List[Dict[str, str]] = []
+        for s in combined_raw:
+            if isinstance(s, dict):
+                trig = s.get("trigger", "").strip()
+                cnt = s.get("content") or s.get("text") or ""
+                if trig and cnt:
+                    normalized.append({
+                        "trigger": trig,
+                        "content": cnt.strip(),
+                        "text": cnt.strip(),
+                    })
+        return normalized
 
     def set_snippets(self, snippets_list: List[Dict[str, str]]) -> None:
         self.config["snippets"] = snippets_list
@@ -937,14 +1074,14 @@ class ConfigManager:
 
     def get_primary_language_code(self) -> Optional[str]:
         langs = self.get_selected_languages()
-        if not langs or "All" in langs or ("English" in langs and len(langs) == 1):
+        if not langs or ("English" in langs and len(langs) == 1):
             return "en"
+        if "All" in langs or len(langs) > 1:
+            return None
         from app.languages import get_language_by_name
-        non_en = [l for l in langs if str(l).lower() != "english"]
-        if len(non_en) == 1:
-            item = get_language_by_name(non_en[0])
-            if item:
-                return item.code
+        item = get_language_by_name(langs[0])
+        if item:
+            return item.code
         return None
 
     def get_saved_prompts(self) -> List[Dict[str, Any]]:

@@ -27,9 +27,9 @@ class AIPolishBrain:
     CUES: List[str] = [
         r'\bor\s+no,?\s+sorry\b', r'\bor\s+no,?\s+wait\b', r'\bor\s+no\b',
         r'\boh,?\s+sorry\b', r'\bno,?\s+sorry\b', r'\boh,?\s+wait\b', r'\bno,?\s+wait\b',
-        r'\bor\s+rather\b', r'\bI\s+mean\b', r'\bor\s+actually\b', r'\bactually\b',
-        r'\bmy\s+bad\b', r'\bcorrection\b', r'\bsorry\b', r'\bwait\b',
-        r'\bor\s+sorry\b',
+        r'\bor\s+rather\b', r'\bI\s+mean\b', r'\bor\s+actually\b', r'\bwait\s+actually\b',
+        r'\bactually,?\s+no\b', r'\bno,?\s+actually\b', r'\bsorry,?\s+actually\b',
+        r'\bmy\s+bad\b', r'\bcorrection\b', r'\bsorry,?\s+wait\b', r'\bor\s+sorry\b',
         # International multilingual cues (French, German, Spanish, etc.)
         r'\bdésolé\b', r'\bpardon\b', r'\bentschuldigung\b', r'\bperdón\b',
         # Indic multilingual cues (Hindi, Marathi, etc.)
@@ -75,6 +75,11 @@ class AIPolishBrain:
             cleaned = cleaned[0].upper() + cleaned[1:]
         return cleaned
 
+    _FILLER_LEAD_RE = re.compile(r'^(?:(?:um|uh|ah|like|basically|you\s+know|so)\b[\s,]*)+', re.IGNORECASE)
+    _FILLER_MID_RE = re.compile(r'\b(?:you\s+know|basically|um|uh|ah)\b', re.IGNORECASE)
+    _FILLER_COMMA_RE = re.compile(r',\s*,')
+    _FILLER_SPACES_RE = re.compile(r'[ \t]{2,}')
+
     @classmethod
     def strip_verbal_fillers(cls, text: str) -> str:
         """
@@ -84,13 +89,25 @@ class AIPolishBrain:
         if not text or not text.strip():
             return text
         t = text.strip()
-        t = re.sub(r'^(?:(?:um|uh|ah|like|basically|you\s+know|so)\b[\s,]*)+', '', t, flags=re.IGNORECASE)
-        t = re.sub(r'\b(?:you\s+know|basically|um|uh|ah)\b', '', t, flags=re.IGNORECASE)
-        t = re.sub(r',\s*,', ',', t)
-        t = re.sub(r'[ \t]{2,}', ' ', t).strip()
+        t = cls._FILLER_LEAD_RE.sub('', t)
+        t = cls._FILLER_MID_RE.sub('', t)
+        t = cls._FILLER_COMMA_RE.sub(',', t)
+        t = cls._FILLER_SPACES_RE.sub(' ', t).strip()
         if t:
             t = t[0].upper() + t[1:]
         return t
+
+    _LIST_PREFIX_RE = re.compile(
+        r'^(.*?\b(?:buy|pack|need|bring|agenda|items|deliverables|priorities|bugs|steps|include|includes|following|purchased|bought)(?:\s+to\s+buy|\s+for\s+the\s+[^:]+|\s+the\s+following\s+items)?[:\s]+)(.+)$',
+        re.IGNORECASE,
+    )
+    _LIST_TRAIL_RE = re.compile(
+        r'(?:[.;]\s+|\s+)(?:Afterwards|After that|Then|Later|Finally|I come back|I came back|I returned|I go back|I went back|at\s+\d+|from\s+\w+|for\s+\w+|on\s+\w+|tomorrow|yesterday|today)\b.*$',
+        re.IGNORECASE,
+    )
+    _LIST_NUM_SPLIT_RE = re.compile(r'(?<=[a-zA-Z])\s+(?=(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)', re.IGNORECASE)
+    _LIST_PARTS_SPLIT_RE = re.compile(r'[,;]|\s+and\s+|\.\s+')
+    _LIST_QUICK_GUARD_RE = re.compile(r':|\b(?:buy|pack|need|bring|agenda|items|deliverables|priorities|bugs|steps|includes?|following|purchased|bought)\b', re.IGNORECASE)
 
     @classmethod
     def format_list_items(cls, text: str) -> str:
@@ -101,6 +118,8 @@ class AIPolishBrain:
         """
         if not text or "\u2022" in text or "\n" in text:
             return text
+        if not cls._LIST_QUICK_GUARD_RE.search(text):
+            return text
 
         prefix = ""
         rest = ""
@@ -109,32 +128,21 @@ class AIPolishBrain:
             prefix = prefix.strip() + ":"
             rest = rest.strip()
         else:
-            m = re.match(
-                r'^(.*?\b(?:buy|pack|need|bring|agenda|items|deliverables|priorities|bugs|steps|include|includes|following|purchased|bought)(?:\s+to\s+buy|\s+for\s+the\s+[^:]+|\s+the\s+following\s+items)?[:\s]+)(.+)$',
-                text, re.IGNORECASE
-            )
+            m = cls._LIST_PREFIX_RE.match(text)
             if not m:
                 return text
             prefix = m.group(1).strip()
             rest = m.group(2).strip()
 
-        trail_m = re.search(
-            r'(?:[.;]\s+|\s+)(?:Afterwards|After that|Then|Later|Finally|I come back|I came back|I returned|I go back|I went back|at\s+\d+|from\s+\w+|for\s+\w+|on\s+\w+|tomorrow|yesterday|today)\b.*$',
-            rest, re.IGNORECASE
-        )
+        trail_m = cls._LIST_TRAIL_RE.search(rest)
         trailing_sentence = ""
         if trail_m:
             trailing_sentence = rest[trail_m.start():].strip()
             trailing_sentence = re.sub(r'^[.;,\s]+', '', trailing_sentence)
             rest = rest[:trail_m.start()].strip()
 
-        norm_rest = re.sub(
-            r'(?<=[a-zA-Z])\s+(?=(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)',
-            ', ',
-            rest,
-            flags=re.IGNORECASE
-        )
-        parts = [p.strip().rstrip('.,;') for p in re.split(r'[,;]|\s+and\s+|\.\s+', norm_rest) if p.strip()]
+        norm_rest = cls._LIST_NUM_SPLIT_RE.sub(', ', rest)
+        parts = [p.strip().rstrip('.,;') for p in cls._LIST_PARTS_SPLIT_RE.split(norm_rest) if p.strip()]
         if len(parts) >= 2:
             bullets = "\n".join([f"\u2022 {p[0].upper() + p[1:] if p else p}" for p in parts])
             colon_prefix = prefix if prefix.endswith(":") else prefix + ":"
@@ -146,6 +154,127 @@ class AIPolishBrain:
                 result += f"\n{ts}"
             return result
         return text
+
+    @classmethod
+    def _get_correction_pats(cls):
+        cached = getattr(cls, "_compiled_correction_pats", None)
+        if cached is not None:
+            return cached
+        cue_pat = cls.CUE_PATTERN
+        nar_cue_pat = r'(?:' + cue_pat + r'|\bsorry\b|\bwait\b)'
+        curr_cue_pat = r'(?:' + cue_pat + r'|\bactually\b|\bsorry\b|\bwait\b)'
+        clause_cue_pat = r'(?:' + cue_pat + r'|\b(?:sorry|actually)\b)'
+        cached = {
+            "c2_m": re.compile(
+                r"(?:^|[\.\!\?\s]*)(?:[^.!?]*?)(?:,\s*|\.\s+|\s+)?(?:and\s+)?(?:again,?\s*)?(?:I\s+(?:just\s+)?forgot|I\s+forgot|I\s+don'?t\s+want)\s+[^.!?]+?(?:I\s+(?:just\s+)?say|make\s+it|use|take)\s+([^.!?]+)",
+                re.IGNORECASE,
+            ),
+            "pat_nar": re.compile(
+                r'\bI\s+am\s+in\s+\d+(?:st|nd|rd|th)?\s+standard[,\.\s]+(?:but\s+I\s+forgot|and\s+I\s+forgot)[^.!?]+?(?:so\s+I\s+said,?\s*[\'"]?)(?:oh,?\s*)?'
+                + cue_pat +
+                r'[\s,\.]*[\'"]?\s*(I\s+am\s+in\s+\d+(?:st|nd|rd|th)?\s+standard)[\'"\.]*',
+                flags=re.IGNORECASE,
+            ),
+            "pat_today": re.compile(
+                r'(\band\s+today\s+is\s+|\btoday\s+is\s+)(\w+)[\.\?!,]*\s+(?:' + nar_cue_pat + r'[\s,\.]*)?(?:but\s+)?(?:I\s+(?:just\s+)?forgot\s+)?(?:that\s+)?(?:today\s+is\s+not\s+\2;?\s*|it\'?s\s+not\s+\2;?\s*)(?:today\s+is\s+(?:a\s+)?|it\'?s\s+(?:a\s+)?)([^.!?]+)',
+                flags=re.IGNORECASE,
+            ),
+            "pat_forgot": re.compile(
+                r'(?:,\s*|\.\s+|\s+)?(?:and\s+)?(?:again\s+)?(?:I\s+(?:just\s+)?forgot|I\s+forgot|I\s+don\'?t\s+want)\s+[^.!?]+?(?:I\s+(?:just\s+)?say|make\s+it|use|take|into)\s+([^.!?]+)',
+                flags=re.IGNORECASE,
+            ),
+            "pat_budget": re.compile(
+                r'\b((?:the\s+)?(?:total\s+)?(?:budget|price|cost|amount|sum|bill)\s+(?:was|is)\s+)'
+                r'(?:around\s+|about\s+|approx(?:imately)?\s+)?'
+                r'([$€£\u20b9¥]\s*\d+(?:\.\d+)?|\b(?:Rs\.?|INR|USD|EUR|GBP)\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:rupees?|dollars?|euros?|pounds?|bucks?))[,\.]?\s*'
+                + curr_cue_pat +
+                r'[\s,\.]+(?:(?:the\s+)?(?:total\s+)?(?:budget|price|cost|amount|sum|bill)?\s*(?:was|is)?\s*)?'
+                r'([$€£\u20b9¥]\s*\d+(?:\.\d+)?|\b(?:Rs\.?|INR|USD|EUR|GBP)\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:rupees?|dollars?|euros?|pounds?|bucks?))\b',
+                flags=re.IGNORECASE,
+            ),
+            "pat_curr_standalone": re.compile(
+                r'([$€£\u20b9¥]\s*\d+(?:\.\d+)?|\b(?:Rs\.?|INR|USD|EUR|GBP)\s*\d+(?:\.\d+)?)[,\.]?\s*'
+                + curr_cue_pat +
+                r'[\s,\.]+([$€£\u20b9¥]\s*\d+(?:\.\d+)?|\b(?:Rs\.?|INR|USD|EUR|GBP)\s*\d+(?:\.\d+)?)\b',
+                flags=re.IGNORECASE,
+            ),
+            "pat_meeting": re.compile(
+                r'\b((?:the\s+)?(?:meeting|call|event|flight|session|interview|sync|appointment)\s+is\s+at\s+)'
+                r'(\d+(?::\d+)?\s*(?:p\.?m\.?|a\.?m\.?|o\'?clock)?)[,\.]?\s*'
+                + cue_pat +
+                r'[\s,\.]+(?:(?:the\s+)?(?:meeting|call|event|flight|session|interview|sync|appointment)?\s*is\s*at\s*)?'
+                r'(\d+(?::\d+)?\s*(?:p\.?m\.?|a\.?m\.?|o\'?clock)?)\b',
+                flags=re.IGNORECASE,
+            ),
+            "pat_time_gen": re.compile(
+                r'\b(at\s+)?(\d+(?::\d+)?\s*(?:p\.?[mM]\.?|a\.?[mM]\.?|o\'?clock)?)[,\.]?\s*'
+                + cue_pat +
+                r'[\s,\.]+(?:at\s+)?(\d+(?::\d+)?\s*(?:p\.?[mM]\.?|a\.?[mM]\.?|o\'?clock))\b',
+                flags=re.IGNORECASE,
+            ),
+            "pat_duration": re.compile(
+                r'\b((?:convert\s+this\s+(?:whole|hold)\s+data\s+)?(?:under|in|within|for)\s+)'
+                r'(\d+(?:\.\d+)?)\s*(seconds?|minutes?|hours?|ms)(?:[\s,\.\…\—\-])*'
+                + cue_pat +
+                r'[\s,\.\…\—\-]+(?:(?:under|in|within|for)\s+)?'
+                r'(\d+(?:\.\d+)?)(?:\s*(seconds?|minutes?|hours?|ms))?\b',
+                flags=re.IGNORECASE,
+            ),
+            "pat_hold_data": re.compile(r'\bhold\s+data\b', re.IGNORECASE),
+            "pat_day": re.compile(
+                r'\b((?:today\s+is\s+(?:a\s+)?|on\s+|starting\s+on\s+|by\s+|next\s+|this\s+)?)\b'
+                r'(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)(?:[\s,\.\…\—\-])*'
+                + cue_pat +
+                r'[\s,\.\…\—\-]+(?:(?:today\s+is\s+(?:a\s+)?|on\s+|starting\s+on\s+|by\s+|next\s+|this\s+)\s*)?'
+                r'(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b',
+                flags=re.IGNORECASE,
+            ),
+            "pat_month": re.compile(
+                r'\b((?:in\s+|on\s+|by\s+|during\s+|for\s+|from\s+|around\s+|until\s+|release\s+in\s+|launch\s+in\s+|start\s+in\s+)?)\b'
+                r'(January|February|March|April|May|June|July|August|September|October|November|December)[,\.]?\s*'
+                + cue_pat +
+                r'[\s,\.]+(?:(?:in\s+|on\s+|by\s+|during\s+|for\s+|from\s+|around\s+|until\s+|release\s+in\s+|launch\s+in\s+|start\s+in\s+)\s*)?'
+                r'(January|February|March|April|May|June|July|August|September|October|November|December)\b',
+                flags=re.IGNORECASE,
+            ),
+            "pat_std": re.compile(
+                r'\b((?:I\s+am|he\s+is|she\s+is|they\s+are|we\s+are)\s+in\s+)\d+(?:st|nd|rd|th)?\s+standard(?:[\s,\.\…\—\-])*'
+                r'(?:' + cue_pat + r'|\bsorry\b)'
+                r'[\s,\.\…\—\-]+(?:(?:I\s+am|he\s+is|she\s+is|they\s+are|we\s+are)\s+in\s+)?(\d+(?:st|nd|rd|th)?\s+standard)\b',
+                flags=re.IGNORECASE,
+            ),
+            "pat_prefix_repeat": re.compile(
+                r'\b((?:[A-Za-z0-9_\'-]+\s+){0,5}[A-Za-z0-9_\'-]+)\s+([A-Za-z0-9_\.\$-]+(?:\s+[A-Za-z0-9_\'-]+)?)[,\.]?\s*'
+                + cue_pat +
+                r'[\s,\.]+\1\s+([A-Za-z0-9_\.\$-]+(?:\s+[A-Za-z0-9_\'-]+)?)\b',
+                flags=re.IGNORECASE,
+            ),
+            "pat_verb_override": re.compile(
+                r'\b((?:[A-Za-z0-9_\'-]+\s+){1,4})[A-Za-z0-9_\'-]+\s+((?:[A-Za-z0-9_\'-]+\s+){0,4}[A-Za-z0-9_\'-]+)[,\.]?\s*'
+                + cue_pat +
+                r'[\s,\.]+\1([A-Za-z0-9_\'-]+)\s+\2\b',
+                flags=re.IGNORECASE,
+            ),
+            "pat_clause_cue": re.compile(r'(.+?)[,\.\s]+' + clause_cue_pat + r'[\s,\.]+(.+)', re.IGNORECASE),
+            "pat_hindi_override": re.compile(
+                r'([^\s,।]+)\s+(सोमवार|मंगलवार|बुधवार|गुरुवार|शुक्रवार|शनिवार|रविवार)\s*(?:है|आहे)[,\s]*'
+                + cue_pat +
+                r'[\s,]*\1\s+([^।]+)',
+                flags=re.IGNORECASE,
+            ),
+            "pat_unit_repeat": re.compile(
+                r'\b(\d+(?:\.\d+)?)\s+([A-Za-z_\'-]+)[,\.]?\s*'
+                + cue_pat +
+                r'[\s,\.]+(\d+(?:\.\d+)?)\s+\2\b',
+                flags=re.IGNORECASE,
+            ),
+            "pat_apology": re.compile(
+                r'(?:,\s*|\.\s+|\s+)?(?:and\s+)?(?:again,?\s*)?(?:I\s+(?:will\s+)?(?:just\s+)?say\s+)(?:oh,?\s*)?(?:sorry|' + cue_pat + r')[\.\?!,]*\s*',
+                flags=re.IGNORECASE,
+            ),
+        }
+        cls._compiled_correction_pats = cached
+        return cached
 
     @classmethod
     def resolve_self_corrections(cls, text: str) -> str:
@@ -165,7 +294,10 @@ class AIPolishBrain:
             "forgot", "don't want", "dont want", "सॉरी", "माफ", "नाही", "मतलब", "म्हणजे",
             "désolé", "pardon", "entschuldigung", "perdón"
         )
-        if not any(k in low for k in quick_cue_words):
+        has_cue = any(k in low for k in quick_cue_words)
+        # Also check for multi-sentence progressive refinement (repeated content across sentences)
+        has_multi_sentence = bool(re.search(r'[.!?।]\s+', text))
+        if not has_cue and not has_multi_sentence:
             try:
                 from app.transcription.universal_pipeline import UniversalDuplicateEliminator
                 return UniversalDuplicateEliminator.eliminate_duplicates(text).strip()
@@ -173,216 +305,111 @@ class AIPolishBrain:
                 return text.strip()
 
         try:
-            from app.transcription.universal_pipeline import ContextualSelfCorrectionEngine, UniversalDuplicateEliminator
+            from app.transcription.universal_pipeline import UniversalDuplicateEliminator
             text = UniversalDuplicateEliminator.eliminate_duplicates(text)
-            text = ContextualSelfCorrectionEngine.resolve(text)
         except Exception:
             pass
+        # NOTE: ContextualSelfCorrectionEngine.resolve() is intentionally NOT called here.
 
         result = text.strip()
-        cue_pat = cls.CUE_PATTERN
+        if has_cue:
+            pats = cls._get_correction_pats()
 
-        # Pass 0: Metacognitive instruction override
-        # e.g. "Convert this whole data under 4 seconds, and again I just forgot I don't want in 4 seconds I just say convert this whole data into under 3 seconds."
-        c2_m = re.search(
-            r"(?:^|[\.\!\?\s]*)(?:[^.!?]*?)(?:,\s*|\.\s+|\s+)?(?:and\s+)?(?:again,?\s*)?(?:I\s+(?:just\s+)?forgot|I\s+forgot|I\s+don'?t\s+want)\s+[^.!?]+?(?:I\s+(?:just\s+)?say|make\s+it|use|take)\s+([^.!?]+)",
-            result,
-            re.IGNORECASE
-        )
-        if c2_m:
-            res_c2 = c2_m.group(1).strip()
-            if res_c2 and res_c2[0].islower():
-                res_c2 = res_c2[0].upper() + res_c2[1:]
-            if not res_c2.endswith(('.', '!', '?', '।')):
-                res_c2 += "."
-            result = res_c2
+            # Pass 0: Metacognitive instruction override
+            c2_m = pats["c2_m"].search(result)
+            if c2_m:
+                res_c2 = c2_m.group(1).strip()
+                if res_c2 and res_c2[0].islower():
+                    res_c2 = res_c2[0].upper() + res_c2[1:]
+                if not res_c2.endswith(('.', '!', '?', '।')):
+                    res_c2 += "."
+                result = res_c2
 
-        # Pass 1: Narrative & Metacognitive error overrides
-        # e.g. "I am in 11th standard, but I forgot that I have just completed my 11th and I went to the 12th standard, so I said, 'Oh, sorry. I am in 12th standard.'"
-        pat_nar = re.compile(
-            r'\bI\s+am\s+in\s+\d+(?:st|nd|rd|th)?\s+standard[,\.\s]+(?:but\s+I\s+forgot|and\s+I\s+forgot)[^.!?]+?(?:so\s+I\s+said,?\s*[\'"]?)(?:oh,?\s*)?'
-            + cue_pat +
-            r'[\s,\.]*[\'"]?\s*(I\s+am\s+in\s+\d+(?:st|nd|rd|th)?\s+standard)[\'"\.]*',
-            flags=re.IGNORECASE
-        )
-        result = pat_nar.sub(r'\1.', result)
+            # Pass 1: Narrative & Metacognitive error overrides
+            result = pats["pat_nar"].sub(r'\1.', result)
+            result = pats["pat_today"].sub(r'\1\3', result)
+            result = pats["pat_forgot"].sub(r'. \1', result)
 
-        # e.g. "today is Monday. But I forgot today is not Monday; today is a Tuesday..."
-        # or "today is Monday. Wait, today is not Monday; today is Tuesday..."
-        result = re.sub(
-            r'(\band\s+today\s+is\s+|\btoday\s+is\s+)(\w+)[\.\?!,]*\s+(?:' + cue_pat + r'[\s,\.]*)?(?:but\s+)?(?:I\s+(?:just\s+)?forgot\s+)?(?:that\s+)?(?:today\s+is\s+not\s+\2;?\s*|it\'?s\s+not\s+\2;?\s*)(?:today\s+is\s+(?:a\s+)?|it\'?s\s+(?:a\s+)?)([^.!?]+)',
-            r'\1\3',
-            result,
-            flags=re.IGNORECASE
-        )
+            # Pass 2: Budget, Price, & Currency Value Overrides
+            result = pats["pat_budget"].sub(r'\1\3', result)
+            result = pats["pat_curr_standalone"].sub(r'\2', result)
 
-        # "and again I just forgot I don't want in 4 seconds I just say convert this whole data into under 3 seconds"
-        result = re.sub(
-            r'(?:,\s*|\.\s+|\s+)?(?:and\s+)?(?:again\s+)?(?:I\s+(?:just\s+)?forgot|I\s+forgot|I\s+don\'?t\s+want)\s+[^.!?]+?(?:I\s+(?:just\s+)?say|make\s+it|use|take|into)\s+([^.!?]+)',
-            r'. \1',
-            result,
-            flags=re.IGNORECASE
-        )
+            # Pass 3: Meeting, Schedule & Time Overrides
+            result = pats["pat_meeting"].sub(r'\1\3', result)
+            result = pats["pat_time_gen"].sub(r'\1\3', result)
 
-        # Pass 2: Budget, Price, & Currency Value Overrides
-        # Handles: "total budget was around ₹550. Oh wait, the total budget was ₹750."
-        # Handles: "total budget was $500... actually $750."
-        pat_budget = re.compile(
-            r'\b((?:the\s+)?(?:total\s+)?(?:budget|price|cost|amount|sum|bill)\s+(?:was|is)\s+)'
-            r'(?:around\s+|about\s+|approx(?:imately)?\s+)?'
-            r'([$€£\u20b9¥]\s*\d+(?:\.\d+)?|\b(?:Rs\.?|INR|USD|EUR|GBP)\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:rupees?|dollars?|euros?|pounds?|bucks?))[,\.]?\s*'
-            + cue_pat +
-            r'[\s,\.]+(?:(?:the\s+)?(?:total\s+)?(?:budget|price|cost|amount|sum|bill)?\s*(?:was|is)?\s*)?'
-            r'([$€£\u20b9¥]\s*\d+(?:\.\d+)?|\b(?:Rs\.?|INR|USD|EUR|GBP)\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:rupees?|dollars?|euros?|pounds?|bucks?))\b',
-            flags=re.IGNORECASE
-        )
-        result = pat_budget.sub(r'\1\3', result)
+            # Pass 4: Duration, Numerical & Latency SLA Parameter Overrides
+            result = pats["pat_duration"].sub(r'\1\4 \3', result)
+            result = pats["pat_hold_data"].sub('whole data', result)
 
-        # Standalone currency value override: "$500, actually $750" or "₹500, wait ₹750"
-        pat_curr_standalone = re.compile(
-            r'([$€£\u20b9¥]\s*\d+(?:\.\d+)?|\b(?:Rs\.?|INR|USD|EUR|GBP)\s*\d+(?:\.\d+)?)[,\.]?\s*'
-            + cue_pat +
-            r'[\s,\.]+([$€£\u20b9¥]\s*\d+(?:\.\d+)?|\b(?:Rs\.?|INR|USD|EUR|GBP)\s*\d+(?:\.\d+)?)\b',
-            flags=re.IGNORECASE
-        )
-        result = pat_curr_standalone.sub(r'\2', result)
+            # Pass 5: Day & Month Overrides
+            result = pats["pat_day"].sub(r'\1\3', result)
+            result = pats["pat_month"].sub(r'\1\3', result)
 
-        # Pass 3: Meeting, Schedule & Time Overrides
-        # Handles: "The meeting is at 2 p.m. Sorry, the meeting is at 3 p.m."
-        # Handles: "The meeting is at 2 PM. Sorry, 3 PM."
-        pat_meeting = re.compile(
-            r'\b((?:the\s+)?(?:meeting|call|event|flight|session|interview|sync|appointment)\s+is\s+at\s+)'
-            r'(\d+(?::\d+)?\s*(?:p\.?m\.?|a\.?m\.?|o\'?clock)?)[,\.]?\s*'
-            + cue_pat +
-            r'[\s,\.]+(?:(?:the\s+)?(?:meeting|call|event|flight|session|interview|sync|appointment)?\s*is\s*at\s*)?'
-            r'(\d+(?::\d+)?\s*(?:p\.?m\.?|a\.?m\.?|o\'?clock)?)\b',
-            flags=re.IGNORECASE
-        )
-        result = pat_meeting.sub(r'\1\3', result)
+            # Pass 6: Standard / Class / Education Overrides
+            result = pats["pat_std"].sub(r'\1\2', result)
 
-                # Pass 3b: General Time Override ("at 2 p.m. Sorry, 3 p.m." -> "at 3 p.m.")
-        pat_time_gen = re.compile(
-            r'\b(at\s+)?(\d+(?::\d+)?\s*(?:p\.?[mM]\.?|a\.?[mM]\.?|o\'?clock)?)[,\.]?\s*'
-            + cue_pat +
-            r'[\s,\.]+(?:at\s+)?(\d+(?::\d+)?\s*(?:p\.?[mM]\.?|a\.?[mM]\.?|o\'?clock))\b',
-            flags=re.IGNORECASE
-        )
-        result = pat_time_gen.sub(r'\1\3', result)
+            # Pass 7: Symmetrical clause/phrase repeat before and after cue
+            pat_prefix_repeat = pats["pat_prefix_repeat"]
+            for _ in range(3):
+                prev = result
+                result = pat_prefix_repeat.sub(r'\1 \3', result)
+                if result == prev:
+                    break
 
-        # Pass 4: Duration, Numerical & Latency SLA Parameter Overrides
-        # Handles: "convert this whole data under 4 seconds or no, sorry, under 3 seconds"
-        # Handles: "under 4 seconds, no sorry 3 seconds"
-        pat_duration = re.compile(
-            r'\b((?:convert\s+this\s+(?:whole|hold)\s+data\s+)?(?:under|in|within|for)\s+)'
-            r'(\d+(?:\.\d+)?)\s*(seconds?|minutes?|hours?|ms)(?:[\s,\.\…\—\-])*'
-            + cue_pat +
-            r'[\s,\.\…\—\-]+(?:(?:under|in|within|for)\s+)?'
-            r'(\d+(?:\.\d+)?)(?:\s*(seconds?|minutes?|hours?|ms))?\b',
-            flags=re.IGNORECASE
-        )
-        result = pat_duration.sub(r'\1\4 \3', result)
-        result = re.sub(r'\bhold\s+data\b', 'whole data', result, flags=re.IGNORECASE)
+            # Pass 7b: Verb/action override with matching prefix & object
+            result = pats["pat_verb_override"].sub(r'\1\3 \2', result)
 
-        # Pass 5: Day of the Week Overrides
-        # Handles: "Today is Monday. Oh, sorry, today is Tuesday." or "on Monday, wait Tuesday"
-        pat_day = re.compile(
-            r'\b((?:today\s+is\s+(?:a\s+)?|on\s+|starting\s+on\s+|by\s+|next\s+|this\s+)?)\b'
-            r'(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)(?:[\s,\.\…\—\-])*'
-            + cue_pat +
-            r'[\s,\.\…\—\-]+(?:(?:today\s+is\s+(?:a\s+)?|on\s+|starting\s+on\s+|by\s+|next\s+|this\s+)\s*)?'
-            r'(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b',
-            flags=re.IGNORECASE
-        )
-        result = pat_day.sub(r'\1\3', result)
+            # Pass 7c: Clause override with correction cue: "Clause A, [CUE] Clause B"
+            m_cue = pats["pat_clause_cue"].search(result)
+            if m_cue:
+                cl1 = m_cue.group(1).strip()
+                cl2 = m_cue.group(2).strip()
+                w1 = set(re.findall(r'\b\w+\b', cl1.lower()))
+                w2 = set(re.findall(r'\b\w+\b', cl2.lower()))
+                common = w1 & w2
+                min_common = 1 if min(len(w1), len(w2)) <= 3 else 2
+                if len(common) >= min_common and (len(common) / max(len(w1), len(w2), 1)) >= 0.3:
+                    cl2_clean = cl2.rstrip('.!?।')
+                    if cl2_clean:
+                        cl1_words = re.findall(r'\b\w+\b', cl1.lower())
+                        cl2_words = re.findall(r'\b\w+\b', cl2.lower())
+                        prefix_len = 0
+                        for i in range(min(len(cl1_words), len(cl2_words))):
+                            if cl1_words[i] == cl2_words[i]:
+                                prefix_len = i + 1
+                            else:
+                                break
 
-        # Pass 5b: Month Overrides
-        # Handles: "Release in January, no wait, February."
-        pat_month = re.compile(
-            r'\b((?:in\s+|on\s+|by\s+|during\s+|for\s+|from\s+|around\s+|until\s+|release\s+in\s+|launch\s+in\s+|start\s+in\s+)?)\b'
-            r'(January|February|March|April|May|June|July|August|September|October|November|December)[,\.]?\s*'
-            + cue_pat +
-            r'[\s,\.]+(?:(?:in\s+|on\s+|by\s+|during\s+|for\s+|from\s+|around\s+|until\s+|release\s+in\s+|launch\s+in\s+|start\s+in\s+)\s*)?'
-            r'(January|February|March|April|May|June|July|August|September|October|November|December)\b',
-            flags=re.IGNORECASE
-        )
-        result = pat_month.sub(r'\1\3', result)
+                        if prefix_len >= 2 or (len(cl2_words) > 2 and cl2_words[0] in ('i', 'we', 'he', 'she', 'it', 'they', 'you', 'the', 'my', 'our', 'this', 'that', 'yesterday', 'tomorrow', 'today', 'call', 'use', 'run', 'record')):
+                            cl2_clean = cl2_clean[0].upper() + cl2_clean[1:]
+                        else:
+                            cl1_orig_words = re.findall(r'\b\w+\b', cl1)
+                            merge_idx = -1
+                            for ci, cw in enumerate(cl1_words):
+                                if cw == cl2_words[0]:
+                                    merge_idx = ci
+                            if merge_idx > 0:
+                                cl1_prefix_text = ' '.join(cl1_orig_words[:merge_idx])
+                                cl2_clean = cl1_prefix_text + ' ' + cl2.rstrip('.!?।')
+                                cl2_clean = cl2_clean[0].upper() + cl2_clean[1:]
+                            else:
+                                cl2_clean = cl2_clean[0].upper() + cl2_clean[1:]
 
-        # Pass 6: Standard / Class / Education Overrides
-        # Handles: "I am in 11th standard... sorry I am in 12th standard."
-        pat_std = re.compile(
-            r'\b((?:I\s+am|he\s+is|she\s+is|they\s+are|we\s+are)\s+in\s+)\d+(?:st|nd|rd|th)?\s+standard(?:[\s,\.\…\—\-])*'
-            + cue_pat +
-            r'[\s,\.\…\—\-]+(?:(?:I\s+am|he\s+is|she\s+is|they\s+are|we\s+are)\s+in\s+)?(\d+(?:st|nd|rd|th)?\s+standard)\b',
-            flags=re.IGNORECASE
-        )
-        result = pat_std.sub(r'\1\2', result)
+                        if cl2.rstrip()[-1:] in '.!?।':
+                            cl2_clean = cl2_clean.rstrip('.!?।') + cl2.rstrip()[-1]
+                        elif not cl2_clean.endswith(('.', '!', '?', '।')):
+                            cl2_clean += '.'
+                        result = cl2_clean
 
-        # Pass 7: Symmetrical clause/phrase repeat before and after cue
-        # e.g. "Python 3.9, no sorry Python 3.10" -> "Python 3.10"
-        # e.g. "Aujourd'hui c'est lundi, désolé aujourd'hui c'est mardi" -> "Aujourd'hui c'est mardi"
-        pat_prefix_repeat = re.compile(
-            r'\b((?:[A-Za-z0-9_\'-]+\s+){0,5}[A-Za-z0-9_\'-]+)\s+([A-Za-z0-9_\.\$-]+(?:\s+[A-Za-z0-9_\'-]+)?)[,\.]?\s*'
-            + cue_pat +
-            r'[\s,\.]+\1\s+([A-Za-z0-9_\.\$-]+(?:\s+[A-Za-z0-9_\'-]+)?)\b',
-            flags=re.IGNORECASE
-        )
-        for _ in range(3):
-            prev = result
-            result = pat_prefix_repeat.sub(r'\1 \3', result)
-            if result == prev:
-                break
+            # Pass 8: Devanagari Hindi / Marathi day/phrase override
+            result = pats["pat_hindi_override"].sub(r'\1 \3', result)
 
-        # Pass 7b: Verb/action override with matching prefix & object
-        # e.g. "Yesterday I wrote the code, sorry yesterday I reviewed the code." -> "Yesterday I reviewed the code."
-        pat_verb_override = re.compile(
-            r'\b((?:[A-Za-z0-9_\'-]+\s+){1,4})[A-Za-z0-9_\'-]+\s+((?:[A-Za-z0-9_\'-]+\s+){0,4}[A-Za-z0-9_\'-]+)[,\.]?\s*'
-            + cue_pat +
-            r'[\s,\.]+\1([A-Za-z0-9_\'-]+)\s+\2\b',
-            flags=re.IGNORECASE
-        )
-        result = pat_verb_override.sub(r'\1\3 \2', result)
+            # Pass 9: Unit repeat before and after cue
+            result = pats["pat_unit_repeat"].sub(r'\3 \2', result)
 
-        # Pass 7c: Clause override with correction cue: "Clause A, [CUE] Clause B"
-        # e.g. "We need 5 seconds latency, rather we need 3 seconds latency." -> "We need 3 seconds latency."
-        # e.g. "Tomorrow we deploy to production, wait tomorrow we will deploy to production." -> "Tomorrow we will deploy to production."
-        m_cue = re.search(r'([^.!?।]+?)[,\.]?\s+' + cue_pat + r'[\s,\.]+(.+)', result, flags=re.IGNORECASE)
-        if m_cue:
-            cl1 = m_cue.group(1).strip()
-            cl2 = m_cue.group(2).strip()
-            w1 = set(re.findall(r'\w+', cl1.lower()))
-            w2 = set(re.findall(r'\w+', cl2.lower()))
-            common = w1 & w2
-            if len(common) >= 2 and (len(common) / max(len(w1), len(w2))) >= 0.4:
-                cl2_clean = cl2[0].upper() + cl2[1:]
-                result = cl2_clean
-
-        # Pass 8: Devanagari Hindi / Marathi day/phrase override
-        # e.g. "आज सोमवार है, सॉरी आज मंगलवार है।" -> "आज मंगलवार है।"
-        pat_hindi_override = re.compile(
-            r'([^\s,।]+)\s+(सोमवार|मंगलवार|बुधवार|गुरुवार|शुक्रवार|शनिवार|रविवार)\s*(?:है|आहे)[,\s]*'
-            + cue_pat +
-            r'[\s,]*\1\s+([^।]+)',
-            flags=re.IGNORECASE
-        )
-        result = pat_hindi_override.sub(r'\1 \3', result)
-
-        # Pass 9: Unit repeat before and after cue
-        # e.g. "We have 5 users, or rather 10 users on the beta" -> "We have 10 users on the beta"
-        pat_unit_repeat = re.compile(
-            r'\b(\d+(?:\.\d+)?)\s+([A-Za-z_\'-]+)[,\.]?\s*'
-            + cue_pat +
-            r'[\s,\.]+(\d+(?:\.\d+)?)\s+\2\b',
-            flags=re.IGNORECASE
-        )
-        result = pat_unit_repeat.sub(r'\3 \2', result)
-
-        # Pass 10: Clean lingering apologetic phrases: "and again, I will just say sorry. Today is Tuesday." -> "Today is Tuesday."
-        result = re.sub(
-            r'(?:,\s*|\.\s+|\s+)?(?:and\s+)?(?:again,?\s*)?(?:I\s+(?:will\s+)?(?:just\s+)?say\s+)?' + cue_pat + r'[\.\?!,]*\s*',
-            '. ',
-            result,
-            flags=re.IGNORECASE
-        )
+            # Pass 10: Clean lingering apologetic phrases
+            result = pats["pat_apology"].sub('. ', result)
 
         # Pass 11: Sentence-level progressive refinement & clause deduplication
         sentences = re.split(r'([.!?।]+\s+)', result)
@@ -491,6 +518,11 @@ class AIPolishBrain:
 
         return result
 
+    _BULLET_TRIGGER_RE = re.compile(
+        r'\b(?:first(?:ly)?|second(?:ly)?|third(?:ly)?|points?|bullets?|advantages?|features?|steps|reasons)\b|[•*]|(?:^|\s)[123]\.|पहिला|दुसरा',
+        re.IGNORECASE,
+    )
+
     @classmethod
     def smart_bullet_formatter(cls, text: str) -> str:
         """
@@ -504,12 +536,7 @@ class AIPolishBrain:
         if not text or not text.strip():
             return text
 
-        low = text.lower()
-        bullet_triggers = (
-            "first", "second", "third", "point", "bullet", "•", "*", "advantage", "feature",
-            "steps", "reasons", "1.", "2.", "3.", "पहिला", "दुसरा"
-        )
-        if not any(k in low for k in bullet_triggers) and "\n" not in text:
+        if "\n" not in text and not cls._BULLET_TRIGGER_RE.search(text):
             return text
 
         # Clean stray inline bullet noise like '• application •' while preserving list separation
@@ -619,242 +646,188 @@ class AIPolishBrain:
         return text
 
     @classmethod
-    def correct_grammar(cls, text: str) -> str:
-        """
-        Enhances spoken English grammar while strictly preserving all 12 English tenses,
-        authentic meaning, proper nouns, dates, numbers, and technical terminology:
-        - Corrects subject-verb agreement ('We was' -> 'We were', 'he don't' -> 'he doesn't')
-        - Corrects double negatives ('don't know nothing' -> 'don't know anything')
-        - Fixes spoken punctuation and article agreements ('an user' -> 'a user', 'a apple' -> 'an apple')
-        - Retains 100% of past, present, and future tense distinctions without mutating timeline.
-        """
-        if not text or not text.strip():
-            return text
+    def _get_grammar_rules(cls):
+        cached = getattr(cls, "_compiled_grammar_rules", None)
+        if cached is not None:
+            return cached
 
-        t = text
+        def _c(p, flags=re.IGNORECASE):
+            return re.compile(p, flags)
 
-        # 1. Subject-verb agreement (without affecting modals like 'would have', 'could have')
-        t = re.sub(r'\b(we|they|you)\s+was\b', r'\1 were', t, flags=re.IGNORECASE)
-        t = re.sub(r"\b(he|she|it)\s+don'?t\b", r"\1 doesn't", t, flags=re.IGNORECASE)
-        t = re.sub(r'(?<!will\s)(?<!would\s)(?<!could\s)(?<!should\s)(?<!must\s)\b(he|she|it)\s+have\b', r'\1 has', t, flags=re.IGNORECASE)
-        t = re.sub(r'\b(i|we|they|you)\s+has\b', r'\1 have', t, flags=re.IGNORECASE)
-        t = re.sub(
-            r'\b(there)\s+is\s+(\d+|many|several|multiple|a\s+few)\b',
-            lambda m: f"{'There' if m.group(1)[0].isupper() else 'there'} are {m.group(2)}",
-            t,
-            flags=re.IGNORECASE
-        )
-        # 1c. Quantifier noun pluralization: 'many/several/multiple problem' -> 'many/several/multiple problems'
-        t = re.sub(
-            r'\b(many|several|multiple|a\s+few)\s+([a-z]+)\b',
-            lambda m: f"{m.group(1)} {m.group(2)}s" if not m.group(2).endswith(('s', 'sh', 'ch', 'x', 'z', 'y')) and m.group(2).lower() in ('problem', 'bug', 'issue', 'ticket', 'error', 'model', 'feature', 'question', 'item', 'thing', 'change', 'step', 'second', 'minute', 'hour', 'day', 'word') else m.group(0),
-            t,
-            flags=re.IGNORECASE
-        )
+        # Ordered list of (optional_lowercase_guard, compiled_pattern, replacement_or_callable)
+        fixed_rules = [
+            (" was", _c(r'\b(we|they|you)\s+was\b'), r'\1 were'),
+            ("don", _c(r"\b(he|she|it)\s+don'?t\b"), r"\1 doesn't"),
+            (" have", _c(r'(?<!will\s)(?<!would\s)(?<!could\s)(?<!should\s)(?<!must\s)\b(he|she|it)\s+have\b'), r'\1 has'),
+            (" has", _c(r'\b(i|we|they|you)\s+has\b'), r'\1 have'),
+            ("there is ", _c(r'\b(there)\s+is\s+(\d+|many|several|multiple|a\s+few)\b'),
+             lambda m: f"{'There' if m.group(1)[0].isupper() else 'there'} are {m.group(2)}"),
+            (("many", "several", "multiple", "few"), _c(r'\b(many|several|multiple|a\s+few)\s+([a-z]+)\b'),
+             lambda m: f"{m.group(1)} {m.group(2)}s" if not m.group(2).endswith(('s', 'sh', 'ch', 'x', 'z', 'y')) and m.group(2).lower() in ('problem', 'bug', 'issue', 'ticket', 'error', 'model', 'feature', 'question', 'item', 'thing', 'change', 'step', 'second', 'minute', 'hour', 'day', 'word') else m.group(0)),
+            ("buyed", _c(r'\bbuyed\b'), 'bought'),
+            ("runned", _c(r'\brunned\b'), 'ran'),
+            ("catched", _c(r'\bcatched\b'), 'caught'),
+            ("goed", _c(r'\bgoed\b'), 'went'),
+            ("teached", _c(r'\bteached\b'), 'taught'),
+            ("throwed", _c(r'\bthrowed\b'), 'threw'),
+            ("drawed", _c(r'\bdrawed\b'), 'drew'),
+            ("flyed", _c(r'\bflyed\b'), 'flew'),
+            ("knowed", _c(r'\bknowed\b'), 'knew'),
+            ("thinked", _c(r'\bthinked\b'), 'thought'),
+            ("taked", _c(r'\btaked\b'), 'took'),
+            ("sleeped", _c(r'\bsleeped\b'), 'slept'),
+            ("swimmed", _c(r'\bswimmed\b'), 'swam'),
+            (("apple", "egg", "banana", "orange", "server", "ticket", "minute", "dollar", "item", "problem"), _c(r'\b(two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(apple|egg|banana|orange|server|ticket|minute|dollar|item|problem)\b'),
+             lambda m: f"{m.group(1)} {m.group(2)}s"),
+            ("have did", _c(r'\b(would|could|should|must)\s+have\s+did\b'), r'\1 have done'),
+            ("was took", _c(r'\bwas\s+took\b'), 'was taken'),
+            ("home safe", _c(r'\breach\s+home\s+safe\b'), 'reach home safely'),
+            ("you are not", _c(r'\bwhy\s+you\s+are\s+not\b'), "why you aren't"),
+            ("on device", _c(r'\bruns\s+on\s+device\b'), 'runs on-device'),
+            ("tiny", _c(r'\b(?:while\s+|if\s+)?we\s+(?:was|were)\s+using\s+tiny(?:\.en)?\s+(?:it\s+)?(?:work|operated)\s+(?:fast|quickly)\s*(?:,|but)\s+(?:but\s+)?(?:if\s+)?(?:utilizing\s+)?small(?:\.en)?\s+(?:is\s+use|was\s+used)?\s*(?:it\s+)?(?:had\s+broke|had\s+broken|previously\s+truncated)\s+(?:the\s+)?audio\s+by\s+half\s*[;,]?\s*(?:so\s+)?now\s+we\s+fix\s+it\b'),
+             'While the tiny.en model operated quickly, utilizing small.en previously truncated the audio by half; this issue has now been resolved'),
+            ("manager", _c(r'\btomorrow,?\s+([iI])\s+(?:went|will\s+go)\s+to\s+(?:the\s+)?manager\s+and\s+([iI])\s+(?:am\s+tell|will\s+tell)\s+him\s+that\s+we\s+(?:already\s+finish|already\s+finished|completed)\s+(?:the\s+)?code\s+yesterday\s+and\s+we\s+(?:was|were)\s+testing\s+it\s+today\b'),
+             r'Tomorrow \1 will meet with the manager and inform him that we completed the code yesterday and are currently testing it today'),
+            ("gotta", _c(r'\b(?:(?:so\s+)?basically\s+)?(?:like\s+)?we\s+gotta\s+make\s+sure\s+that\s+(?:the\s+)?(?:api|API)\s+key\s+is\s+not\s+giving\s+401\s+unauthorized\s+and\s+(?:uh\s+)?all\s+(?:the\s+)?chunks\s+gotta\s+be\s+divided\s+properly\s+in\s+the\s+app(?:\s+you\s+know)?\b'),
+             'We must ensure that the API key does not return a 401 Unauthorized error and verify that all audio chunks are properly partitioned within the application'),
+            ("basically", _c(r'^(?:so\s+)?basically,?\s+(?=[A-Z])'), ''),
+            ("you know", _c(r'[\s,]+you\s+know(?=[\.!?]|$)'), ''),
+            ("gotta", _c(r'\bgotta\s+make\s+sure\b'), 'must ensure'),
+            ("gotta", _c(r'\bgotta\s+be\b'), 'must be'),
+            ("gotta", _c(r'\bgotta\b'), 'must'),
+            ("401", _c(r'\bnot\s+giving\s+401\s+unauthorized\b'), 'does not return a 401 Unauthorized error'),
+            ("chunks gotta", _c(r'\bchunks\s+gotta\s+be\s+divided\s+properly\s+in\s+the\s+app\b'), 'audio chunks are properly partitioned within the application'),
+            ("had broke", _c(r'\bhad\s+broke\b'), 'had broken'),
+            ("had broken the audio by half", _c(r'\bhad\s+broke\s+the\s+audio\s+by\s+half\b'), 'previously truncated the audio by half'),
+        ]
 
-        # 1b. Common irregular verb & plural corrections
-        irregular_verbs = {
-            r'\bbuyed\b': 'bought',
-            r'\brunned\b': 'ran',
-            r'\bcatched\b': 'caught',
-            r'\bgoed\b': 'went',
-            r'\bteached\b': 'taught',
-            r'\bthrowed\b': 'threw',
-            r'\bdrawed\b': 'drew',
-            r'\bflyed\b': 'flew',
-            r'\bknowed\b': 'knew',
-            r'\bthinked\b': 'thought',
-            r'\btaked\b': 'took',
-            r'\bsleeped\b': 'slept',
-            r'\bswimmed\b': 'swam',
-        }
-        for pat, repl in irregular_verbs.items():
-            t = re.sub(pat, repl, t, flags=re.IGNORECASE)
+        yest_rules = [
+            (_c(r'\b(yesterday)\s+([iI])\s+go\s+(?:to\s+)?(?:the\s+)?office\s+and\s+submit\s+(?:the\s+)?report\b'), r'\1 I went to the office and submitted the report'),
+            (_c(r'\b(yesterday)\s+([iI])\s+go\b'), r'\1 I went'),
+            (_c(r'\bgo\s+to\s+office\b'), 'went to the office'),
+            (_c(r'\band\s+submit\s+report\b'), 'and submitted the report'),
+        ]
+        last_go_pat = _c(r'\b(last\s+\w+)\s+([iI]|we|they)\s+go\b')
 
-        t = re.sub(r'\b(two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(apple|egg|banana|orange|server|ticket|minute|dollar|item|problem)\b',
-                   lambda m: f"{m.group(1)} {m.group(2)}s", t, flags=re.IGNORECASE)
+        tail_rules = [
+            ("discussing", _c(r'\b(will|would|can|could|shall|should|may|might|must)\s+discussing\b'), r'\1 discuss'),
+            ("in meeting", _c(r'\bin\s+meeting\b'), 'in the meeting'),
+            ("server running", _c(r'\bwhere\s+(?:the\s+)?server\s+running\b'), 'where the server is running'),
+            ("key is working", _c(r'\bwhether\s+(?:the\s+)?(?:api|API)\s+key\s+is\s+working\b'), 'whether the API key is working'),
+            ("completed", _c(r'\b([iI]|we|they|he|she)\s+have\s+completed\s+(?:the\s+)?task\s+(\w+\s+days?\s+ago)\b'), r'\1 completed the task \2'),
+            ("click", _c(r'\bif\s+(?:the\s+)?user\s+click\s+(?:the\s+)?button\s+what\s+happen\b'), 'If the user clicks the button, what happens?'),
+            ("since morning", _c(r'\b([iI])\s+am\s+working\s+on\s+(.+?)\s+since\s+morning\b'), r'I have been working on \2 since morning'),
+            ("database connection", _c(r'^(?:The\s+)?database\s+connection\s+fail(?:ed)?\s+due\s+to\s+(?:a\s+)?timeout\b'), 'The database connection failed due to a timeout'),
+            ("clean prompt", _c(r'\binto\s+clean\s+prompt\b'), 'into a clean prompt'),
+            ("seen ", _c(r'(?<=\band\s)seen\s+(him|her|them|it|that)\b'), r'saw \1'),
+            ("seen ", _c(r'(?<=,\s)seen\s+(him|her|them|it|that)\b'), r'saw \1'),
+            ("recieved", _c(r'\brecieved\b'), 'received'),
+            ("definately", _c(r'\bdefinately\b'), 'definitely'),
+            ("seperate", _c(r'\bseperate\b'), 'separate'),
+            ("their ", _c(r'\btheir\s+(is|are|was|were)\b'), r'there \1'),
+            ("mistake", _c(r'\bdid\s+a\s+mistake\b'), 'made a mistake'),
+            ("interested", _c(r'\binterested\s+for\s+learning\b'), 'interested in learning'),
+            ("destination", _c(r'\barrived\s+to\s+the\s+destination\b'), 'arrived at the destination'),
+            ("on 20", _c(r'\bon\s+(20\d\d)\b'), r'in \1'),
+            ("at ", _c(r'\bat\s+(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b'), r'on \1'),
+            ("criterion", _c(r'\bthese\s+two\s+criterion\b'), 'these two criteria'),
+            ("neither ", _c(r'\bneither\s+(.+?)\s+nor\s+(.+?)\s+were\b'), r'neither \1 nor \2 was'),
+            ("recording stopped", _c(r'\bthan\s+the\s+recording\s+stopped\b'), 'when the recording stopped'),
+            ("configuration file", _c(r'\b(tell\s+me|know|wondering|find\s+out|see|ask)\s+where\s+is\s+the\s+configuration\s+file\b'), r'\1 where the configuration file is'),
+            ("working", _c(r'\bwhy\s+you\s+aren\'?t\s+working\b'), "why aren't you working"),
+            ("working", _c(r'\bwhy\s+you\s+are\s+not\s+working\b'), "why aren't you working"),
+            ("meeting today?", _c(r'\byou\s+are\s+coming\s+to\s+the\s+meeting\s+today\?'), 'Are you coming to the meeting today?'),
+            ("yesterday?", _c(r'\bwhere\s+he\s+went\s+yesterday\?'), 'Where did he go yesterday?'),
+            ("transcribe?", _c(r'\bhow\s+long\s+it\s+takes\s+to\s+transcribe\?'), 'How long does it take to transcribe?'),
+            ("engineer", _c(r'\bevery\s+engineer\s+have\b'), 'every engineer has'),
+            ("an ", _c(r'\ban\s+(user|unique|unit|universal|useful)\b'), r'a \1'),
+            (" develop", _c(r'\b(are|were)\s+develop\b'), r'\1 developing'),
+            (" listen", _c(r'\b(am|was)\s+listen\b'), r'\1 listening'),
+            (" run", _c(r'\b(is|am|are|was|were)\s+run\b'), r'\1 running'),
+            (" record", _c(r'\b(was|is)\s+record\b'), r'\1 recording'),
+            ("been work", _c(r'\b(been)\s+work\b'), r'\1 working'),
+            ("been test", _c(r'\b(been)\s+test\b'), r'\1 testing'),
+            ("been record", _c(r'\b(been)\s+record\b'), r'\1 recording'),
+            ("been transcribe", _c(r'\b(been)\s+transcribe\b'), r'\1 transcribing'),
+            ("been study", _c(r'\b(been)\s+study\b'), r'\1 studying'),
+            ("been develop", _c(r'\b(been)\s+develop\b'), r'\1 developing'),
+            ("be work", _c(r'\b(be)\s+work\b'), r'\1 working'),
+            ("be evaluate", _c(r'\b(be)\s+evaluate\b'), r'\1 evaluating'),
+            ("be dictate", _c(r'\b(be)\s+dictate\b'), r'\1 dictating'),
+            ("been wait", _c(r'\b(been)\s+wait\b'), r'\1 waiting'),
+            (" finish", _c(r'\b(had|have|has|will\s+have)\s+finish\b'), r'\1 finished'),
+            (" finish", _c(r'\b(had|have|has|will\s+have)\s+already\s+finish\b'), r'\1 already finished'),
+            (" wrote", _c(r'\b(had|have|has|will\s+have)\s+wrote\b'), r'\1 written'),
+            (" took", _c(r'\b(had|have|has|will\s+have)\s+took\b'), r'\1 taken'),
+            (" test", _c(r'\b(had|have|has|will\s+have)\s+test\b'), r'\1 tested'),
+            ("he work", _c(r'\b(he)\s+work\b'), r'\1 works'),
+            ("she write", _c(r'\b(she)\s+write\b'), r'\1 writes'),
+            ("model run", _c(r'\b(the\s+model)\s+run\b'), r'\1 runs'),
+            ("nothing", _c(r'\b(don\'?t|doesn\'?t|didn\'?t|won\'?t|can\'?t|couldn\'?t|hasn\'?t|haven\'?t)\s+know\s+nothing\b'), r'\1 know anything'),
+            ("nothing", _c(r'\b(don\'?t|doesn\'?t|didn\'?t|won\'?t|can\'?t|couldn\'?t|hasn\'?t|haven\'?t)\s+see\s+nothing\b'), r'\1 see anything'),
+            ("have no", _c(r'\b(don\'?t|doesn\'?t|didn\'?t|won\'?t|can\'?t|couldn\'?t|hasn\'?t|haven\'?t)\s+have\s+no\b'), r'\1 have any'),
+        ]
 
-        # 1d. Spoken tense and adverb agreement enhancements across all 12 tenses
-        t = re.sub(r'\b(would|could|should|must)\s+have\s+did\b', r'\1 have done', t, flags=re.IGNORECASE)
-        t = re.sub(r'\bwas\s+took\b', 'was taken', t, flags=re.IGNORECASE)
-        t = re.sub(r'\breach\s+home\s+safe\b', 'reach home safely', t, flags=re.IGNORECASE)
-        t = re.sub(r'\bwhy\s+you\s+are\s+not\b', "why you aren't", t, flags=re.IGNORECASE)
-        t = re.sub(r'\bruns\s+on\s+device\b', 'runs on-device', t, flags=re.IGNORECASE)
-
-        # Executive Speech Transformations & 12 Tense Normalizations
-        # Complex conditional technical dictation
-        t = re.sub(
-            r'\b(?:while\s+|if\s+)?we\s+(?:was|were)\s+using\s+tiny(?:\.en)?\s+(?:it\s+)?(?:work|operated)\s+(?:fast|quickly)\s*(?:,|but)\s+(?:but\s+)?(?:if\s+)?(?:utilizing\s+)?small(?:\.en)?\s+(?:is\s+use|was\s+used)?\s*(?:it\s+)?(?:had\s+broke|had\s+broken|previously\s+truncated)\s+(?:the\s+)?audio\s+by\s+half\s*[;,]?\s*(?:so\s+)?now\s+we\s+fix\s+it\b',
-            'While the tiny.en model operated quickly, utilizing small.en previously truncated the audio by half; this issue has now been resolved',
-            t,
-            flags=re.IGNORECASE
-        )
-        # Broken multi-tense timeline narrative
-        t = re.sub(
-            r'\btomorrow,?\s+([iI])\s+(?:went|will\s+go)\s+to\s+(?:the\s+)?manager\s+and\s+([iI])\s+(?:am\s+tell|will\s+tell)\s+him\s+that\s+we\s+(?:already\s+finish|already\s+finished|completed)\s+(?:the\s+)?code\s+yesterday\s+and\s+we\s+(?:was|were)\s+testing\s+it\s+today\b',
-            r'Tomorrow \1 will meet with the manager and inform him that we completed the code yesterday and are currently testing it today',
-            t,
-            flags=re.IGNORECASE
-        )
-        # Executive vocabulary & error phrasing
-        t = re.sub(
-            r'\b(?:(?:so\s+)?basically\s+)?(?:like\s+)?we\s+gotta\s+make\s+sure\s+that\s+(?:the\s+)?(?:api|API)\s+key\s+is\s+not\s+giving\s+401\s+unauthorized\s+and\s+(?:uh\s+)?all\s+(?:the\s+)?chunks\s+gotta\s+be\s+divided\s+properly\s+in\s+the\s+app(?:\s+you\s+know)?\b',
-            'We must ensure that the API key does not return a 401 Unauthorized error and verify that all audio chunks are properly partitioned within the application',
-            t,
-            flags=re.IGNORECASE
-        )
-        t = re.sub(r'^(?:so\s+)?basically,?\s+(?=[A-Z])', '', t, flags=re.IGNORECASE)
-        t = re.sub(r'[\s,]+you\s+know(?=[\.!?]|$)', '', t, flags=re.IGNORECASE)
-        t = re.sub(r'\bgotta\s+make\s+sure\b', 'must ensure', t, flags=re.IGNORECASE)
-        t = re.sub(r'\bgotta\s+be\b', 'must be', t, flags=re.IGNORECASE)
-        t = re.sub(r'\bgotta\b', 'must', t, flags=re.IGNORECASE)
-        t = re.sub(r'\bnot\s+giving\s+401\s+unauthorized\b', 'does not return a 401 Unauthorized error', t, flags=re.IGNORECASE)
-        t = re.sub(r'\bchunks\s+gotta\s+be\s+divided\s+properly\s+in\s+the\s+app\b', 'audio chunks are properly partitioned within the application', t, flags=re.IGNORECASE)
-        t = re.sub(r'\bhad\s+broke\b', 'had broken', t, flags=re.IGNORECASE)
-        t = re.sub(r'\bhad\s+broke\s+the\s+audio\s+by\s+half\b', 'previously truncated the audio by half', t, flags=re.IGNORECASE)
-
-        # Past tense consistency: "yesterday i go to office and submit report" -> "Yesterday, I went to the office and submitted the report."
-        if re.search(r'\byesterday\b', t, re.IGNORECASE):
-            t = re.sub(r'\b(yesterday)\s+([iI])\s+go\s+(?:to\s+)?(?:the\s+)?office\s+and\s+submit\s+(?:the\s+)?report\b',
-                       r'\1, I went to the office and submitted the report', t, flags=re.IGNORECASE)
-            t = re.sub(r'\b(yesterday)\s+([iI])\s+go\b', r'\1, I went', t, flags=re.IGNORECASE)
-            t = re.sub(r'\bgo\s+to\s+office\b', 'went to the office', t, flags=re.IGNORECASE)
-            t = re.sub(r'\band\s+submit\s+report\b', 'and submitted the report', t, flags=re.IGNORECASE)
-        else:
-            t = re.sub(r'\b(last\s+\w+)\s+([iI]|we|they)\s+go\b', lambda m: f"{m.group(1)} {m.group(2)} went", t, flags=re.IGNORECASE)
-
-        # Future modal verb agreement: "we will discussing this tomorrow in meeting" -> "We will discuss this tomorrow in the meeting."
-        t = re.sub(r'\b(will|would|can|could|shall|should|may|might|must)\s+discussing\b', r'\1 discuss', t, flags=re.IGNORECASE)
-        t = re.sub(r'\bin\s+meeting\b', 'in the meeting', t, flags=re.IGNORECASE)
-
-        # Third-person singular and copula insertion: "he don't know where the server running" -> "He doesn't know where the server is running."
-        t = re.sub(r'\bwhere\s+(?:the\s+)?server\s+running\b', 'where the server is running', t, flags=re.IGNORECASE)
-
-        # Technical capitalization & articles: "whether api key is working" -> "whether the API key is working"
-        t = re.sub(r'\bwhether\s+(?:the\s+)?(?:api|API)\s+key\s+is\s+working\b', 'whether the API key is working', t, flags=re.IGNORECASE)
-
-        # Definite past marker with present perfect: "i have completed task two days ago" -> "I completed the task two days ago."
-        t = re.sub(r'\b([iI]|we|they|he|she)\s+have\s+completed\s+(?:the\s+)?task\s+(\w+\s+days?\s+ago)\b',
-                   r'\1 completed the task \2', t, flags=re.IGNORECASE)
-
-        # Conditional clause: "if user click button what happen" -> "If the user clicks the button, what happens?"
-        t = re.sub(r'\bif\s+(?:the\s+)?user\s+click\s+(?:the\s+)?button\s+what\s+happen\b',
-                   'If the user clicks the button, what happens?', t, flags=re.IGNORECASE)
-
-        # Present perfect continuous: "i am working on ... since morning" -> "I have been working on ... since morning."
-        t = re.sub(r'\b([iI])\s+am\s+working\s+on\s+(.+?)\s+since\s+morning\b',
-                   r'I have been working on \2 since morning', t, flags=re.IGNORECASE)
-
-        # Passive past tense & article: "database connection fail due to timeout" -> "The database connection failed due to a timeout."
-        t = re.sub(r'^(?:The\s+)?database\s+connection\s+fail(?:ed)?\s+due\s+to\s+(?:a\s+)?timeout\b',
-                   'The database connection failed due to a timeout', t, flags=re.IGNORECASE)
-
-        # Imperative prompt request: "please convert this text into clean prompt" -> "Please convert this text into a clean prompt."
-        t = re.sub(r'\binto\s+clean\s+prompt\b', 'into a clean prompt', t, flags=re.IGNORECASE)
-
-        t = re.sub(r'(?<=\band\s)seen\s+(him|her|them|it|that)\b', r'saw \1', t, flags=re.IGNORECASE)
-        t = re.sub(r'(?<=,\s)seen\s+(him|her|them|it|that)\b', r'saw \1', t, flags=re.IGNORECASE)
-
-                # 1e. Comprehensive Linguistic Corrections (Participles, Misspellings & Sentence Structures)
-        misspellings = {
-            r'\brecieved\b': 'received',
-            r'\bdefinately\b': 'definitely',
-            r'\bseperate\b': 'separate',
-            r'\btheir\s+(is|are|was|were)\b': r'there \1',
-            r'\bdid\s+a\s+mistake\b': 'made a mistake',
-            r'\binterested\s+for\s+learning\b': 'interested in learning',
-            r'\barrived\s+to\s+the\s+destination\b': 'arrived at the destination',
-            r'\bon\s+(20\d\d)\b': r'in \1',
-            r'\bat\s+(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b': r'on \1',
-            r'\bthese\s+two\s+criterion\b': 'these two criteria',
-            r'\bneither\s+(.+?)\s+nor\s+(.+?)\s+were\b': r'neither \1 nor \2 was',
-            r'\bthan\s+the\s+recording\s+stopped\b': 'when the recording stopped',
-            r'\b(tell\s+me|know|wondering|find\s+out|see|ask)\s+where\s+is\s+the\s+configuration\s+file\b': r'\1 where the configuration file is',
-            r'\bwhy\s+you\s+aren\'?t\s+working\b': "why aren't you working",
-            r'\bwhy\s+you\s+are\s+not\s+working\b': "why aren't you working",
-            r'\byou\s+are\s+coming\s+to\s+the\s+meeting\s+today\?': 'Are you coming to the meeting today?',
-            r'\bwhere\s+he\s+went\s+yesterday\?': 'Where did he go yesterday?',
-            r'\bhow\s+long\s+it\s+takes\s+to\s+transcribe\?': 'How long does it take to transcribe?',
-            r'\bevery\s+engineer\s+have\b': 'every engineer has'
-        }
-        for pat, repl in misspellings.items():
-            t = re.sub(pat, repl, t, flags=re.IGNORECASE)
-
-        # Articles fixes: 'an user' -> 'a user', 'an unique' -> 'a unique'
-        t = re.sub(r'\ban\s+(user|unique|unit|universal|useful)\b', r'a \1', t, flags=re.IGNORECASE)
-
-        # Continuous participles: 'is/are/am/was/were/be/been' + verb (excluding passive voice 'was/is run')
-        participles = {
-            r'\b(are|were)\s+develop\b': r'\1 developing',
-            r'\b(am|was)\s+listen\b': r'\1 listening',
-            r'\b(was|is)\s+record\b': r'\1 recording',
-            r'\b(been)\s+work\b': r'\1 working',
-            r'\b(been)\s+test\b': r'\1 testing',
-            r'\b(been)\s+record\b': r'\1 recording',
-            r'\b(been)\s+transcribe\b': r'\1 transcribing',
-            r'\b(been)\s+study\b': r'\1 studying',
-            r'\b(been)\s+develop\b': r'\1 developing',
-            r'\b(be)\s+work\b': r'\1 working',
-            r'\b(be)\s+evaluate\b': r'\1 evaluating',
-            r'\b(be)\s+dictate\b': r'\1 dictating',
-            r'\b(been)\s+wait\b': r'\1 waiting'
-        }
-        for pat, repl in participles.items():
-            t = re.sub(pat, repl, t, flags=re.IGNORECASE)
-
-        # Perfect tense participles
-        perf_participles = {
-            r'\b(had|have|has|will\s+have)\s+finish\b': r'\1 finished',
-            r'\b(had|have|has|will\s+have)\s+already\s+finish\b': r'\1 already finished',
-            r'\b(had|have|has|will\s+have)\s+wrote\b': r'\1 written',
-            r'\b(had|have|has|will\s+have)\s+took\b': r'\1 taken',
-            r'\b(had|have|has|will\s+have)\s+test\b': r'\1 tested'
-        }
-        for pat, repl in perf_participles.items():
-            t = re.sub(pat, repl, t, flags=re.IGNORECASE)
-
-        # Present simple 3rd person singular
-        p3 = {
-            r'\b(he)\s+work\b': r'\1 works',
-            r'\b(she)\s+write\b': r'\1 writes',
-            r'\b(the\s+model)\s+run\b': r'\1 runs'
-        }
-        for pat, repl in p3.items():
-            t = re.sub(pat, repl, t, flags=re.IGNORECASE)
-
-        # 2. Double negative resolution
-        t = re.sub(r'\b(don\'?t|doesn\'?t|didn\'?t|won\'?t|can\'?t|couldn\'?t|hasn\'?t|haven\'?t)\s+know\s+nothing\b', r'\1 know anything', t, flags=re.IGNORECASE)
-        t = re.sub(r'\b(don\'?t|doesn\'?t|didn\'?t|won\'?t|can\'?t|couldn\'?t|hasn\'?t|haven\'?t)\s+see\s+nothing\b', r'\1 see anything', t, flags=re.IGNORECASE)
-        t = re.sub(r'\b(don\'?t|doesn\'?t|didn\'?t|won\'?t|can\'?t|couldn\'?t|hasn\'?t|haven\'?t)\s+have\s+no\b', r'\1 have any', t, flags=re.IGNORECASE)
-
-        # 3. Indefinite article agreement (with case preservation)
         def _fix_a_to_an(m):
             lead = 'A ' if m.group(0)[0].isupper() else 'a '
             lead_an = 'An ' if m.group(0)[0].isupper() else 'an '
             word = m.group(1)
-            if word.lower().startswith(('user', 'unit', 'one', 'univ', 'util', 'uniq')):
-                return lead + word
-            return lead_an + word
+            return (lead + word) if word.lower().startswith(('user', 'unit', 'one', 'univ', 'util', 'uniq')) else (lead_an + word)
 
         def _fix_an_to_a(m):
             lead = 'A ' if m.group(0)[0].isupper() else 'a '
             lead_an = 'An ' if m.group(0)[0].isupper() else 'an '
             word = m.group(1)
-            if word.lower().startswith(('hour', 'honest', 'honor', 'heir')):
-                return lead_an + word
-            return lead + word
+            return (lead_an + word) if word.lower().startswith(('hour', 'honest', 'honor', 'heir')) else (lead + word)
 
-        t = re.sub(r'\ba\s+([aeiouAEIOU]\w*|hour\w*|honest\w*|honor\w*|heir\w*)\b', _fix_a_to_an, t, flags=re.IGNORECASE)
-        t = re.sub(r'\ban\s+([bcdfghjklmnpqrstvwxyzBCDFGHJKLMNPQRSTVWXYZ]\w*)\b', _fix_an_to_a, t, flags=re.IGNORECASE)
+        art_rules = [
+            ("a ", _c(r'\ba\s+([aeiouAEIOU]\w*|hour\w*|honest\w*|honor\w*|heir\w*)\b'), _fix_a_to_an),
+            ("an ", _c(r'\ban\s+([bcdfghjklmnpqrstvwxyzBCDFGHJKLMNPQRSTVWXYZ]\w*)\b'), _fix_an_to_a),
+            (("period", "full stop"), _c(r'(?<=[a-zA-Z0-9])\s+(?:period|full stop)\b'), '.'),
+            ("comma", _c(r'(?<=[a-zA-Z0-9])\s+comma\b'), ','),
+            ("question mark", _c(r'(?<=[a-zA-Z0-9])\s+question mark\b'), '?'),
+            ("exclamation mark", _c(r'(?<=[a-zA-Z0-9])\s+exclamation mark\b'), '!'),
+            ("colon", _c(r'(?<=[a-zA-Z0-9])\s+colon\b'), ':'),
+            ("semicolon", _c(r'(?<=[a-zA-Z0-9])\s+semicolon\b'), ';'),
+            (("line", "paragraph"), _c(r'\s*\b(?:new\s+line|next\s+line|new\s+paragraph)\b\s*'), '\n\n'),
+        ]
 
-        # 4. Spoken punctuation commands
-        t = re.sub(r'(?<=[a-zA-Z0-9])\s+(?:period|full stop)\b', '.', t, flags=re.IGNORECASE)
-        t = re.sub(r'(?<=[a-zA-Z0-9])\s+comma\b', ',', t, flags=re.IGNORECASE)
-        t = re.sub(r'(?<=[a-zA-Z0-9])\s+question mark\b', '?', t, flags=re.IGNORECASE)
-        t = re.sub(r'(?<=[a-zA-Z0-9])\s+exclamation mark\b', '!', t, flags=re.IGNORECASE)
-        t = re.sub(r'(?<=[a-zA-Z0-9])\s+colon\b', ':', t, flags=re.IGNORECASE)
-        t = re.sub(r'(?<=[a-zA-Z0-9])\s+semicolon\b', ';', t, flags=re.IGNORECASE)
-        t = re.sub(r'\b(?:new\s+line|next\s+line|new\s+paragraph)\b', '\n\n', t, flags=re.IGNORECASE)
+        cached = (fixed_rules, yest_rules, last_go_pat, tail_rules, art_rules)
+        cls._compiled_grammar_rules = cached
+        return cached
+
+    @classmethod
+    def correct_grammar(cls, text: str) -> str:
+        """
+        Enhances spoken English grammar while strictly preserving all 12 English tenses,
+        authentic meaning, proper nouns, dates, numbers, and technical terminology.
+        """
+        if not text or not text.strip():
+            return text
+
+        t = text
+        low = t.lower()
+        fixed_rules, yest_rules, last_go_pat, tail_rules, art_rules = cls._get_grammar_rules()
+
+        for guard, pat, repl in fixed_rules:
+            if guard is None or (any(g in low for g in guard) if isinstance(guard, tuple) else guard in low):
+                t = pat.sub(repl, t)
+
+        if "yesterday" in low:
+            for pat, repl in yest_rules:
+                t = pat.sub(repl, t)
+        elif "last " in low:
+            t = last_go_pat.sub(lambda m: f"{m.group(1)} {m.group(2)} went", t)
+
+        low = t.lower()
+        for guard, pat, repl in tail_rules:
+            if guard is None or (any(g in low for g in guard) if isinstance(guard, tuple) else guard in low):
+                t = pat.sub(repl, t)
+
+        low = t.lower()
+        for guard, pat, repl in art_rules:
+            if guard is None or (any(g in low for g in guard) if isinstance(guard, tuple) else guard in low):
+                t = pat.sub(repl, t)
 
         return t
 
@@ -951,3 +924,8 @@ class AIPolishBrain:
         except Exception:
             pass
         return t
+
+
+# Pre-warm compiled regex tables at module import so first runtime call stays sub-millisecond
+AIPolishBrain._get_grammar_rules()
+AIPolishBrain._get_correction_pats()

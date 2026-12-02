@@ -7,6 +7,7 @@ bullet-point enumerations, and pronoun/demonstrative references.
 import re
 import time
 import logging
+import threading
 from dataclasses import dataclass, field
 from typing import List, Dict, Any, Optional, Tuple
 
@@ -22,6 +23,9 @@ class ChunkRecord:
     reconciled_text: str
     is_sentence_complete: bool = False
     open_conjunction: str = ""
+    start_sample: int = 0
+    end_sample: int = 0
+    pass2_applied: bool = False
     timestamp: float = field(default_factory=time.time)
 
 
@@ -61,11 +65,12 @@ class SentenceContinuityTracker:
         if clean.endswith((",", ";", ":", "-", "–", "—", "...", "…")):
             return True, clean[-1]
 
+        # Check for quotation mark / parenthetical closure before terminal punctuation check
+        if clean.endswith(('."', '!"', '?"', ".'", "!'", "?'", '.)', '!)', '?)')):
+            return False, ""
+
         # If it ends with terminal punctuation (. ? !), check if the last word is an abbreviation (e.g. vs., etc.)
         if clean.endswith((".", "!", "?")):
-            # Check for quotation mark closure
-            if clean.endswith(('."', '!"', '?"', ".'", "!'", "?'")):
-                return False, ""
             # Abbreviations check (e.g., e.g., i.e., vs., p.m., a.m.)
             if re.search(r'\b(?:e\.g|i\.e|vs|etc|p\.m|a\.m)\.$', clean, re.IGNORECASE):
                 return True, "abbrev"
@@ -99,15 +104,21 @@ class CumulativeContextReconciler:
         self.cumulative_text: str = ""
         self.active_quotation_open: bool = False
         self.active_list_mode: bool = False
+        self.session_id: Optional[str] = None
         self._lock_id = 0
+        self._lock = threading.RLock()
+        self._arrival_seq = 0
 
-    def reset(self):
+    def reset(self, session_id: Optional[str] = None):
         """Resets all state for a new recording session."""
-        self.chunk_history.clear()
-        self.cumulative_text = ""
-        self.active_quotation_open = False
-        self.active_list_mode = False
-        self._lock_id = 0
+        with self._lock:
+            self.chunk_history.clear()
+            self.cumulative_text = ""
+            self.active_quotation_open = False
+            self.active_list_mode = False
+            self.session_id = session_id
+            self._lock_id = 0
+            self._arrival_seq = 0
 
     def get_context_prompt_for_model(self, max_words: int = 40) -> str:
         """
@@ -115,33 +126,23 @@ class CumulativeContextReconciler:
         (e.g., Whisper initial_prompt or Gemini context) for boundary consistency.
         Supports up to max_words trailing words (typically 40 words or last 2 sentences).
         """
-        if not self.cumulative_text:
-            return ""
-        words = self.cumulative_text.split()
-        trailing = words[-max_words:] if len(words) > max_words else words
-        return " ".join(trailing).strip()
+        with self._lock:
+            if not self.cumulative_text:
+                return ""
+            words = self.cumulative_text.split()
+            trailing = words[-max_words:] if len(words) > max_words else words
+            return " ".join(trailing).strip()
 
-    def add_chunk(
+    def _append_reconciled_locked(
         self,
         chunk_id: int,
-        raw_text: str,
-        start_sec: float = 0.0,
-        end_sec: float = 0.0,
-        language: str = "en",
-        duration: Optional[float] = None
-    ) -> str:
-        """
-        Core Reconciler Step:
-        Receives new raw chunk transcription, performs contextual reconciliation
-        against previous chunks, updates cumulative transcript, and returns current coherent text.
-        """
-        if duration is not None and duration > 0.0 and end_sec <= start_sec:
-            end_sec = start_sec + duration
-        clean_raw = (raw_text or "").strip()
-        if not clean_raw:
-            return self.cumulative_text
-
-        # First chunk initialization
+        clean_raw: str,
+        start_sec: float,
+        end_sec: float,
+        start_sample: int = 0,
+        end_sample: int = 0,
+        pass2_applied: bool = False,
+    ) -> ChunkRecord:
         if not self.chunk_history or not self.cumulative_text:
             reconciled = self._clean_standalone_chunk(clean_raw)
             is_open, open_marker = SentenceContinuityTracker.is_clause_open(reconciled)
@@ -152,13 +153,15 @@ class CumulativeContextReconciler:
                 raw_text=clean_raw,
                 reconciled_text=reconciled,
                 is_sentence_complete=not is_open,
-                open_conjunction=open_marker
+                open_conjunction=open_marker,
+                start_sample=start_sample,
+                end_sample=end_sample,
+                pass2_applied=pass2_applied,
             )
             self.chunk_history.append(record)
             self.cumulative_text = reconciled
-            return self.cumulative_text
+            return record
 
-        prev_record = self.chunk_history[-1]
         prev_text = self.cumulative_text
 
         # 0. Sequential Context-Chaining: align tenses, verbs, and plurals to Chunks 1..(k-1)
@@ -185,12 +188,207 @@ class CumulativeContextReconciler:
             raw_text=clean_raw,
             reconciled_text=stitched_text,
             is_sentence_complete=not is_open,
-            open_conjunction=open_marker
+            open_conjunction=open_marker,
+            start_sample=start_sample,
+            end_sample=end_sample,
+            pass2_applied=pass2_applied,
         )
         self.chunk_history.append(record)
         self.cumulative_text = stitched_text
+        return record
 
-        return self.cumulative_text
+    def _reconcile_ordered_records_locked(self) -> None:
+        ordered = sorted(self.chunk_history, key=lambda r: r.chunk_id)
+        self.chunk_history = []
+        self.cumulative_text = ""
+        for rec in ordered:
+            self._append_reconciled_locked(
+                chunk_id=rec.chunk_id,
+                clean_raw=rec.raw_text,
+                start_sec=rec.start_sec,
+                end_sec=rec.end_sec,
+                start_sample=rec.start_sample,
+                end_sample=rec.end_sample,
+                pass2_applied=rec.pass2_applied,
+            )
+
+    def add_chunk(
+        self,
+        chunk_id: int,
+        raw_text: str,
+        start_sec: float = 0.0,
+        end_sec: float = 0.0,
+        language: Optional[str] = "en",
+        duration: Optional[float] = None,
+        session_id: Optional[str] = None,
+        start_sample: int = 0,
+        end_sample: int = 0,
+        pass2_applied: bool = False,
+    ) -> str:
+        """
+        Core Reconciler Step:
+        Receives new raw chunk transcription, performs contextual reconciliation
+        against previous chunks, updates cumulative transcript, and returns current coherent text.
+        """
+        if duration is not None and duration > 0.0 and end_sec <= start_sec:
+            end_sec = start_sec + duration
+        clean_raw = (raw_text or "").strip()
+        if not clean_raw:
+            with self._lock:
+                return self.cumulative_text
+
+        with self._lock:
+            if session_id is not None and self.session_id is not None and session_id != self.session_id:
+                logger.warning(f"Discarding stale chunk {chunk_id} from session '{session_id}' (active='{self.session_id}').")
+                return self.cumulative_text
+            self._arrival_seq += 1
+            # Idempotent duplicate guard for identical (chunk_id, raw_text)
+            if any(r.chunk_id == chunk_id and r.raw_text == clean_raw for r in self.chunk_history):
+                return self.cumulative_text
+
+            # Out-of-order chunk_id arrival: insert and replay reconciliation in chunk_id order
+            if self.chunk_history and chunk_id < self.chunk_history[-1].chunk_id:
+                self.chunk_history.append(
+                    ChunkRecord(
+                        chunk_id=chunk_id,
+                        start_sec=start_sec,
+                        end_sec=end_sec,
+                        raw_text=clean_raw,
+                        reconciled_text="",
+                        start_sample=start_sample,
+                        end_sample=end_sample,
+                        pass2_applied=pass2_applied,
+                    )
+                )
+                self._reconcile_ordered_records_locked()
+                return self.cumulative_text
+
+            self._append_reconciled_locked(
+                chunk_id=chunk_id,
+                clean_raw=clean_raw,
+                start_sec=start_sec,
+                end_sec=end_sec,
+                start_sample=start_sample,
+                end_sample=end_sample,
+                pass2_applied=pass2_applied,
+            )
+            return self.cumulative_text
+
+    def get_pending_clause_span(
+        self,
+        max_clause_sec: float = 18.0,
+        min_chunks: int = 2,
+        include_open_tail: bool = False,
+        sample_rate: int = 16000,
+    ) -> Optional[Tuple[int, int, int, int, str]]:
+        """
+        Finds the next contiguous span of Pass-1 chunks that have valid audio sample
+        boundaries and have not yet been upgraded by Pass-2 clause reconciliation.
+        Returns (start_chunk_id, end_chunk_id, start_sample, end_sample, prior_context_text) or None.
+        """
+        with self._lock:
+            if not self.chunk_history:
+                return None
+
+            max_samples = int(max(1.0, max_clause_sec) * sample_rate)
+            run: List[ChunkRecord] = []
+            prior_text = ""
+
+            def _span_valid(span: List[ChunkRecord]) -> Optional[Tuple[int, int, int, int, str]]:
+                if len(span) < max(1, min_chunks):
+                    return None
+                s_start = span[0].start_sample
+                s_end = span[-1].end_sample
+                if s_end <= s_start:
+                    return None
+                if (s_end - s_start) > max_samples:
+                    return None
+                return (span[0].chunk_id, span[-1].chunk_id, s_start, s_end, prior_text)
+
+            for idx, rec in enumerate(self.chunk_history):
+                if rec.pass2_applied or rec.end_sample <= rec.start_sample:
+                    if run:
+                        if include_open_tail or run[-1].is_sentence_complete:
+                            candidate = _span_valid(run)
+                            if candidate is not None:
+                                return candidate
+                        run = []
+                    prior_text = rec.reconciled_text
+                    continue
+
+                if not run:
+                    prior_text = self.chunk_history[idx - 1].reconciled_text if idx > 0 else ""
+                    run.append(rec)
+                else:
+                    if (rec.end_sample - run[0].start_sample) > max_samples:
+                        candidate = _span_valid(run)
+                        if candidate is not None and (include_open_tail or run[-1].is_sentence_complete):
+                            return candidate
+                        run = [rec]
+                        prior_text = self.chunk_history[idx - 1].reconciled_text
+                    else:
+                        run.append(rec)
+
+                if not include_open_tail and rec.is_sentence_complete:
+                    candidate = _span_valid(run)
+                    if candidate is not None:
+                        return candidate
+
+            if run and (include_open_tail or run[-1].is_sentence_complete):
+                return _span_valid(run)
+            return None
+
+    def replace_clause_span(
+        self,
+        start_chunk_id: int,
+        end_chunk_id: int,
+        pass2_text: str,
+        language: Optional[str] = "en",
+        session_id: Optional[str] = None,
+    ) -> str:
+        """
+        Atomically replaces the Pass-1 chunk texts in [start_chunk_id..end_chunk_id]
+        with the higher-accuracy Pass-2 clause transcript and rebuilds cumulative_text.
+        """
+        clean_pass2 = (pass2_text or "").strip()
+        if not clean_pass2:
+            with self._lock:
+                return self.cumulative_text
+
+        with self._lock:
+            if session_id is not None and self.session_id is not None and session_id != self.session_id:
+                logger.warning(f"Discarding stale Pass-2 clause replacement for session '{session_id}'.")
+                return self.cumulative_text
+
+            indices = [
+                i for i, r in enumerate(self.chunk_history)
+                if start_chunk_id <= r.chunk_id <= end_chunk_id
+            ]
+            if not indices:
+                return self.cumulative_text
+
+            head_idx = indices[0]
+            tail_idx = indices[-1]
+            head_rec = self.chunk_history[head_idx]
+            tail_rec = self.chunk_history[tail_idx]
+
+            merged_rec = ChunkRecord(
+                chunk_id=head_rec.chunk_id,
+                start_sec=head_rec.start_sec,
+                end_sec=tail_rec.end_sec,
+                raw_text=clean_pass2,
+                reconciled_text="",
+                start_sample=head_rec.start_sample,
+                end_sample=tail_rec.end_sample,
+                pass2_applied=True,
+            )
+            self.chunk_history = (
+                self.chunk_history[:head_idx]
+                + [merged_rec]
+                + self.chunk_history[tail_idx + 1:]
+            )
+            self._reconcile_ordered_records_locked()
+            return self.cumulative_text
 
     _PAST_CONTEXT_RE = re.compile(
         r'\b(?:yesterday|last\s+(?:night|week|month|year)|earlier|ago|started|migrated|deployed|wrote|built|created|updated|tested|worked|went|was|were|had|fixed|pushed|merged|ran|sent)\b',
@@ -279,17 +477,26 @@ class CumulativeContextReconciler:
         if not curr_text:
             return prev_text
 
-        # 0. Check for whole chunk duplication or whole incoming text already present at tail
-        norm_prev = re.sub(r'[^\w\s]', '', prev_text).lower()
-        norm_curr = re.sub(r'[^\w\s]', '', curr_text).lower()
-        if norm_prev == norm_curr or (norm_curr and norm_prev.endswith(norm_curr)):
+        # 0. Check for whole chunk duplication or whole incoming text already present at tail (word-token level)
+        prev_tokens = [re.sub(r'[^\w]', '', w).lower() for w in prev_text.split()]
+        prev_tokens = [w for w in prev_tokens if w]
+        curr_tokens = [re.sub(r'[^\w]', '', w).lower() for w in curr_text.split()]
+        curr_tokens = [w for w in curr_tokens if w]
+        if curr_tokens and (
+            prev_tokens == curr_tokens
+            or (
+                len(curr_tokens) >= 2
+                and len(prev_tokens) >= len(curr_tokens)
+                and prev_tokens[-len(curr_tokens):] == curr_tokens
+            )
+        ):
             return prev_text
 
         prev_words = prev_text.split()
         curr_words = curr_text.split()
 
-        # 1. Overlap Duplicate Word Detection (up to 12 words)
-        max_overlap = min(12, len(prev_words), len(curr_words))
+        # 1. Overlap Duplicate Word Detection (up to 16 words)
+        max_overlap = min(16, len(prev_words), len(curr_words))
         best_overlap = 0
 
         for k in range(max_overlap, 0, -1):
@@ -398,11 +605,7 @@ class CumulativeContextReconciler:
                         t
                     )
 
-        # Standardize past, present, and future clause markers
-        # "Yesterday I was working... Today I am trying... Tomorrow I will..."
-        t = re.sub(r'^(Yesterday|Today|Tomorrow|Recently|Last night)\s+([iI]\b|we\b|they\b|you\b)', r'\1, \2', t)
-        t = re.sub(r'\.\s+(Yesterday|Today|Tomorrow|Recently|Last night)\s+([iI]\b|we\b|they\b|you\b)', r'. \1, \2', t)
-
+        # Preserve natural phrasing for time adverbs ("Yesterday I went...", not "Yesterday, I went...")
         return t
 
     def _reconcile_enumerated_structures(self, text: str) -> str:
@@ -429,59 +632,88 @@ class CumulativeContextReconciler:
 
         return t
 
-    def finalize(self, language: str = "en") -> str:
+    def finalize(self, language: Optional[str] = "en") -> str:
         """
         Final pass executed when the user drops the recording hotkey.
         Ensures the final chunk is never omitted, performs full-recording coherence review,
         resolves trailing and terminal punctuation, normalizes spacing around quotes/parentheses,
         enforces sentence capitalization, and validates technical vocabulary consistency.
         """
-        if not self.cumulative_text:
-            return ""
+        with self._lock:
+            if not self.cumulative_text:
+                return ""
 
-        final_text = self.cumulative_text.strip()
+            final_text = self.cumulative_text.strip()
 
-        # 1. Clean accidental double spaces and orphaned punctuation
-        final_text = re.sub(r'[ \t]{2,}', ' ', final_text)
-        final_text = re.sub(r'\s+([,.:;?!])', r'\1', final_text)
-        final_text = re.sub(r'\.{2,}', '...', final_text)
+            # 1. Clean accidental double spaces and orphaned punctuation
+            final_text = re.sub(r'[ \t]{2,}', ' ', final_text)
+            final_text = re.sub(r'\s+([,.:;?!])', r'\1', final_text)
+            final_text = re.sub(r'\.{2,}', '...', final_text)
 
-        # 2. Spacing and punctuation normalization around quotes, parentheses, and brackets
-        final_text = re.sub(r'\(\s+', '(', final_text)
-        final_text = re.sub(r'\s+\)', ')', final_text)
-        final_text = re.sub(r'\[\s+', '[', final_text)
-        final_text = re.sub(r'\s+\]', ']', final_text)
-        final_text = re.sub(r'"\s+([^"\n]+?)\s+"', r'"\1"', final_text)
-        # Ensure punctuation is followed by space unless digit, closing quote, or end of string
-        final_text = re.sub(r'([,;:])([^\s\d"\'])', r'\1 \2', final_text)
-        final_text = re.sub(r'(?<=[.?!])(?=[A-Z])', ' ', final_text)
+            # 2. Spacing and punctuation normalization around quotes, parentheses, and brackets
+            final_text = re.sub(r'\(\s+', '(', final_text)
+            final_text = re.sub(r'\s+\)', ')', final_text)
+            final_text = re.sub(r'\[\s+', '[', final_text)
+            final_text = re.sub(r'\s+\]', ']', final_text)
+            final_text = re.sub(r'"\s+([^"\n]+?)\s+"', r'"\1"', final_text)
+            # Ensure punctuation is followed by space unless digit, closing quote, URL/path slash, or ::
+            final_text = re.sub(r'([,;])([^\s\d"\'])', r'\1 \2', final_text)
+            final_text = re.sub(r'(?<!:):([^\s\d"\'/\\:])', r': \1', final_text)
+            final_text = re.sub(r'(?<=[a-z0-9][.?!])(?=[A-Z](?:[a-z]|\s|$))|(?<=[?!])(?=[A-Z])', ' ', final_text)
 
-        # 3. Technical vocabulary and acronym consistency
-        final_text = self._reconcile_contextual_references(final_text)
+            # 3. Technical vocabulary and acronym consistency
+            final_text = self._reconcile_contextual_references(final_text)
 
-        # 4. Reconcile terminal punctuation
-        if final_text and not final_text.endswith((".", "!", "?", "...", "…", "\"", "'")):
-            # If it's an incomplete thought, leave clean or with natural period if standard sentence
-            if final_text.endswith((",", ";", ":", "-", "–", "—")):
-                final_text = final_text.rstrip(' ,;:-–—') + "."
-            else:
-                final_text += "."
+            # 4. Reconcile terminal punctuation
+            if final_text and not final_text.endswith((".", "!", "?", "...", "…", "\"", "'", ".)", "!)", "?)")):
+                # If it's an incomplete thought, leave clean or with natural period if standard sentence
+                if final_text.endswith((",", ";", ":", "-", "–", "—")):
+                    final_text = final_text.rstrip(' ,;:-–—') + "."
+                else:
+                    final_text += "."
 
-        # 5. Capitalization enforcement on sentence boundaries
-        def _cap_starter(m):
-            return m.group(0).upper()
+            # 5. Capitalization enforcement on sentence boundaries
+            def _cap_starter(m):
+                return m.group(0).upper()
 
-        final_text = re.sub(
-            r'(?:^|(?<=[.!?]\s)|(?<=[.!?]"\s)|(?<=[.!?]\'\s))[a-z]',
-            _cap_starter,
-            final_text
-        )
+            final_text = re.sub(
+                r'(?:^|(?<=[.!?]\s)|(?<=[.!?]"\s)|(?<=[.!?]\'\s))[a-z]',
+                _cap_starter,
+                final_text
+            )
 
-        # 6. Multilingual safety: only apply English structuring rules to English speech
-        if language.lower() in ("en", "eng", "english"):
-            from app.intelligence.ai_polish_brain import AIPolishBrain
-            # Format bullet points if user dictated multi-point priorities
-            final_text = AIPolishBrain.smart_bullet_formatter(final_text)
+            # 6. Multilingual safety: only apply English structuring rules to English speech
+            lang_norm = (language or "").strip().lower()
+            if lang_norm in ("en", "eng", "english") or lang_norm.startswith(("en-", "en_")):
+                from app.intelligence.ai_polish_brain import AIPolishBrain
+                # Format bullet points if user dictated multi-point priorities
+                final_text = AIPolishBrain.smart_bullet_formatter(final_text)
 
-        logger.info(f"Cumulative reconciliation finalized: {len(self.chunk_history)} chunks processed.")
-        return final_text.strip()
+            logger.info(f"Cumulative reconciliation finalized: {len(self.chunk_history)} chunks processed.")
+            return final_text.strip()
+
+    def preview_finalize(
+        self,
+        tail_text: str = "",
+        language: Optional[str] = "en",
+        session_id: Optional[str] = None,
+    ) -> str:
+        """Non-destructively previews finalize() (optionally with a speculative tail chunk)."""
+        with self._lock:
+            clone = CumulativeContextReconciler()
+            clone.chunk_history = list(self.chunk_history)
+            clone.cumulative_text = self.cumulative_text
+            clone.active_quotation_open = self.active_quotation_open
+            clone.active_list_mode = self.active_list_mode
+            clone.session_id = self.session_id
+            clone._lock_id = self._lock_id
+            clone._arrival_seq = self._arrival_seq
+        if tail_text and tail_text.strip():
+            clone.add_chunk(
+                chunk_id=999999,
+                raw_text=tail_text.strip(),
+                language=language,
+                duration=0.0,
+                session_id=session_id,
+            )
+        return clone.finalize(language=language)

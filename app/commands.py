@@ -684,6 +684,54 @@ REMOVED_SPOKEN_TRIGGERS: Set[str] = {
     "start new paragraph", "new paragraph", "next paragraph"
 }
 
+_REMOVED_SPOKEN_WITH_PLEASE: Set[str] = REMOVED_SPOKEN_TRIGGERS | {f"please {t}" for t in REMOVED_SPOKEN_TRIGGERS}
+_EDGE_PUNCT_RE = re.compile(r'^[.,!?;:\s]+|[.,!?;:\s]+$')
+_LEAD_PAYLOAD_PUNCT_RE = re.compile(r'^[ :,.\-—\?!]+')
+_CONVERSATIONAL_STARTS = (
+    "let us ", "lets ", "we need to ", "tomorrow we ", "we cannot ",
+    "this creates ", "our company has ", "according to ", "in our ",
+)
+
+_LEAD_FILLER_PLEASE_RE = re.compile(r'^(?:(?:um|uh|ah|well)\s*[,.]?\s*)?(?:please\s+)?', re.IGNORECASE)
+_FIRST_WORD_TOKEN_RE = re.compile(r'[a-z0-9_]+')
+
+# Precompiled & word-bucketed matching tables (O(1) lookup, immune to re.purge() spikes)
+_ACTION_EXACT_BY_PHRASE: Dict[str, CommandDefinition] = {}
+_ACTION_MATCHERS_BY_WORD: Dict[str, List[Tuple[CommandDefinition, re.Pattern]]] = {}
+_ACTION_MATCHERS_FALLBACK: List[Tuple[CommandDefinition, re.Pattern]] = []
+for _cmd in ACTION_COMMANDS:
+    for _phrase in _cmd.trigger_phrases:
+        _p_clean = _phrase.lower().strip()
+        _ACTION_EXACT_BY_PHRASE.setdefault(_p_clean, _cmd)
+        _ACTION_EXACT_BY_PHRASE.setdefault(f"please {_p_clean}", _cmd)
+        _pat = re.compile(rf'^(?:please\s+)?{re.escape(_p_clean)}\s*[:,\-—]\s*(.+)$', re.IGNORECASE | re.DOTALL)
+        _fw_m = _FIRST_WORD_TOKEN_RE.match(_p_clean)
+        if _fw_m:
+            _ACTION_MATCHERS_BY_WORD.setdefault(_fw_m.group(0), []).append((_cmd, _pat))
+        else:
+            _ACTION_MATCHERS_FALLBACK.append((_cmd, _pat))
+
+_PROFILE_EXACT_BY_PHRASE: Dict[str, CommandDefinition] = {}
+_PROFILE_LEADING_RAW: List[Tuple[str, CommandDefinition]] = []
+for _cmd in COMMAND_REGISTRY:
+    for _phrase in _cmd.trigger_phrases:
+        _p_clean = _phrase.lower().strip()
+        _PROFILE_EXACT_BY_PHRASE.setdefault(_p_clean, _cmd)
+        _PROFILE_EXACT_BY_PHRASE.setdefault(f"please {_p_clean}", _cmd)
+        _PROFILE_LEADING_RAW.append((_phrase, _cmd))
+
+_PROFILE_LEADING_RAW.sort(key=lambda item: len(item[0]), reverse=True)
+_DELIM_PATTERN = r'(?:\s*[:,\-—\.\?!]+\s*|\s+that\s+|\s+)'
+_PROFILE_LEADING_BY_WORD: Dict[str, List[Tuple[CommandDefinition, re.Pattern]]] = {}
+_PROFILE_LEADING_FALLBACK: List[Tuple[CommandDefinition, re.Pattern]] = []
+for _phrase, _cmd in _PROFILE_LEADING_RAW:
+    _pat = re.compile(rf'^(?:(?:um|uh|ah|well)\s*[,.]?\s*)?(?:please\s+)?{re.escape(_phrase)}{_DELIM_PATTERN}(.+)$', re.IGNORECASE | re.DOTALL)
+    _fw_m = _FIRST_WORD_TOKEN_RE.match(_phrase.lower().strip())
+    if _fw_m:
+        _PROFILE_LEADING_BY_WORD.setdefault(_fw_m.group(0), []).append((_cmd, _pat))
+    else:
+        _PROFILE_LEADING_FALLBACK.append((_cmd, _pat))
+
 
 def match_spoken_command(
     raw_utterance: str,
@@ -703,64 +751,46 @@ def match_spoken_command(
     if not cleaned:
         return None
 
-    norm_clean = re.sub(r'^[.,!?;:\s]+|[.,!?;:\s]+$', '', cleaned).lower()
+    norm_clean = _EDGE_PUNCT_RE.sub('', cleaned).lower()
 
     # Explicitly removed triggers must NEVER be intercepted as commands
-    if norm_clean in REMOVED_SPOKEN_TRIGGERS or norm_clean in {f"please {t}" for t in REMOVED_SPOKEN_TRIGGERS}:
+    if norm_clean in _REMOVED_SPOKEN_WITH_PLEASE:
         return None
 
     # Conversational speech starting with filler phrases like "let us start" or "tomorrow we start"
     # must not match
-    if any(norm_clean.startswith(f"{prefix} ") for prefix in [
-        "let us", "lets", "we need to", "tomorrow we", "we cannot", "this creates",
-        "our company has", "according to", "in our"
-    ]):
-        return None
+    for prefix in _CONVERSATIONAL_STARTS:
+        if norm_clean.startswith(prefix):
+            return None
+
+    # Derive O(1) first-word bucket key after optional leading filler/please
+    _core_probe = _LEAD_FILLER_PLEASE_RE.sub('', cleaned.lower())
+    _fw_m = _FIRST_WORD_TOKEN_RE.match(_core_probe)
+    _first_word = _fw_m.group(0) if _fw_m else ""
 
     # 1. Retained Action Commands Matching (Standalone or colon-delimited)
-    for cmd in ACTION_COMMANDS:
-        for phrase in cmd.trigger_phrases:
-            p_clean = phrase.lower().strip()
-            # Exact standalone match (e.g. "cancel dictation", "please cancel", "undo that", "bullet point")
-            if norm_clean == p_clean or norm_clean == f"please {p_clean}":
-                payload = selected_text.strip() if selected_text else ""
-                return cmd, payload
+    _act_exact = _ACTION_EXACT_BY_PHRASE.get(norm_clean)
+    if _act_exact is not None:
+        payload = selected_text.strip() if selected_text else ""
+        return _act_exact, payload
 
-            # Explicitly delimited action command (e.g. "bullet point: apples")
-            act_match = re.match(rf'^(?:please\s+)?{re.escape(p_clean)}\s*[:,\-—]\s*(.+)$', cleaned, re.IGNORECASE | re.DOTALL)
-            if act_match:
-                payload = act_match.group(1).strip()
-                payload = re.sub(r'^[ :,.\-—\?!]+', '', payload).strip()
-                return cmd, payload
+    for cmd, act_pat in (_ACTION_MATCHERS_BY_WORD.get(_first_word, []) + _ACTION_MATCHERS_FALLBACK):
+        act_match = act_pat.match(cleaned)
+        if act_match:
+            payload = _LEAD_PAYLOAD_PUNCT_RE.sub('', act_match.group(1).strip()).strip()
+            return cmd, payload
 
     # 2. Standalone Profile Commands Matching (with selected_text on screen)
-    for cmd in COMMAND_REGISTRY:
-        for phrase in cmd.trigger_phrases:
-            p_clean = phrase.lower().strip()
-            if norm_clean == p_clean or norm_clean == f"please {p_clean}":
-                payload = selected_text.strip() if selected_text else ""
-                return cmd, payload
+    _prof_exact = _PROFILE_EXACT_BY_PHRASE.get(norm_clean)
+    if _prof_exact is not None:
+        payload = selected_text.strip() if selected_text else ""
+        return _prof_exact, payload
 
     # 3. Leading-Anchored Profile Commands with Spoken Payload
-    # Pattern strictly anchored at the start: allows optional leading fillers (e.g. "Um, please")
-    # followed by the trigger phrase and a delimiter (colon, comma, dash, period, or whitespace).
-    delim_pattern = r'(?:\s*[:,\-—\.\?!]+\s*|\s+that\s+|\s+)'
-
-    # Sort all profile commands by longest trigger phrase first
-    sorted_cmds = []
-    for cmd in COMMAND_REGISTRY:
-        for phrase in cmd.trigger_phrases:
-            sorted_cmds.append((phrase, cmd))
-    sorted_cmds.sort(key=lambda item: len(item[0]), reverse=True)
-
-    for phrase, cmd in sorted_cmds:
-        # Regex anchor at the start with optional filler/politeness prefix
-        pattern = rf'^(?:(?:um|uh|ah|well)\s*[,.]?\s*)?(?:please\s+)?{re.escape(phrase)}{delim_pattern}(.+)$'
-        match = re.match(pattern, cleaned, re.IGNORECASE | re.DOTALL)
+    for cmd, lead_pat in (_PROFILE_LEADING_BY_WORD.get(_first_word, []) + _PROFILE_LEADING_FALLBACK):
+        match = lead_pat.match(cleaned)
         if match:
-            payload = match.group(1).strip()
-            # Clean leading punctuation from payload
-            payload = re.sub(r'^[ :,.\-—\?!]+', '', payload).strip()
+            payload = _LEAD_PAYLOAD_PUNCT_RE.sub('', match.group(1).strip()).strip()
             if (not payload or len(payload) < 2) and selected_text and len(selected_text.strip()) >= 2:
                 payload = selected_text.strip()
             return cmd, payload

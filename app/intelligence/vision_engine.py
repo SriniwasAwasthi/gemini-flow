@@ -12,7 +12,10 @@ import logging
 import ctypes
 from ctypes import wintypes, byref, Structure
 from typing import Optional, Tuple, Any
-from PIL import ImageGrab
+try:
+    from PIL import ImageGrab
+except ImportError:
+    ImageGrab = None
 
 logger = logging.getLogger("GeminiFlow.VisionEngine")
 user32 = ctypes.windll.user32
@@ -73,26 +76,51 @@ class VisionEngine:
                         bbox = (rect.left, rect.top, rect.right, rect.bottom)
 
             # Grab image across all monitors (supports negative virtual coordinates)
-            if bbox:
-                try:
-                    img = ImageGrab.grab(bbox=bbox, all_screens=True)
-                except Exception:
+            if ImageGrab is not None:
+                if bbox:
+                    try:
+                        img = ImageGrab.grab(bbox=bbox, all_screens=True)
+                    except Exception:
+                        img = ImageGrab.grab(all_screens=True)
+                else:
                     img = ImageGrab.grab(all_screens=True)
-            else:
-                img = ImageGrab.grab(all_screens=True)
 
-            if img is None:
+                if img is None:
+                    return None
+
+                # Downsample to preserve bandwidth and keep payload ~100 KB
+                img.thumbnail((max_dim, int(max_dim * 0.75)))
+
+                bio = io.BytesIO()
+                img.save(bio, format="JPEG", quality=quality, optimize=True)
+                jpeg_bytes = bio.getvalue()
+
+                b64_str = base64.b64encode(jpeg_bytes).decode("utf-8")
+                logger.info(f"[VISION ENGINE] Captured screen snippet: {img.size[0]}x{img.size[1]} ({len(jpeg_bytes)} bytes)")
+                return b64_str
+
+            # Fallback when Pillow is absent: PyQt6 QScreen grabWindow -> JPEG
+            from PyQt6.QtWidgets import QApplication
+            from PyQt6.QtCore import QBuffer, QIODevice, Qt
+            qapp = QApplication.instance()
+            screen = qapp.primaryScreen() if qapp is not None else None
+            if screen is None:
                 return None
-
-            # Downsample to preserve bandwidth and keep payload ~100 KB
-            img.thumbnail((max_dim, int(max_dim * 0.75)))
-
-            bio = io.BytesIO()
-            img.save(bio, format="JPEG", quality=quality, optimize=True)
-            jpeg_bytes = bio.getvalue()
-
+            pixmap = screen.grabWindow(int(hwnd) if hwnd else 0)
+            if pixmap.isNull() and hwnd:
+                pixmap = screen.grabWindow(0)
+            if pixmap.isNull():
+                return None
+            max_h = int(max_dim * 0.75)
+            if pixmap.width() > max_dim or pixmap.height() > max_h:
+                pixmap = pixmap.scaled(max_dim, max_h, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            buf = QBuffer()
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            if not pixmap.save(buf, "JPEG", quality):
+                return None
+            jpeg_bytes = bytes(buf.data())
             b64_str = base64.b64encode(jpeg_bytes).decode("utf-8")
-            logger.info(f"[VISION ENGINE] Captured screen snippet: {img.size[0]}x{img.size[1]} ({len(jpeg_bytes)} bytes)")
+            logger.info(f"[VISION ENGINE] Captured Qt screen snippet: {pixmap.width()}x{pixmap.height()} ({len(jpeg_bytes)} bytes)")
             return b64_str
         except Exception as e:
             logger.warning(f"[VISION ENGINE] Failed to capture active screen: {e}")

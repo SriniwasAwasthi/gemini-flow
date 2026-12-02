@@ -9,6 +9,7 @@ Integrates:
 """
 import io
 import os
+import re
 import time
 import wave
 import json
@@ -22,7 +23,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 import numpy as np
 
-from app.transcription.contract import Transcript
+from app.transcription.contract import Transcript, new_request_id, empty_stage_timings
 from app.transcription.chunker import (
     get_audio_info,
     divide_into_dynamic_chunks,
@@ -73,6 +74,110 @@ class UnifiedTranscriptionEngine:
     def set_api_key(self, key: str):
         self.api_key = key
 
+    def _build_biasing_terms(self, max_terms: int = 30) -> List[str]:
+        """
+        Collects deduplicated acoustic biasing terms prioritizing user custom_vocabulary,
+        custom_dictionary, user/auto-learned VocabEngine entries, dictionary entries,
+        and finally built-in defaults. Filters out empty/single-character noise tokens.
+        """
+        priority_terms: List[str] = []
+        secondary_terms: List[str] = []
+        builtin_terms: List[str] = []
+
+        def _extract_to(items: Any, dest: List[str]) -> None:
+            if not isinstance(items, (list, tuple)):
+                return
+            for item in items:
+                if isinstance(item, dict):
+                    term = (item.get("replacement") or item.get("word") or item.get("term") or item.get("spoken") or "").strip()
+                elif isinstance(item, str):
+                    term = item.strip()
+                else:
+                    term = ""
+                if len(term) > 1:
+                    dest.append(term)
+
+        builtin_dict_terms = set()
+        try:
+            from app.config import DEFAULT_DICTIONARY
+            builtin_dict_terms = {
+                str(d.get("replacement", "")).strip().lower()
+                for d in DEFAULT_DICTIONARY
+                if isinstance(d, dict) and d.get("replacement")
+            }
+        except Exception:
+            pass
+
+        builtin_vocab_terms = set()
+        try:
+            from app.vocabulary.vocab_engine import DEFAULT_VOCABULARY, VocabEngine
+            builtin_vocab_terms = {
+                str(d.get("canonical_term", "")).strip().lower()
+                for d in DEFAULT_VOCABULARY
+                if isinstance(d, dict) and d.get("canonical_term")
+            }
+        except Exception:
+            VocabEngine = None
+
+        try:
+            if self.config is not None:
+                # 1. Explicit user custom_vocabulary & custom_dictionary
+                if hasattr(self.config, "get"):
+                    _extract_to(self.config.get("custom_vocabulary", []), priority_terms)
+                    _extract_to(self.config.get("custom_dictionary", []), priority_terms)
+        except Exception:
+            pass
+
+        # 2. User / Auto-learned VocabEngine entries before built-in defaults
+        try:
+            if VocabEngine is not None:
+                ve = VocabEngine.get_instance()
+                for entry in getattr(ve, "entries", []):
+                    if getattr(entry, "enabled", True):
+                        ct = (getattr(entry, "canonical_term", "") or "").strip()
+                        if len(ct) > 1:
+                            if ct.lower() in builtin_vocab_terms:
+                                builtin_terms.append(ct)
+                            else:
+                                priority_terms.append(ct)
+        except Exception:
+            pass
+
+        # 3. Config dictionary (user entries prioritized ahead of built-in DEFAULT_DICTIONARY entries)
+        try:
+            if self.config is not None:
+                dict_entries: List[Any] = []
+                if hasattr(self.config, "get_dictionary"):
+                    dict_entries = self.config.get_dictionary() or []
+                elif hasattr(self.config, "get"):
+                    dict_entries = self.config.get("dictionary", []) or []
+                tmp_dict: List[str] = []
+                _extract_to(dict_entries, tmp_dict)
+                for t in tmp_dict:
+                    if t.lower() in builtin_dict_terms:
+                        builtin_terms.append(t)
+                    else:
+                        secondary_terms.append(t)
+        except Exception:
+            pass
+
+        deduped: List[str] = []
+        seen_idx: Dict[str, int] = {}
+        for t in (priority_terms + secondary_terms + builtin_terms):
+            low = t.lower()
+            if low not in seen_idx:
+                seen_idx[low] = len(deduped)
+                deduped.append(t)
+            else:
+                # Upgrade all-lowercase entry if a properly cased variant exists
+                idx = seen_idx[low]
+                if deduped[idx].islower() and not t.islower():
+                    deduped[idx] = t
+                continue
+            if len(deduped) >= max_terms:
+                break
+        return deduped
+
     def transcribe(
         self,
         wav_path_or_bytes: Any,
@@ -80,18 +185,53 @@ class UnifiedTranscriptionEngine:
         system_instruction: str = "",
         language: str = "en",
         previous_context: str = "",
-        image_b64: Optional[str] = None
+        image_b64: Optional[str] = None,
+        decode_mode: str = "auto",
     ) -> Transcript:
         """
         Unified entrypoint executing the Common Transcription Contract.
         Verifies full coverage, automatically retries on coverage failure,
         and never returns partial results silently.
         """
+        t_start = time.perf_counter()
+        req_id = new_request_id()
+        requested_model = model_name or ""
+
+        def _finalize(transcript_obj: Transcript, dur_val: float = 0.0) -> Transcript:
+            elapsed_ms = max(0.01, (time.perf_counter() - t_start) * 1000.0)
+            timings = empty_stage_timings()
+            timings["asr_inference_ms"] = round(elapsed_ms, 3)
+            timings["e2e_total_ms"] = round(elapsed_ms, 3)
+            if not hasattr(transcript_obj, "attach_telemetry"):
+                return transcript_obj
+            if getattr(transcript_obj, "metadata", None) is None:
+                transcript_obj.metadata = {}
+            fb_occ = bool(transcript_obj.metadata.get("fallback_occurred", False))
+            if not fb_occ and requested_model and getattr(transcript_obj, "model", None):
+                req_low = requested_model.lower().strip()
+                used_low = transcript_obj.model.lower().strip()
+                if req_low not in ("auto", "none", "") and req_low != used_low:
+                    # Only treat cross-provider downgrades (e.g. cloud -> offline) as fallback
+                    is_local_alias = ("offline" in req_low or "whisper" in req_low) and ("offline" in used_low or "whisper" in used_low)
+                    if not is_local_alias and "groq" not in req_low:
+                        fb_occ = True
+            return transcript_obj.attach_telemetry(
+                request_id=transcript_obj.metadata.get("request_id") or req_id,
+                requested_model=transcript_obj.metadata.get("requested_model") or requested_model,
+                model_used=getattr(transcript_obj, "model", None) or requested_model,
+                fallback_occurred=fb_occ,
+                fallback_reason=transcript_obj.metadata.get("fallback_reason"),
+                temperature=0.0,
+                mode=decode_mode,
+                stage_timings_ms=timings,
+            )
+
         if not model_name or model_name.strip().lower() in ("auto", "none", ""):
             groq_key = os.environ.get("GROQ_API_KEY", "")
             if self.config and hasattr(self.config, "get"):
                 groq_key = groq_key or self.config.get("groq_api_key", "")
-            model_name = "groq-whisper-turbo" if groq_key else "Offline Local Speech (Whisper AI)" 
+            model_name = "groq-whisper-turbo" if groq_key else "Offline Local Speech (Whisper AI)"
+            requested_model = model_name
         if isinstance(wav_path_or_bytes, (str, Path)):
             wav_path = str(wav_path_or_bytes)
             with open(wav_path, "rb") as f:
@@ -101,7 +241,7 @@ class UnifiedTranscriptionEngine:
             wav_path = ""
 
         if not wav_bytes or len(wav_bytes) < 800:
-            return Transcript(
+            return _finalize(Transcript(
                 text="",
                 segments=[],
                 audio_seconds=0.0,
@@ -109,15 +249,28 @@ class UnifiedTranscriptionEngine:
                 model=model_name,
                 warnings=["Audio is too short or empty."],
                 success=True
-            )
+            ))
 
         try:
             duration, fr, nc, nf = get_audio_info(wav_bytes)
         except Exception:
             duration = max(0.0, len(wav_bytes) / 32000.0)
 
+        if duration > 600.0:
+            logger.warning(f"Audio duration {duration:.1f}s exceeds 600s safety cap. Rejecting transcription.")
+            return _finalize(Transcript(
+                text="",
+                segments=[],
+                audio_seconds=duration,
+                covered_seconds=0.0,
+                model=model_name,
+                warnings=[f"Audio duration ({duration:.1f}s) exceeds maximum 600s limit."],
+                success=False,
+                error_message=f"Audio duration ({duration:.1f}s) exceeds maximum 600s safety cap.",
+            ), duration)
+
         if duration <= 0.1:
-            return Transcript(
+            return _finalize(Transcript(
                 text="",
                 segments=[],
                 audio_seconds=duration,
@@ -125,12 +278,12 @@ class UnifiedTranscriptionEngine:
                 model=model_name,
                 warnings=["Audio is too short or empty."],
                 success=True
-            )
+            ), duration)
 
         # Fast silence check: Only skip if audio is literally empty
         if not wav_bytes or len(wav_bytes) < 400 or duration <= 0.1:
             logger.info(f"Silence check: empty audio buffer ({duration:.2f}s).")
-            return Transcript(
+            return _finalize(Transcript(
                 text="",
                 segments=[],
                 audio_seconds=duration,
@@ -138,7 +291,7 @@ class UnifiedTranscriptionEngine:
                 model=model_name,
                 warnings=["Audio is empty."],
                 success=True
-            )
+            ), duration)
 
         # Single-shot in-memory processing: Cloud models (Groq, Gemini) and Whisper natively process
         # continuous audio up to 60s in a single pass without artificial sub-chunking.
@@ -190,7 +343,7 @@ class UnifiedTranscriptionEngine:
 
                 final_text = reconciler.finalize(language=language)
                 if any_success and final_text:
-                    return Transcript(
+                    return _finalize(Transcript(
                         text=final_text,
                         segments=all_segments,
                         audio_seconds=duration,
@@ -198,17 +351,18 @@ class UnifiedTranscriptionEngine:
                         model=used_model,
                         warnings=all_warnings,
                         success=True,
-                    )
+                    ), duration)
 
-        return self._dispatch_single_chunk(
+        return _finalize(self._dispatch_single_chunk(
             wav_bytes=wav_bytes,
             duration=duration,
             model_name=model_name,
             system_instruction=system_instruction,
             language=language,
             previous_context=previous_context,
-            image_b64=image_b64
-        )
+            image_b64=image_b64,
+            decode_mode=decode_mode,
+        ), duration)
 
     def _dispatch_single_chunk(
         self,
@@ -218,7 +372,8 @@ class UnifiedTranscriptionEngine:
         system_instruction: str = "",
         language: str = "en",
         previous_context: str = "",
-        image_b64: Optional[str] = None
+        image_b64: Optional[str] = None,
+        decode_mode: str = "auto",
     ) -> Transcript:
         model_clean = model_name.lower().strip()
 
@@ -263,7 +418,7 @@ class UnifiedTranscriptionEngine:
                     target_size = sz if sz.endswith(".en") else f"{sz}.en"
                     break
             return self._transcribe_faster_whisper(
-                wav_bytes, duration, language=language, previous_context=previous_context, model_size=target_size
+                wav_bytes, duration, language=language, previous_context=previous_context, model_size=target_size, decode_mode=decode_mode
             )
 
         # -------------------------------------------------------------
@@ -306,7 +461,8 @@ class UnifiedTranscriptionEngine:
         audio_seconds: float,
         language: str = "en",
         previous_context: str = "",
-        model_size: Optional[str] = None
+        model_size: Optional[str] = None,
+        decode_mode: str = "auto",
     ) -> Transcript:
         """
         Executes faster-whisper offline ASR with:
@@ -339,33 +495,42 @@ class UnifiedTranscriptionEngine:
             )
 
         whisper_prompt = WHISPER_INITIAL_PROMPT
-        # Dynamic Vocabulary & Quick-Text Priming for Whisper decoder
-        try:
-            from app.vocabulary.vocab_engine import VocabEngine
-            ve = VocabEngine.get_instance()
-            vocab_terms = [e.canonical_term for e in ve.entries if e.enabled and len(e.canonical_term) > 1][:25]
-            if vocab_terms:
-                whisper_prompt = f"{whisper_prompt} Key terms: {', '.join(vocab_terms)}."
-        except Exception:
-            pass
+        # Dynamic Vocabulary & Custom Dictionary Priming for Whisper decoder
+        # Omit "Key terms:" / "Context:" / "Application:" labels so Whisper never echoes metadata labels.
+        vocab_terms = self._build_biasing_terms(max_terms=25)
+        if vocab_terms:
+            whisper_prompt = f"{whisper_prompt} {', '.join(vocab_terms)}."
 
         if previous_context and previous_context.strip():
-            ctx_tail = " ".join(previous_context.strip().split()[-40:])
-            whisper_prompt = f"{whisper_prompt} Context: {ctx_tail}"
+            # Strip app/window/key-terms metadata priors; only pass genuine prior transcript text
+            clean_ctx = re.sub(
+                r'(?:Application|Window|Category|Key\s*Terms)\s*:[^.]*\.?\s*',
+                '',
+                previous_context,
+                flags=re.IGNORECASE,
+            ).strip()
+            if clean_ctx:
+                ctx_tail = " ".join(clean_ctx.split()[-40:])
+                whisper_prompt = f"{whisper_prompt} {ctx_tail}"
 
         # Directive 3 (SYSTRAN/faster-whisper & snakers4/silero-vad benchmarks)
         is_tiny = "tiny" in (selected_size or "").lower()
         is_streaming_chunk = audio_seconds < 3.5 or is_tiny
         if audio_seconds < 3.5:
             use_vad = False
-            vad_params = dict(threshold=0.45, min_silence_duration_ms=400, speech_pad_ms=250)
+            vad_params = dict(threshold=0.18, min_silence_duration_ms=600, speech_pad_ms=350)
         else:
             use_vad = True
-            vad_params = dict(threshold=0.45, min_silence_duration_ms=500, speech_pad_ms=350)
+            vad_params = dict(threshold=0.18, min_silence_duration_ms=600, speech_pad_ms=350)
 
-        # For CPU offline execution, enforce beam_size=1, best_of=1 for ultra-low latency sub-second dictation
-        beam_val = 1
-        best_of_val = 1
+        # Streaming chunks use greedy beam_size=1 for <200ms preview; final/reconcile passes use beam_size=3.
+        effective_mode = (decode_mode or "auto").strip().lower()
+        if effective_mode == "streaming" or (effective_mode == "auto" and audio_seconds < 3.5):
+            beam_val = 1
+            best_of_val = 1
+        else:
+            beam_val = 3
+            best_of_val = 3
         kwargs: Dict[str, Any] = {
             "beam_size": beam_val,
             "best_of": best_of_val,
@@ -392,7 +557,8 @@ class UnifiedTranscriptionEngine:
 
         seg_dicts = [
             {"start": float(s.start), "end": float(s.end), "text": s.text.strip()}
-            for s in segments if s.text.strip()
+            for s in segments
+            if s.text.strip() and getattr(s, "no_speech_prob", 0.0) <= 0.65
         ]
         text_whole = " ".join([s["text"] for s in seg_dicts]).strip()
         covered_sec_whole = seg_dicts[-1]["end"] if seg_dicts else 0.0
@@ -404,8 +570,8 @@ class UnifiedTranscriptionEngine:
             tail_pcm = wav_bytes[-int(3.0 * 32000):] if len(wav_bytes) >= int(3.0 * 32000) else wav_bytes
             is_covered = not AudioRecorder.contains_speech(tail_pcm)
 
-        # Strategy B: Only execute chunking if audio is very long (> 60s) or Strategy A genuinely failed (empty text)
-        needs_chunking = (audio_seconds > 60.0) or (not text_whole)
+        # Strategy B: Only execute chunking if Strategy A failed coverage or text was empty
+        needs_chunking = (not text_whole) or (not is_covered and audio_seconds > 30.0)
         if needs_chunking:
             logger.info(f"Executing explicit silence-aligned chunking for {audio_seconds:.1f}s audio...")
             chunks = split_at_silence_boundaries(wav_bytes, max_chunk_sec=25.0, min_chunk_sec=12.0, overlap_sec=1.5)
@@ -503,12 +669,17 @@ class UnifiedTranscriptionEngine:
                 "   - COMPOSE AND GENERATE THE ACTUAL REQUESTED CONTENT (e.g. the full, professional, impressive email reply ready to send, or the code fix).\n"
                 "3. Output ONLY the finalized text to be inserted directly at the user's cursor. Do NOT include conversational filler, meta-commentary, introductory notes, or markdown fences."
             )
+        bias_terms = self._build_biasing_terms(max_terms=30)
+        if bias_terms:
+            system_instruction = f"{system_instruction or VERBATIM_PROMPT}\n\nProtected Vocabulary / Key Terms (use these exact spellings when heard): {', '.join(bias_terms)}."
         if previous_context and previous_context.strip():
             system_instruction = f"{system_instruction or VERBATIM_PROMPT}\n\nPrevious transcription context for continuity:\n{previous_context.strip()}"
         if not self.api_key:
             logger.warning("No Gemini API key provided. Falling back to offline Whisper AI...")
             t = self._transcribe_faster_whisper(wav_bytes, duration, language=language, previous_context=previous_context)
             t.warnings.append("Gemini API key missing; routed to offline Whisper.")
+            t.metadata["fallback_occurred"] = True
+            t.metadata["requested_model"] = model
             return t
 
         # Audio > 300s (5 minutes): chunk at silence boundaries
@@ -549,12 +720,17 @@ class UnifiedTranscriptionEngine:
             t_fallback = self._transcribe_single_gemini(fallback_cloud_model, wav_bytes, system_instruction, duration=duration, image_b64=image_b64)
             if t_fallback.success and t_fallback.text:
                 logger.info(f"Cloud failover to {fallback_cloud_model} succeeded!")
+                t_fallback.metadata["fallback_occurred"] = True
+                t_fallback.metadata["requested_model"] = model
+                t_fallback.metadata["fallback_reason"] = str(t.error_message or "cloud_failover")
                 return t_fallback
 
         # Fast-fail rescue via Offline Whisper AI
         logger.warning(f"Gemini {model} failed. Rescuing immediately via offline Whisper AI...")
         t_off = self._transcribe_faster_whisper(wav_bytes, duration, language=language)
         t_off.warnings.append("Gemini models unavailable; rescued by offline Whisper.")
+        t_off.metadata["fallback_occurred"] = True
+        t_off.metadata["requested_model"] = model
         return t_off
 
     def _transcribe_single_gemini(
@@ -579,7 +755,8 @@ class UnifiedTranscriptionEngine:
             "temperature": 0.0,
             "maxOutputTokens": 8192
         }
-        if "2.5" in model:
+        # Disable thinking for all Flash models (not just 2.5) per asr-llm-cleanup rules
+        if any(v in model for v in ("2.5", "3.5", "3.7", "4.0", "flash")):
             gen_config["thinkingConfig"] = {"thinkingBudget": 0}
 
         parts_list = [{"text": system_instruction}]
@@ -593,7 +770,9 @@ class UnifiedTranscriptionEngine:
                     "parts": parts_list
                 }
             ],
-            "generationConfig": gen_config
+            "generationConfig": gen_config,
+            "safetySettings": [],
+            "store": False
         }
         headers = {"Content-Type": "application/json", "x-goog-api-key": self.api_key}
 
@@ -616,7 +795,10 @@ class UnifiedTranscriptionEngine:
 
                 if finish_reason in ("MAX_TOKENS", "SAFETY", "RECITATION") and not text:
                     logger.warning(f"Gemini {model} returned finishReason={finish_reason}. Retrying with offline Whisper...")
-                    return self._transcribe_faster_whisper(wav_bytes, dur)
+                    t_w = self._transcribe_faster_whisper(wav_bytes, dur)
+                    t_w.metadata["fallback_occurred"] = True
+                    t_w.metadata["requested_model"] = model
+                    return t_w
 
                 return Transcript(
                     text=text,
@@ -628,19 +810,22 @@ class UnifiedTranscriptionEngine:
                 )
             elif resp.status_code in (401, 403):
                 logger.error(f"Gemini API authentication failure ({resp.status_code}): {resp.text}")
-                t = self._transcribe_faster_whisper(wav_bytes, dur)
-                t.warnings.append(f"Gemini Auth failed ({resp.status_code}); fallen back to offline Whisper.")
-                return t
+                return Transcript(
+                    text="", segments=[], audio_seconds=dur, covered_seconds=0.0,
+                    model=model, success=False, error_message=f"Gemini API authentication failure ({resp.status_code}): {resp.text}"
+                )
             else:
                 logger.error(f"Gemini API error ({resp.status_code}): {resp.text}")
-                t = self._transcribe_faster_whisper(wav_bytes, dur)
-                t.warnings.append(f"Gemini API Error ({resp.status_code}); fallen back to offline Whisper.")
-                return t
+                return Transcript(
+                    text="", segments=[], audio_seconds=dur, covered_seconds=0.0,
+                    model=model, success=False, error_message=f"Gemini API error ({resp.status_code}): {resp.text}"
+                )
         except requests.exceptions.RequestException as net_err:
             logger.warning(f"Gemini network error ({net_err}). Offline fallback active.")
-            t = self._transcribe_faster_whisper(wav_bytes, dur)
-            t.warnings.append("Gemini needs internet. Used offline Whisper.")
-            return t
+            return Transcript(
+                text="", segments=[], audio_seconds=dur, covered_seconds=0.0,
+                model=model, success=False, error_message=f"Gemini network error ({net_err})"
+            )
 
     def _transcribe_gemini_files_api(
         self,
@@ -759,30 +944,25 @@ class UnifiedTranscriptionEngine:
             if self.config and hasattr(self.config, "get_deepgram_api_key"):
                 deepgram_key = self.config.get_deepgram_api_key()
             elif self.config and hasattr(self.config, "get"):
-                deepgram_key = self.config.get("deepgram_api_key", "")
-            if not deepgram_key:
+                deepgram_key = self.config.get("deepgram_api_key") or ""
+            else:
                 deepgram_key = os.environ.get("DEEPGRAM_API_KEY", "")
         except Exception:
             deepgram_key = os.environ.get("DEEPGRAM_API_KEY", "")
 
-        provider = DeepgramProvider(api_key=deepgram_key)
+        cached_dg = getattr(self, "_deepgram_provider", None)
+        if cached_dg is None or getattr(cached_dg, "api_key", None) != deepgram_key:
+            cached_dg = DeepgramProvider(api_key=deepgram_key)
+            self._deepgram_provider = cached_dg
+        provider = cached_dg
         if not provider.is_available():
             logger.info("Deepgram key not configured. Seamlessly routing to Groq Whisper Turbo...")
-            return self._transcribe_groq(wav_bytes, audio_seconds, language=language, previous_context=previous_context)
+            t = self._transcribe_groq(wav_bytes, audio_seconds, language=language, previous_context=previous_context)
+            t.metadata["fallback_occurred"] = True
+            t.metadata["requested_model"] = "deepgram-nova-3"
+            return t
 
-        dict_terms = []
-        try:
-            if self.config and hasattr(self.config, "get_dictionary"):
-                dict_terms = [
-                    d.get("replacement") or d.get("spoken")
-                    for d in self.config.get_dictionary()
-                    if d.get("replacement") or d.get("spoken")
-                ]
-            from app.vocabulary.vocab_engine import VocabEngine
-            ve = VocabEngine.get_instance()
-            dict_terms.extend([e.canonical_term for e in ve.entries if e.enabled])
-        except Exception:
-            pass
+        dict_terms = self._build_biasing_terms(max_terms=50)
 
         ok, text, meta = provider.transcribe(wav_bytes, language=language, dictionary_terms=dict_terms)
         if ok and text:
@@ -797,7 +977,10 @@ class UnifiedTranscriptionEngine:
             )
         else:
             logger.warning(f"Deepgram returned empty or failed ({text}). Falling back to Groq Whisper Turbo...")
-            return self._transcribe_groq(wav_bytes, audio_seconds, language=language, previous_context=previous_context)
+            t = self._transcribe_groq(wav_bytes, audio_seconds, language=language, previous_context=previous_context)
+            t.metadata["fallback_occurred"] = True
+            t.metadata["requested_model"] = "deepgram-nova-3"
+            return t
 
     # -------------------------------------------------------------------------
     # MODEL 0: GROQ WHISPER LARGE V3 TURBO (CLOUD LPU)
@@ -822,11 +1005,13 @@ class UnifiedTranscriptionEngine:
             groq_key = str(self.api_key)
         else:
             try:
-                if self.config and hasattr(self.config, "get"):
-                    groq_key = self.config.get("groq_api_key") or os.environ.get("GROQ_API_KEY", "")
+                if self.config and hasattr(self.config, "get_groq_api_key"):
+                    groq_key = self.config.get_groq_api_key()
+                elif self.config and hasattr(self.config, "get"):
+                    groq_key = self.config.get("groq_api_key") or ""
                 elif self.api_key is None:
                     from app.config import ConfigManager
-                    groq_key = ConfigManager.get_instance().get_all().get("groq_api_key") or os.environ.get("GROQ_API_KEY", "")
+                    groq_key = ConfigManager.get_instance().get_groq_api_key()
                 else:
                     groq_key = os.environ.get("GROQ_API_KEY", "")
             except Exception:
@@ -841,6 +1026,8 @@ class UnifiedTranscriptionEngine:
                 wav_bytes, audio_seconds, language=language, previous_context=previous_context
             )
             t.warnings.append("GROQ_API_KEY unavailable or unauthorized; rescued by Offline Whisper AI.")
+            t.metadata["fallback_occurred"] = True
+            t.metadata["requested_model"] = "groq-whisper-turbo"
             return t
 
         # 2. Audio Transmission Setup (16kHz WAV multipart payload)
@@ -860,25 +1047,22 @@ class UnifiedTranscriptionEngine:
             data["language"] = language
 
         # Inject Custom Dictionary and Vocabulary Engine terms into Groq Whisper prompt
-        prompt_hints = []
-        try:
-            if self.config and hasattr(self.config, "get_dictionary"):
-                dict_words = [d.get("replacement") or d.get("spoken") for d in self.config.get_dictionary() if d.get("replacement") or d.get("spoken")]
-                prompt_hints.extend([w for w in dict_words if w and len(w) > 1][:20])
-                from app.vocabulary.vocab_engine import VocabEngine
-                ve = VocabEngine.get_instance()
-                vocab_terms = [e.canonical_term for e in ve.entries if e.enabled and len(e.canonical_term) > 1][:20]
-                prompt_hints.extend(vocab_terms)
-        except Exception:
-            pass
+        # Omit "Key terms:" / metadata labels so Whisper never hallucinates them.
+        unique_terms = self._build_biasing_terms(max_terms=25)
 
         combined_prompt_parts = []
-        if prompt_hints:
-            unique_terms = list(dict.fromkeys(prompt_hints))[:25]
-            combined_prompt_parts.append(f"Key terms: {', '.join(unique_terms)}.")
+        if unique_terms:
+            combined_prompt_parts.append(f"{', '.join(unique_terms)}.")
         if previous_context and previous_context.strip():
-            ctx_tail = " ".join(previous_context.strip().split()[-40:])
-            combined_prompt_parts.append(ctx_tail[:300])
+            clean_ctx = re.sub(
+                r'(?:Application|Window|Category|Key\s*Terms)\s*:[^.]*\.?\s*',
+                '',
+                previous_context,
+                flags=re.IGNORECASE,
+            ).strip()
+            if clean_ctx:
+                ctx_tail = " ".join(clean_ctx.split()[-40:])
+                combined_prompt_parts.append(ctx_tail[:300])
 
         if combined_prompt_parts:
             data["prompt"] = " ".join(combined_prompt_parts)[:450]
@@ -900,6 +1084,8 @@ class UnifiedTranscriptionEngine:
                 self._groq_invalid_keys.add(groq_key)
                 t = self._transcribe_faster_whisper(wav_bytes, audio_seconds, language=language, previous_context=previous_context)
                 t.warnings.append(f"Groq API key invalid or unauthorized ({resp.status_code}); rescued by Offline Whisper AI.")
+                t.metadata["fallback_occurred"] = True
+                t.metadata["requested_model"] = "groq-whisper-turbo"
                 return t
 
             # 4. Handle non-200 responses
@@ -907,6 +1093,8 @@ class UnifiedTranscriptionEngine:
                 logger.warning(f"Groq API error ({resp.status_code}): {resp.text}. Rescuing with Offline Whisper AI...")
                 t = self._transcribe_faster_whisper(wav_bytes, audio_seconds, language=language, previous_context=previous_context)
                 t.warnings.append(f"Groq API error ({resp.status_code}); rescued by Offline Whisper AI.")
+                t.metadata["fallback_occurred"] = True
+                t.metadata["requested_model"] = "groq-whisper-turbo"
                 return t
 
             # 5. Response Parsing into Transcript Contract
@@ -937,11 +1125,15 @@ class UnifiedTranscriptionEngine:
             logger.warning(f"Groq API request timed out ({to_ex}). Rescuing with Offline Whisper AI...")
             t = self._transcribe_faster_whisper(wav_bytes, audio_seconds, language=language, previous_context=previous_context)
             t.warnings.append("Groq API request timed out; rescued by Offline Whisper AI.")
+            t.metadata["fallback_occurred"] = True
+            t.metadata["requested_model"] = "groq-whisper-turbo"
             return t
         except Exception as ex:
             logger.warning(f"Groq transcription network error ({ex}). Rescuing with Offline Whisper AI...")
             t = self._transcribe_faster_whisper(wav_bytes, audio_seconds, language=language, previous_context=previous_context)
             t.warnings.append("Groq connection failed; rescued by Offline Whisper AI.")
+            t.metadata["fallback_occurred"] = True
+            t.metadata["requested_model"] = "groq-whisper-turbo"
             return t
 
     # -------------------------------------------------------------------------
@@ -1026,6 +1218,8 @@ class UnifiedTranscriptionEngine:
                 logger.warning("Moonshine ONNX model files not found in models/moonshine/. Rescuing with Offline Whisper AI...")
                 t = self._transcribe_faster_whisper(wav_bytes, audio_seconds, language=language)
                 t.warnings.append("Moonshine ONNX weights not found in models/moonshine/; rescued by Offline Whisper AI.")
+                t.metadata["fallback_occurred"] = True
+                t.metadata["requested_model"] = "moonshine-onnx"
                 return t
 
             # 3. Model execution via moonshine_onnx or moonshine_voice
@@ -1077,6 +1271,8 @@ class UnifiedTranscriptionEngine:
             logger.warning(f"Moonshine ONNX local execution error: {ex}. Rescuing with Offline Whisper AI...")
             t = self._transcribe_faster_whisper(wav_bytes, audio_seconds, language=language)
             t.warnings.append(f"Moonshine error ({ex}); rescued by Offline Whisper AI.")
+            t.metadata["fallback_occurred"] = True
+            t.metadata["requested_model"] = "moonshine-onnx"
             return t
 
     # -------------------------------------------------------------------------
@@ -1089,6 +1285,8 @@ class UnifiedTranscriptionEngine:
             logger.warning("Sherpa-ONNX package not installed. Safely transcribing with Offline Whisper AI...")
             t = self._transcribe_faster_whisper(wav_bytes, audio_seconds, language=language)
             t.warnings.append("Sherpa-ONNX package not installed. Safely converted using Offline Whisper AI.")
+            t.metadata["fallback_occurred"] = True
+            t.metadata["requested_model"] = "sherpa-onnx"
             return t
         ok, res = SherpaONNXBackend.transcribe(wav_bytes)
         if ok and res:
@@ -1096,6 +1294,8 @@ class UnifiedTranscriptionEngine:
         logger.warning(f"Sherpa-ONNX model files not found ({res}). Safely transcribing with Offline Whisper AI...")
         t = self._transcribe_faster_whisper(wav_bytes, audio_seconds, language=language)
         t.warnings.append(f"Sherpa-ONNX files missing ({res}). Safely converted using Offline Whisper AI.")
+        t.metadata["fallback_occurred"] = True
+        t.metadata["requested_model"] = "sherpa-onnx"
         return t
 
     # -------------------------------------------------------------------------
@@ -1138,7 +1338,18 @@ class UnifiedTranscriptionEngine:
         # Fallback to Universal Pipeline if Ollama is not active
         from app.transcription.universal_pipeline import UniversalPipeline
         pipe = UniversalPipeline(self.config)
-        clean = pipe.process(raw_text, language=language)
+        snippets = None
+        dictionary = None
+        if self.config:
+            if hasattr(self.config, "get_snippets"):
+                snippets = self.config.get_snippets()
+            elif hasattr(self.config, "get"):
+                snippets = self.config.get("snippets", [])
+            if hasattr(self.config, "get_dictionary"):
+                dictionary = self.config.get_dictionary()
+            elif hasattr(self.config, "get"):
+                dictionary = self.config.get("dictionary", [])
+        clean = pipe.process(raw_text, language=language, snippets=snippets, dictionary=dictionary)
         return Transcript(
             text=clean,
             segments=whisper_t.segments,
