@@ -311,57 +311,57 @@ Explore the live, pixel-perfect interface of Gemini Flow captured directly from 
 
 ```mermaid
 flowchart TD
-    subgraph AudioEngine ["1. Audio Capture & DSP Engine"]
+    subgraph AudioEngine ["1. Audio Capture and DSP Engine"]
         Mic["🎤 Microphone Hardware Input"] --> Resample["🔄 Polyphase Resampler (16 kHz Mono Float32)"]
         Resample --> WhisperMode{"Whisper Mode Enabled?"}
-        WhisperMode -->|Yes| AmpBoost["🤫 Adaptive Soft Gain (2.5x tanh limiter)"]
-        WhisperMode -->|No| DSPFilter["🌀 80 Hz High-Pass Filter (Fan & Hum Filter)"]
+        WhisperMode -->|"Yes"| AmpBoost["🤫 Adaptive Soft Gain (2.5x tanh limiter)"]
+        WhisperMode -->|"No"| DSPFilter["🌀 80 Hz High-Pass Filter (Fan and Hum Filter)"]
         AmpBoost --> DSPFilter
         DSPFilter --> VAD["⚡ Silero VAD (Threshold 0.18, 350ms Padding, 600s Cap)"]
     end
 
-    subgraph ProcessingTier ["2. Multimodal Routing & Sub-200ms Streaming"]
+    subgraph ProcessingTier ["2. Multimodal Routing and Sub-200ms Streaming"]
         VAD --> VisionCheck{"Vision-Guided Voice?"}
-        VisionCheck -->|Yes| VisionCapture["👁️ VisionEngine Window Capture"]
-        VisionCapture --> CloudGemini["🚀 Gemini 2.5 Flash (Multimodal Vision + Audio)"]
-        VisionCheck -->|No| StreamChunker["🌊 Streaming Chunker (2.0s-3.2s) + 0.25s Speculative Tail"]
+        VisionCheck -->|"Yes"| VisionCapture["👁️ VisionEngine Window Capture"]
+        VisionCapture --> CloudGemini["🚀 Gemini 2.5 Flash (Multimodal Vision and Audio)"]
+        VisionCheck -->|"No"| StreamChunker["🌊 Streaming Chunker (2.0s-3.2s) and 0.25s Speculative Tail"]
         StreamChunker --> Router{"ASR Provider Router"}
-        Router -->|Cloud| CloudASR["☁️ Gemini 2.5 / Groq Whisper / Deepgram Nova-3"]
-        CloudASR -->|HTTP 400/401/403 Fast-Fail| OfflineWhisper["💻 Faster-Whisper int8 (tiny.en / base.en)"]
-        Router -->|Offline| OfflineWhisper
-        CloudASR --> Reconciler["🧩 CumulativeContextReconciler + Two-Pass Upgrade"]
+        Router -->|"Cloud"| CloudASR["☁️ Gemini 2.5 / Groq Whisper / Deepgram Nova-3"]
+        CloudASR -->|"HTTP 400 401 403 Fast-Fail"| OfflineWhisper["💻 Faster-Whisper int8 (tiny.en / base.en)"]
+        Router -->|"Offline"| OfflineWhisper
+        CloudASR --> Reconciler["🧩 CumulativeContextReconciler and Two-Pass Upgrade"]
         OfflineWhisper --> Reconciler
     end
 
-    subgraph IntelligenceTier ["3. Quick Text Shielding, Grammar & Fallback"]
-        Reconciler --> VocabShield["🛡️ VocabEngine + Quick Text Shielding"]
+    subgraph IntelligenceTier ["3. Quick Text Shielding, Grammar and Fallback"]
+        Reconciler --> VocabShield["🛡️ VocabEngine and Quick Text Shielding"]
         CloudGemini --> VocabShield
-        VocabShield --> BgPolish["⚡ Background Clause Polish (AIPolishBrain + Async Cloud)"]
+        VocabShield --> BgPolish["⚡ Background Clause Polish (AIPolishBrain and Async Cloud)"]
         BgPolish --> StopGate{"Stop Pressed?"}
-        StopGate -->|Cache or Prefix Hit| FastBudget["⏱️ Tail-Only Polish (150ms Cloud Budget)"]
-        FastBudget -->|<= 150ms| RestoreSnippets["📝 Restore Quick Text & Custom Dictionary"]
-        FastBudget -->|> 150ms or Offline| LocalBrain["🧠 AIPolishBrain (<5ms, 100/100 Grammar)"]
+        StopGate -->|"Cache or Prefix Hit"| FastBudget["⏱️ Tail-Only Polish (150ms Cloud Budget)"]
+        FastBudget -->|"Within 150ms"| RestoreSnippets["📝 Restore Quick Text and Custom Dictionary"]
+        FastBudget -->|"Over 150ms or Offline"| LocalBrain["🧠 AIPolishBrain (Under 5ms, 100/100 Grammar)"]
         LocalBrain --> RestoreSnippets
     end
 
-    subgraph InjectionTier ["4. Win32 Direct OS Injection & Auto-Learning"]
-        RestoreSnippets --> CaretContext["🔒 Caret Context & Password Field Guard"]
+    subgraph InjectionTier ["4. Win32 Direct OS Injection and Auto-Learning"]
+        RestoreSnippets --> CaretContext["🔒 Caret Context and Password Field Guard"]
         CaretContext --> FormatCheck{"Contains Markdown or HTML?"}
-        FormatCheck -->|Yes| RichInject["📝 Dual Win32 CF_HTML & CF_UNICODETEXT Paste"]
-        FormatCheck -->|No| StandardInject["⌨️ Clipboard-Safe Win32 Paste"]
+        FormatCheck -->|"Yes"| RichInject["📝 Dual Win32 CF_HTML and CF_UNICODETEXT Paste"]
+        FormatCheck -->|"No"| StandardInject["⌨️ Clipboard-Safe Win32 Paste"]
         RichInject --> ActiveCursor["🖥️ Active Window Cursor Focus"]
         StandardInject --> ActiveCursor
-        ActiveCursor --> AutoLearner["💡 Passive Auto-Learner (10s Monitor -> Custom Dictionary)"]
+        ActiveCursor --> AutoLearner["💡 Passive Auto-Learner (10s Monitor to Custom Dictionary)"]
         ActiveCursor --> UndoHook["🔄 Instant Undo AI Edit (Shift + Alt + Z)"]
     end
 ```
 
 Gemini Flow's modular architecture operates across four synchronized execution tiers:
 
-- **1. Audio Capture & DSP Engine**: Captures raw native microphone audio through low-latency PortAudio streams, resamples via a polyphase filter to 16 kHz mono float32, strips motor hum and ceiling fan drone via an 80 Hz high-pass filter, and intercepts pauses in under 5ms using an adaptive RMS noise gate before streaming into background rolling slices.
-- **2. Routing & Model Intelligence**: Maintains pre-warmed keep-alive TLS sessions to Google Gemini (`gemini-2.5-flash` for dedicated speech dictation and `gemini-2.5-pro` for deep reasoning), backed by multi-model failover, local Faster-Whisper (int8 CPU) fallback, and optional Ollama Gemma 2B local brain.
-- **3. Multilingual Intelligence & Showcase Combos (A–F)**: Dynamically conditions recognition against 210+ world languages to guarantee authentic native scripts or fluent English translations with zero Romanized transliteration, integrated with custom vocabulary, phonetic sound-alikes, and reactive profile directives.
-- **4. Windows OS Integration**: Injects formatted, polished text directly to the active cursor location in any Windows application via Win32 synthetic keystroke simulation or clipboard injection with under 0.20s stop-to-text turnaround.
+- **1. Audio Capture & DSP Engine**: Captures raw native microphone audio through low-latency PortAudio streams, resamples via a polyphase filter to 16 kHz mono float32, strips motor hum and ceiling fan drone via an 80 Hz high-pass filter, and gates pauses using Silero VAD (`0.18` threshold, `350ms` padding, `600s` safety cap).
+- **2. Multimodal Routing & Sub-200ms Streaming**: Streams `2.0s–3.2s` chunks from $t=0$ with `0.25s` micro-pause speculative tail pre-transcription, fast-fails invalid cloud credentials (`400/401/403`) immediately to local Faster-Whisper (`tiny.en` / `base.en`), and routes Vision-Guided Voice directly to `gemini-2.5-flash`.
+- **3. Quick Text Shielding, Grammar & Fallback**: Normalizes terms via `VocabEngine`, shields Quick Text snippets with sentinel placeholders, pre-polishes clauses in the background (`AIPolishBrain` `< 5ms` + async cloud polish), and enforces a `150ms` cloud budget at Stop before restoring snippets and Custom Dictionary entries.
+- **4. Windows OS Integration & Auto-Learning**: Guards password fields via Win32 `GUITHREADINFO`, injects formatted text via clipboard-safe Win32 paste (`CF_HTML` + `CF_UNICODETEXT`), monitors post-paste corrections for `10s` via `AutoLearner`, and supports instant `Shift + Alt + Z` revert.
 
 ---
 
