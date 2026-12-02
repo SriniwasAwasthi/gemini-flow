@@ -42,15 +42,6 @@ Featuring a luxury **10-Module Left-Sidebar Control Center**, a reactive **Profi
   <p><i>Click to view the high-resolution architectural blueprint of the Gemini Flow engine.</i></p>
 </div>
 
-<br />
-
-<div align="center">
-  <a href="Gemini Flow AI Productivity Infographic.png">
-    <img src="Gemini Flow AI Productivity Infographic.png" alt="Gemini Flow AI Productivity Infographic" width="100%" />
-  </a>
-  <p><i>Comprehensive Productivity & Feature Infographic for Gemini Flow desktop assistant.</i></p>
-</div>
-
 ---
 
 ## ✨ Key Features & Technical Novelty
@@ -321,57 +312,47 @@ Explore the live, pixel-perfect interface of Gemini Flow captured directly from 
 ```mermaid
 flowchart TD
     subgraph AudioEngine ["1. Audio Capture & DSP Engine"]
-        Mic["🎤 Microphone Hardware Input"] --> Resample["🔄 Polyphase Resampler (scipy.signal.resample_poly)"]
-        Resample --> ResampledAudio["16 kHz Mono Float32 Audio Stream"]
-        ResampledAudio --> WhisperMode{"Whisper Mode Enabled?"}
-        WhisperMode -->|Yes| AmpBoost["🤫 +10.88 dB Soft Gain (tanh limiter)"]
-        WhisperMode -->|No| DSPFilter["🌀 80 Hz High-Pass Filter (Motor & Fan Hum Filter)"]
+        Mic["🎤 Microphone Hardware Input"] --> Resample["🔄 Polyphase Resampler (16 kHz Mono Float32)"]
+        Resample --> WhisperMode{"Whisper Mode Enabled?"}
+        WhisperMode -->|Yes| AmpBoost["🤫 Adaptive Soft Gain (2.5x tanh limiter)"]
+        WhisperMode -->|No| DSPFilter["🌀 80 Hz High-Pass Filter (Fan & Hum Filter)"]
         AmpBoost --> DSPFilter
-        DSPFilter --> VAD["⚡ Silero VAD (Threshold 0.45, 350ms Padding)"]
+        DSPFilter --> VAD["⚡ Silero VAD (Threshold 0.18, 350ms Padding, 600s Cap)"]
     end
 
-    subgraph ProcessingTier ["2. Multimodal Routing & Speech-to-Text"]
-        VAD --> BufferCheck{"Utterance Duration"}
-        BufferCheck -->|Under 25s (Normal)| SingleBuffer["📦 Continuous Single Buffer (Zero Slicing)"]
-        BufferCheck -->|Over 25s (Marathon)| Slicer["✂️ Silence-Aligned Slicer (Pauses over 500ms)"]
-        
-        SingleBuffer --> VisionCheck{"Vision Voice Active?"}
-        Slicer --> VisionCheck
-        
-        VisionCheck -->|Yes| VisionCapture["👁️ VisionEngine Window Capture (JPEG under 120 KB)"]
-        VisionCapture --> CloudGemini["🚀 Google Gemini 2.5 Flash (Multimodal Vision + Audio)"]
-        
-        VisionCheck -->|No| Router{"Engine Mode"}
-        Router -->|Cloud Gemini| CloudGemini
-        Router -->|Offline Air-Gap| OfflineWhisper["💻 Faster-Whisper int8 (CTranslate2 CPU)"]
+    subgraph ProcessingTier ["2. Multimodal Routing & Sub-200ms Streaming"]
+        VAD --> VisionCheck{"Vision-Guided Voice?"}
+        VisionCheck -->|Yes| VisionCapture["👁️ VisionEngine Window Capture"]
+        VisionCapture --> CloudGemini["🚀 Gemini 2.5 Flash (Multimodal Vision + Audio)"]
+        VisionCheck -->|No| StreamChunker["🌊 Streaming Chunker (2.0s-3.2s) + 0.25s Speculative Tail"]
+        StreamChunker --> Router{"ASR Provider Router"}
+        Router -->|Cloud| CloudASR["☁️ Gemini 2.5 / Groq Whisper / Deepgram Nova-3"]
+        CloudASR -->|HTTP 400/401/403 Fast-Fail| OfflineWhisper["💻 Faster-Whisper int8 (tiny.en / base.en)"]
+        Router -->|Offline| OfflineWhisper
+        CloudASR --> Reconciler["🧩 CumulativeContextReconciler + Two-Pass Upgrade"]
+        OfflineWhisper --> Reconciler
     end
 
-    subgraph IntelligenceTier ["3. Intelligence, Polish & Hard Fidelity Gate"]
-        CloudGemini --> CloudPolish["✨ Cloud 1-Turn Polish (ASR + 12 Tenses + Self-Correction)"]
-        
-        OfflineWhisper --> LengthCheck{"Utterance Length"}
-        LengthCheck -->|Short (15 words or less)| LocalBrain["⚡ Local AIPolishBrain (Sub-millisecond Deterministic)"]
-        LengthCheck -->|Long (over 15 words)| OllamaCheck{"Ollama Active?"}
-        OllamaCheck -->|Yes| Gemma["🤖 Ollama Gemma 2B Local Polish"]
-        OllamaCheck -->|No| Sanitizer["🧹 Deterministic Sanitizer (Punctuation & Stutter Removal)"]
-        
-        CloudPolish --> FidelityGate{"🛡️ Copy-Editor Fidelity Gate"}
-        Gemma --> FidelityGate
-        Sanitizer --> CaretContext["🔍 Caret Context & Password Guard"]
-        LocalBrain --> CaretContext
-        
-        FidelityGate -->|Pass: Within 15% Length, 25% Edits| CaretContext
-        FidelityGate -->|Fail: Divergent / Hallucination| Sanitizer
+    subgraph IntelligenceTier ["3. Quick Text Shielding, Grammar & Fallback"]
+        Reconciler --> VocabShield["🛡️ VocabEngine + Quick Text Shielding"]
+        CloudGemini --> VocabShield
+        VocabShield --> BgPolish["⚡ Background Clause Polish (AIPolishBrain + Async Cloud)"]
+        BgPolish --> StopGate{"Stop Pressed?"}
+        StopGate -->|Cache or Prefix Hit| FastBudget["⏱️ Tail-Only Polish (150ms Cloud Budget)"]
+        FastBudget -->|<= 150ms| RestoreSnippets["📝 Restore Quick Text & Custom Dictionary"]
+        FastBudget -->|> 150ms or Offline| LocalBrain["🧠 AIPolishBrain (<5ms, 100/100 Grammar)"]
+        LocalBrain --> RestoreSnippets
     end
 
-    subgraph InjectionTier ["4. Win32 Direct OS Injection"]
+    subgraph InjectionTier ["4. Win32 Direct OS Injection & Auto-Learning"]
+        RestoreSnippets --> CaretContext["🔒 Caret Context & Password Field Guard"]
         CaretContext --> FormatCheck{"Contains Markdown or HTML?"}
         FormatCheck -->|Yes| RichInject["📝 Dual Win32 CF_HTML & CF_UNICODETEXT Paste"]
-        FormatCheck -->|No| StandardInject["⌨️ Atomic Win32 SendInput Keystroke Typing"]
-        RichInject --> ActiveCursor["🖥️ Active Window Cursor Focus (IDE, Word, Slack, Browser)"]
+        FormatCheck -->|No| StandardInject["⌨️ Clipboard-Safe Win32 Paste"]
+        RichInject --> ActiveCursor["🖥️ Active Window Cursor Focus"]
         StandardInject --> ActiveCursor
-        ActiveCursor --> AutoLearner["💡 Passive Auto-Learner (5s Post-Paste Monitor)"]
-        ActiveCursor --> UndoHook["🔄 Instant Undo AI Edit (Shift + Alt + Z Revert)"]
+        ActiveCursor --> AutoLearner["💡 Passive Auto-Learner (10s Monitor -> Custom Dictionary)"]
+        ActiveCursor --> UndoHook["🔄 Instant Undo AI Edit (Shift + Alt + Z)"]
     end
 ```
 
