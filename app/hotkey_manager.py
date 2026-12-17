@@ -173,6 +173,7 @@ class HotkeyManager:
         self._prompt_hotkey_active = False
         self._transform_hotkey_active = False
         self._last_toggle_time = 0.0
+        self._win32_main_registered = False
 
     def update_config(
         self,
@@ -237,6 +238,18 @@ class HotkeyManager:
                     logger.info(f"Dictation Hotkey triggered STOP [Engine: {source}]")
                     if self.on_stop:
                         threading.Thread(target=self.on_stop, daemon=True, name="HotkeyStopThread").start()
+
+                # When WM_HOTKEY fires in toggle mode, pynput may not receive the matching
+                # Space release; clear _main_hotkey_active once physical keys are released.
+                if source == "win32_register_hotkey":
+                    def _clear_toggle_active():
+                        for _ in range(25):
+                            time.sleep(0.04)
+                            if not _is_hotkey_physically_down(self.hotkey_str):
+                                with self._lock:
+                                    self._main_hotkey_active = False
+                                break
+                    threading.Thread(target=_clear_toggle_active, daemon=True, name="Win32ToggleReleaseSync").start()
             elif self.mode == "push_to_talk":
                 if not self.is_recording:
                     self.is_recording = True
@@ -245,14 +258,12 @@ class HotkeyManager:
                         threading.Thread(target=self.on_start, daemon=True, name="HotkeyPushStartThread").start()
 
                     physically_started = _is_hotkey_physically_down(self.hotkey_str)
+                    from_win32 = (source == "win32_register_hotkey")
                     def _ptt_watchdog():
-                        if not physically_started:
+                        if not physically_started and not from_win32:
                             return
-                        time.sleep(0.12)
+                        time.sleep(0.06 if from_win32 and not physically_started else 0.12)
                         while self.is_recording and self.mode == "push_to_talk":
-                            time.sleep(0.035)
-                            if not self.is_recording:
-                                break
                             if not _is_hotkey_physically_down(self.hotkey_str):
                                 logger.info("Push-to-Talk physical key release detected by kernel watchdog.")
                                 with self._lock:
@@ -262,6 +273,7 @@ class HotkeyManager:
                                         if self.on_stop:
                                             threading.Thread(target=self.on_stop, daemon=True, name="HotkeyPushStopThread").start()
                                 break
+                            time.sleep(0.035)
                     threading.Thread(target=_ptt_watchdog, daemon=True, name="PTTPhysicalWatchdog").start()
 
     def _handle_prompt_trigger(self, source: str = "unknown"):
@@ -305,16 +317,22 @@ class HotkeyManager:
 
         registered_ids = []
 
-        # 1. Register Main Dictation Hotkey
+        # 1. Register Main Dictation Hotkey (retry once briefly on transient startup/restart race)
+        self._win32_main_registered = False
         main_spec = _parse_hotkey_to_win32(self.hotkey_str)
         if main_spec:
             mod, vk = main_spec
             res = user32.RegisterHotKey(0, HOTKEY_ID_MAIN, mod, vk)
+            if not res and self.is_active:
+                time.sleep(0.25)
+                if self.is_active:
+                    res = user32.RegisterHotKey(0, HOTKEY_ID_MAIN, mod, vk)
             if res:
                 registered_ids.append(HOTKEY_ID_MAIN)
+                self._win32_main_registered = True
                 logger.info(f"Win32 RegisterHotKey: Successfully registered Main ({self.hotkey_str})")
             else:
-                logger.debug(f"Win32 RegisterHotKey: Could not register Main ({self.hotkey_str}), relying on pynput hook companion.")
+                logger.warning(f"Win32 RegisterHotKey: Could not register Main ({self.hotkey_str}); relying on pynput hook companion.")
 
         # 2. Register Prompt Enhancement Hotkey
         prompt_spec = _parse_hotkey_to_win32(self.prompt_hotkey_str)
@@ -480,8 +498,40 @@ class HotkeyManager:
                     return False
         return True
 
+    @staticmethod
+    def _key_belongs_to_hotkey(key, hotkey_str: str) -> bool:
+        """Returns True if `key` matches any component of `hotkey_str` (prevents phantom-key false triggers)."""
+        if not hotkey_str:
+            return False
+        parts = [p.strip().lower() for p in hotkey_str.split("+") if p.strip()]
+        for part in parts:
+            if part in ("<ctrl>", "ctrl", "control") and key in (keyboard.Key.ctrl, keyboard.Key.ctrl_l, keyboard.Key.ctrl_r):
+                return True
+            if part in ("<alt>", "alt") and key in (keyboard.Key.alt, keyboard.Key.alt_l, keyboard.Key.alt_r, keyboard.Key.alt_gr):
+                return True
+            if part in ("<shift>", "shift") and key in (keyboard.Key.shift, keyboard.Key.shift_l, keyboard.Key.shift_r):
+                return True
+            if part in ("<cmd>", "<win>", "win", "cmd", "windows") and key in (keyboard.Key.cmd, keyboard.Key.cmd_l, keyboard.Key.cmd_r):
+                return True
+            if part in ("<space>", "space") and key == keyboard.Key.space:
+                return True
+            if part in ("<esc>", "esc", "escape") and key == keyboard.Key.esc:
+                return True
+            if part.startswith("f") and part[1:].isdigit() and key == getattr(keyboard.Key, part, None):
+                return True
+            if len(part) == 1 and isinstance(key, keyboard.KeyCode):
+                target_vk = ord(part.upper())
+                if getattr(key, "vk", None) == target_vk:
+                    return True
+                if key.char:
+                    ch = chr(ord(key.char) + 64) if ord(key.char) < 32 else key.char
+                    if ch.lower() == part.lower():
+                        return True
+        return False
+
     def _on_key_press(self, key):
         with self._lock:
+            was_pressed = key in self._current_keys
             self._current_keys.add(key)
 
             # 1. Escape key cancellation check
@@ -497,18 +547,30 @@ class HotkeyManager:
 
             # 2. Prompt enhancement hotkey check (ignore OS key-repeat while held)
             if self.prompt_hotkey_str and self._check_match(self.prompt_hotkey_str):
-                if not self._prompt_hotkey_active:
+                if not was_pressed and self._prompt_hotkey_active and (time.time() - self._last_toggle_time) >= 0.4:
+                    self._prompt_hotkey_active = False
+                if not self._prompt_hotkey_active and self._key_belongs_to_hotkey(key, self.prompt_hotkey_str):
                     self._handle_prompt_trigger(source="pynput_hook")
                 return
 
             # 3. Universal text transformation hotkey check (ignore OS key-repeat while held)
             if self.transform_hotkey_str and self._check_match(self.transform_hotkey_str):
-                if not self._transform_hotkey_active:
+                if not was_pressed and self._transform_hotkey_active and (time.time() - self._last_toggle_time) >= 0.4:
+                    self._transform_hotkey_active = False
+                if not self._transform_hotkey_active and self._key_belongs_to_hotkey(key, self.transform_hotkey_str):
                     self._handle_transform_trigger(source="pynput_hook")
                 return
 
             # 4. Main Dictation hotkey check (ignore OS key-repeat while held)
-            if self._check_match(self.hotkey_str):
+            if self._check_match(self.hotkey_str) and self._key_belongs_to_hotkey(key, self.hotkey_str):
+                # Recover automatically if _main_hotkey_active remained True from a missed key-release
+                if (
+                    self._main_hotkey_active
+                    and self.mode == "toggle"
+                    and not was_pressed
+                    and (time.time() - self._last_toggle_time) >= 0.32
+                ):
+                    self._main_hotkey_active = False
                 if not self._main_hotkey_active:
                     self._handle_main_trigger(source="pynput_hook")
 
@@ -546,8 +608,10 @@ class HotkeyManager:
                         bool(user32.GetAsyncKeyState(vk) & 0x8000)
                         for vk in (0x11, 0x10, 0x12, 0x5B, 0x5C)
                     )
-                    if not any_modifier_down and not self.is_recording:
+                    if not any_modifier_down and (not self.is_recording or self.mode == "toggle"):
                         self._current_keys.clear()
+                        if self.mode == "toggle":
+                            self._main_hotkey_active = False
                 except Exception:
                     pass
 
@@ -558,14 +622,20 @@ class HotkeyManager:
                 self._main_hotkey_active = False
                 self._prompt_hotkey_active = False
                 self._transform_hotkey_active = False
+            elif self.mode == "toggle" and not _is_hotkey_physically_down(self.hotkey_str):
+                self._main_hotkey_active = False
             try:
                 user32 = ctypes.windll.user32
                 any_modifier_down = any(
                     bool(user32.GetAsyncKeyState(vk) & 0x8000)
                     for vk in (0x11, 0x10, 0x12, 0x5B, 0x5C)
                 )
-                if not any_modifier_down and not self.is_recording and not self.is_processing:
-                    self._current_keys.clear()
+                if not any_modifier_down:
+                    if not self.is_recording and not self.is_processing:
+                        self._current_keys.clear()
+                    elif self.mode == "toggle" and not _is_win32_key_down(0x20):
+                        # Purge phantom stuck keys (e.g. missed Space/Ctrl release across UAC) during toggle recording
+                        self._current_keys.clear()
             except Exception:
                 if not self.is_recording and not self.is_processing:
                     self._current_keys.clear()

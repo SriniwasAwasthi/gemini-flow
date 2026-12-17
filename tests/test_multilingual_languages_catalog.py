@@ -35,8 +35,8 @@ from app.languages import (
 
 def test_catalog_integrity():
     print("--- 1. Testing Catalog Integrity ---")
-    assert len(LANGUAGES_DB) >= 210, f"Expected 210+ languages, found {len(LANGUAGES_DB)}"
-    print(f"[PASS] Total languages cataloged: {len(LANGUAGES_DB)}")
+    assert 90 <= len(LANGUAGES_DB) <= 120, f"Expected curated ~100 supported languages, found {len(LANGUAGES_DB)}"
+    print(f"[PASS] Total curated supported languages: {len(LANGUAGES_DB)}")
 
     # Check required fields and unique codes
     codes = set()
@@ -70,7 +70,7 @@ def test_fuzzy_search_and_aliases():
         ("mrathi", "Marathi"),
         ("latn", "Latin"),
         ("latin", "Latin"),
-        ("romance", "Romansh"),
+        ("romani", "Romanian"),
         ("idish", "Yiddish"),
         ("yiddish", "Yiddish"),
         ("deutsch", "German"),
@@ -79,8 +79,8 @@ def test_fuzzy_search_and_aliases():
         ("france", "French"),
         ("espanol", "Spanish"),
         ("spain", "Spanish"),
-        ("bhojpur", "Bhojpuri"),
-        ("bihar", "Bhojpuri"),
+        ("kannad", "Kannada"),
+        ("telug", "Telugu"),
         ("sanskrit", "Sanskrit"),
         ("gujarati", "Gujarati"),
         ("russian", "Russian"),
@@ -117,12 +117,12 @@ def test_prompt_conditioning_modes():
     assert "AUTHENTIC NATIVE SCRIPT" in gh_prompt
     print("[PASS] Multi-Language selected mode enforces native script and authorized output.")
 
-    # Mode 3: Universal Mode (All 210+ Languages)
+    # Mode 3: Universal Mode (All Supported Languages)
     all_names = [l.name for l in LANGUAGES_DB]
     univ_prompt = format_language_prompt_instruction(all_names)
     assert "Universal Multilingual Mode" in univ_prompt
-    assert "200+" in univ_prompt
-    print("[PASS] Universal Multilingual mode formats global catalog fidelity directives.")
+    assert "All Supported Languages Selected" in univ_prompt
+    print("[PASS] Universal Multilingual mode formats curated catalog fidelity directives.")
 
 
 if __name__ == "__main__":

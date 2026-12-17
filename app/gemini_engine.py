@@ -23,14 +23,13 @@ from app.vocabulary.vocab_engine import VocabEngine
 from app.benchmark.benchmark_engine import MetricsTracker
 from app.transformation.transform_engine import TransformEngine, TransformType
 from app.intelligence.app_intelligence import AppContext
-from app.offline.offline_engine import OfflineSpeechEngine
 
 logger = logging.getLogger("GeminiFlow.GeminiEngine")
 
 FALLBACK_MODELS = [
     "gemini-2.5-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.5-flash"
+    "gemini-flash-lite-latest",
+    "gemini-flash-latest"
 ]
 
 
@@ -107,7 +106,7 @@ class GeminiEngine:
                     err_msg = resp_models.json().get("error", {}).get("message", resp_models.text)
                 except Exception:
                     err_msg = resp_models.text
-                return False, f"Invalid API Key ({resp_models.status_code}): {err_msg}\nTip: Ensure your key is active at https://aistudio.google.com/app/apikey"
+                return False, f"Invalid API key ({resp_models.status_code}): Current Gemini API key is not recognized. {err_msg}\nTip: Ensure your key is active at https://aistudio.google.com/app/apikey"
             key_verified = (resp_models.status_code == 200)
         except Exception as e:
             logger.debug(f"Models endpoint check exception: {e}")
@@ -164,7 +163,7 @@ class GeminiEngine:
                         or "permission_denied" in lower_err
                     )
                     if is_invalid_key:
-                        return False, f"Invalid API Key ({response.status_code}): {last_error}\nTip: Ensure your key is active at https://aistudio.google.com/app/apikey"
+                        return False, f"Invalid API key ({response.status_code}): Current Gemini API key is not recognized. {last_error}\nTip: Ensure your key is active at https://aistudio.google.com/app/apikey"
 
                     # 503 high demand, 429 quota, 404, or 400: proceed to next fallback model
                     logger.info(f"Model {model} returned {response.status_code}, testing next fallback model...")
@@ -231,12 +230,13 @@ class GeminiEngine:
 
         if not is_cloud_gemini_dictation:
             if offline_fallback_enabled or is_explicit_offline:
-                is_ollama = any(k in str(self.model_name).lower() for k in ("ollama", "gemma"))
+                is_ollama = any(k in str(self.model_name).lower() for k in ("ollama", "gemma", "qwen"))
                 logger.info(f"Executing on-device speech pipeline (Model: {self.model_name})...")
-                self.last_model_used = "Ollama Gemma 2B (Local GPU)" if is_ollama else "Offline Local Speech (Whisper AI)"
+                self.last_model_used = "Ollama Qwen 3 1.7B (Local GPU)" if ("qwen" in str(self.model_name).lower()) else ("Ollama Local Brain" if is_ollama else "Offline Local Speech (Whisper AI)")
                 self.last_fallback = not is_explicit_offline
                 t_off_start = time.time()
                 prompt_ctx = "Clean speech dictation, accurate grammar, proper punctuation."
+                from app.offline.offline_engine import OfflineSpeechEngine
                 offline_ok, offline_text = OfflineSpeechEngine.transcribe_wav(wav_bytes, initial_prompt=prompt_ctx, language=offline_language)
                 self.last_latency = time.time() - t_off_start
                 if offline_ok:
@@ -253,9 +253,17 @@ class GeminiEngine:
                                 from app.intelligence.ollama_engine import OllamaEngine
                                 OllamaEngine.ensure_daemon_running(timeout=5.0)
                                 if OllamaEngine.is_available(timeout=0.5):
-                                    ok_ol, txt_ol = OllamaEngine.polish_text(offline_text, timeout=15.0)
+                                    pref_ol = "qwen3:1.7b" if "qwen" in str(self.model_name).lower() else None
+                                    ok_ol, txt_ol = OllamaEngine.polish_text(
+                                        offline_text,
+                                        model_name=OllamaEngine.get_preferred_model(pref_ol),
+                                        timeout=6.0,
+                                    )
                                     if ok_ol and txt_ol:
                                         offline_text = txt_ol
+                                        if OllamaEngine.last_used_fallback:
+                                            self.last_model_used = "Offline Local Speech (Whisper AI)"
+                                            self.last_fallback = True
                             except Exception as ol_err:
                                 logger.debug(f"Ollama execution note: {ol_err}")
 
@@ -307,6 +315,7 @@ class GeminiEngine:
                     prompt_ctx = VocabEngine().get_whisper_prompt()
                 except Exception:
                     pass
+                from app.offline.offline_engine import OfflineSpeechEngine
                 offline_ok, offline_text = OfflineSpeechEngine.transcribe_wav(wav_bytes, initial_prompt=prompt_ctx, language=offline_language)
                 if offline_ok:
                     if offline_text:
@@ -553,7 +562,7 @@ class GeminiEngine:
                 return True, txt
             elif resp.status_code == 401:
                 logger.error(f"Groq API 401 Unauthorized: {resp.text}")
-                return False, "Groq API 401 Unauthorized: Invalid API key"
+                return False, "Invalid API key: Current Groq API key is not recognized (HTTP 401)."
             else:
                 logger.warning(f"Groq API error ({resp.status_code}): {resp.text}")
                 return False, f"Groq error ({resp.status_code}): {resp.text[:100]}"
@@ -597,7 +606,7 @@ class GeminiEngine:
                                     "1. Process the attached audio in strict accordance with the Active Spoken Language Constraints specified above.\n"
                                     "2. Anti-Hallucination & Silence Detection: Transcribe ONLY acoustic speech actually uttered. If silence or background noise, return empty string.\n"
                                     "3. Formatting & Structure: If structured points, lists, or steps are dictated, format cleanly with bullet points ('• ') and natural section headers. OMIT spoken numbering or ordinals ('First is', 'Second is', 'Point 1:') from the bullet body, as '• ' denotes the point; otherwise format flowing narrative in clean paragraphs.\n"
-                                    "4. Self-Correction & Speech Override Resolution: When the speaker changes their mind or corrects a word, date, budget/amount, number, time, name, or statement (e.g. 'today is Monday... sorry today is Tuesday' -> 'today is Tuesday'; 'convert this under 4 seconds or no, sorry, under 3 seconds' -> 'convert this under 3 seconds'; 'total budget was around ₹550. Oh wait, the total budget was ₹750.' -> 'the total budget was ₹750.'; 'The meeting is at 2 p.m. Sorry, the meeting is at 3 p.m.' -> 'The meeting is at 3 p.m.'; 'I am in 11th standard... sorry I am in 12th standard' -> 'I am in 12th standard'), ALWAYS override the mistake with the correction. Drop the error and apologies ('sorry', 'oh sorry', 'my bad', 'no wait').\n"
+                                    "4. Self-Correction & Speech Override Resolution: When the speaker changes their mind or corrects a word, date, budget/amount, number, time, name, or statement (e.g. 'today is Monday... sorry today is Tuesday' -> 'today is Tuesday'; 'convert this under 4 seconds or no, sorry, under 3 seconds' -> 'convert this under 3 seconds'; 'total budget was around ₹550. Oh wait, the total budget was ₹750.' -> 'the total budget was ₹750.'; 'The meeting is at 2 p.m. Sorry, the meeting is at 3 p.m.' -> 'The meeting is at 3:00 PM.'; 'I am in 11th standard... sorry I am in 12th standard' -> 'I am in 12th standard'), ALWAYS override the mistake with the correction. Drop the error and apologies ('sorry', 'oh sorry', 'my bad', 'no wait'). Format all clock times strictly as H:MM AM or H:MM PM (e.g., 5:40 PM, 5:40 AM, 3:10 AM, 19:34 PM).\n"
                                     "5. Repetition & Stutter Collapse: Eliminate verbal stutters and repeated sentences (e.g. 'I want 100% data. If I just want 100% accurate data.' -> 'I want 100% accurate data.').\n"
                                     "6. Grammar & All 12 Tenses: Ensure flawless grammar, vocabulary, and tense consistency natively across past, present, and future tenses.\n"
                                     "7. Proper Name Integrity: Transcribe proper nouns and names accurately ONLY if explicitly spoken.\n"
@@ -838,11 +847,17 @@ class GeminiEngine:
                 # Transcribe models only take audio input
                 return False, "Transcribe model only accepts audio."
 
-            if any(k in model.lower() for k in ("ollama", "gemma")):
+            if any(k in model.lower() for k in ("ollama", "gemma", "qwen")):
                 try:
                     from app.intelligence.ollama_engine import OllamaEngine
                     prompt = f"{instruction}\n\nCONTENT TO TRANSFORM:\n\"\"\"\n{raw_text}\n\"\"\"\n\nOUTPUT ONLY THE TRANSFORMED TEXT:"
-                    ok_ol, txt_ol = OllamaEngine.polish_text(raw_text=raw_text, prompt_override=prompt, timeout=25.0)
+                    pref_ol = "qwen3:1.7b" if "qwen" in model.lower() else None
+                    ok_ol, txt_ol = OllamaEngine.polish_text(
+                        raw_text=raw_text,
+                        model_name=OllamaEngine.get_preferred_model(pref_ol),
+                        prompt_override=prompt,
+                        timeout=25.0,
+                    )
                     if ok_ol and txt_ol and len(txt_ol.strip()) > 5:
                         cleaned = self._clean_output(txt_ol, is_code=is_code)
                         return True, cleaned
@@ -850,12 +865,17 @@ class GeminiEngine:
                     logger.debug(f"Ollama call_model exception: {ex_ol}")
                 return False, "Ollama local inference failed."
 
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            api_model = {
+                "gemini-3.5-flash-lite": "gemini-flash-lite-latest",
+                "gemini-2.5-flash-lite": "gemini-flash-lite-latest",
+                "gemini-3.5-flash": "gemini-2.5-flash",
+            }.get((model or "").strip().lower(), model)
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{api_model}:generateContent"
             gen_config: Dict[str, Any] = {
                 "temperature": TransformEngine.get_preset(transform_type).temperature,
                 "maxOutputTokens": 4096
             }
-            if any(v in model for v in ("2.0", "2.5", "3.0", "3.5", "3.7", "3.8")) and "pro" not in model.lower():
+            if "2.5" in api_model and "pro" not in api_model.lower():
                 gen_config["thinkingConfig"] = {"thinkingBudget": 0}
 
             payload = {
@@ -1023,15 +1043,17 @@ class GeminiEngine:
             return VoiceTriggerExpander.expand_triggers(text, snippets)
         except Exception as ex:
             logger.debug(f"VoiceTriggerExpander fallback note: {ex}")
+            from app.config import extract_snippet_triggers
             normalized_text = re.sub(r'[^\w\s]', '', text).strip().lower()
             for snip in snippets:
-                trigger = snip.get("trigger", "").strip()
-                content = snip.get("content", "").strip()
-                if not trigger or not content:
+                triggers = extract_snippet_triggers(snip)
+                content = (snip.get("content") or snip.get("text") or "").strip() if isinstance(snip, dict) else ""
+                if not triggers or not content:
                     continue
-                normalized_trigger = re.sub(r'[^\w\s]', '', trigger).strip().lower()
-                if normalized_text == normalized_trigger or normalized_trigger in normalized_text:
-                    return content
+                for trigger in triggers:
+                    normalized_trigger = re.sub(r'[^\w\s]', '', trigger).strip().lower()
+                    if normalized_trigger and (normalized_text == normalized_trigger or normalized_trigger in normalized_text):
+                        return content
             return text
 
     def _clean_output(self, raw_text: str, is_code: bool = False) -> str:
@@ -1149,7 +1171,7 @@ class GeminiEngine:
                     "- If the speaker dictated continuous narrative prose, explanations, questions, or paragraphs, DO NOT use bullet points; format as natural, fluent paragraphs in the original language and authentic script. Preserve 100% of all spoken concepts.\n"
                     "- Output ONLY the finalized text directly without conversational commentary."
                 )
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+                url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent"
                 payload = {
                     "contents": [{"parts": [{"text": f"{struct_prompt}\n\nSpoken Text:\n{text}"}]}],
                     "generationConfig": {
@@ -1157,7 +1179,7 @@ class GeminiEngine:
                         "maxOutputTokens": 2048
                     }
                 }
-                resp = self.session.post(url, json=payload, timeout=(1.5, 2.5))
+                resp = self.session.post(url, headers={"Content-Type": "application/json", "x-goog-api-key": self.api_key}, json=payload, timeout=(1.5, 2.5))
                 if resp.status_code == 200:
                     data = resp.json()
                     parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])

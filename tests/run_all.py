@@ -48,7 +48,7 @@ AUDIO_DIR = PROJECT_ROOT / "tests" / "audio_synthetic"
 
 def normalize_for_wer(text: str) -> List[str]:
     """Normalizes text for fair acoustic WER computation."""
-    t = text.lower()
+    t = re.sub(r"([a-z])([A-Z])", r"\1 \2", text or "").lower()
     t = t.replace("$", " ")
     t = t.replace("%", " percent ")
     t = t.replace(",", " ")

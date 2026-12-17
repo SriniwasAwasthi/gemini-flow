@@ -15,13 +15,123 @@ from typing import List, Dict, Optional, Any, Tuple
 logger = logging.getLogger("GeminiFlow.VocabularyEngine")
 
 DEFAULT_CATEGORIES = [
-    "Personal",
     "Technical",
     "Programming",
+    "Personal",
     "Project",
     "Academic",
-    "Custom"
+    "Business",
+    "Custom",
 ]
+
+_ALIAS_DELIM_RE = re.compile(
+    r'\s*(?:,|;|\||\n|(?<!\bmr)(?<!\bms)(?<!\bmrs)(?<!\bdr)(?<!\bsr)(?<!\bjr)(?<!\bst)\.\s+)\s*',
+    re.IGNORECASE,
+)
+_TRAILING_SENT_DOT_RE = re.compile(
+    r'(?<!\bmr)(?<!\bms)(?<!\bmrs)(?<!\bdr)(?<!\bsr)(?<!\bjr)(?<!\bst)(?<!\betc)\.$',
+    re.IGNORECASE,
+)
+_PROGRAMMING_HINT_RE = re.compile(
+    r'(?:^[a-z]+[A-Z][A-Za-z0-9]*$|_|^--?[a-zA-Z]|\+\+|#|=>|::|\.(?:py|ts|tsx|js|jsx|rs|go|java|cpp|cs|sql|json|yaml|yml)\b|'
+    r'\b(?:python|typescript|javascript|pytorch|tensorflow|keras|fastapi|django|flask|react|angular|vue|svelte|'
+    r'nextjs|next\.js|nodejs|node\.js|docker|kubernetes|k8s|graphql|postgres|postgresql|mysql|sqlite|mongodb|redis|'
+    r'regex|coding|programming|algorithm|leetcode|camelcase|snake_case|pascalcase|kebab-case|github|gitlab|vscode|'
+    r'compiler|runtime|sdk|json|yaml|html|css|sql|rust|golang|kotlin|swift|bash|powershell|pytest|unittest)\b)',
+    re.IGNORECASE,
+)
+
+
+def parse_aliases(raw: Any) -> List[str]:
+    """
+    Parses spoken aliases from a string or list of strings.
+    Splits safely on commas, semicolons, pipes, newlines, and sentence-style '. '
+    separators (e.g. 'text tags. test tags' -> ['text tags', 'test tags']) while
+    preserving internal dots like 'node.js', 'v2.0', and abbreviations like 'Dr. Smith'.
+    """
+    if raw is None:
+        items: List[str] = []
+    elif isinstance(raw, str):
+        items = [raw]
+    elif isinstance(raw, (list, tuple, set)):
+        items = [str(x) for x in raw if isinstance(x, str) or x is not None]
+    else:
+        items = [str(raw)]
+
+    parsed: List[str] = []
+    seen_low = set()
+    for chunk in items:
+        for part in _ALIAS_DELIM_RE.split(str(chunk)):
+            cleaned = _TRAILING_SENT_DOT_RE.sub("", part.strip()).strip()
+            if not cleaned:
+                continue
+            low = cleaned.lower()
+            if low not in seen_low:
+                seen_low.add(low)
+                parsed.append(cleaned)
+    return parsed
+
+
+def normalize_vocab_category(category: Optional[str]) -> Optional[str]:
+    """Normalizes a category string to canonical casing if it matches a known category."""
+    c = str(category or "").strip()
+    if not c:
+        return None
+    for std in DEFAULT_CATEGORIES:
+        if c.lower() == std.lower():
+            return std
+    return c
+
+
+def infer_vocab_category(
+    canonical_term: str = "",
+    aliases: Optional[List[str]] = None,
+    notes: str = "",
+    app_scope: str = "global",
+    fallback: str = "Technical",
+) -> str:
+    """
+    Infers an appropriate default category ('Programming' or 'Technical') for terms
+    when no explicit category was chosen, preventing technical/programming terms from
+    falling back to 'Custom'.
+    """
+    if str(app_scope or "").strip().lower() == "code":
+        return "Programming"
+    term = str(canonical_term or "").strip()
+    if term and _PROGRAMMING_HINT_RE.search(term):
+        return "Programming"
+    for al in (aliases or []):
+        if al and _PROGRAMMING_HINT_RE.search(str(al)):
+            return "Programming"
+    if notes and _PROGRAMMING_HINT_RE.search(str(notes)):
+        return "Programming"
+    return fallback
+
+
+def phonetic_key(word: str) -> str:
+    """
+    Computes a deterministic, lightweight phonetic skeleton for English & multi-accent
+    names/terms (e.g. 'kubernetes', 'kubernetis' -> 'KBRNTS').
+    Zero external dependencies; runs in microseconds.
+    """
+    w = re.sub(r'[^a-z]', '', (word or "").lower())
+    if len(w) < 3:
+        return w.upper()
+    # Normalize common phonetic clusters before vowel stripping
+    w = w.replace("ph", "f").replace("sh", "s").replace("ch", "k")
+    w = w.replace("ck", "k").replace("qu", "k").replace("zh", "s")
+    w = re.sub(r'ee|ea|ie|ei', 'i', w)
+    w = re.sub(r'oo|ou', 'u', w)
+    w = w.replace("v", "w").replace("z", "s").replace("c", "k").replace("q", "k")
+    # Collapse consecutive duplicate letters
+    dedup = [w[0]]
+    for ch in w[1:]:
+        if ch != dedup[-1]:
+            dedup.append(ch)
+    # Keep first char + non-vowel backbone (plus trailing 's' if present)
+    head = dedup[0]
+    backbone = [c for c in dedup[1:] if c not in "aeiouyh"]
+    return (head + "".join(backbone)).upper()
 
 
 @dataclass
@@ -29,24 +139,41 @@ class VocabularyEntry:
     id: str
     canonical_term: str
     aliases: List[str] = field(default_factory=list)
-    category: str = "Custom"
+    category: str = "Technical"
     enabled: bool = True
     case_sensitive: bool = False
     notes: str = ""
+    app_scope: str = "global"
+    phonetic_keys: List[str] = field(default_factory=list)
+    auto_learned: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "VocabularyEntry":
+        ct = str(data.get("canonical_term", "") or "").strip()
+        aliases = parse_aliases(data.get("aliases", []))
+        raw_cat = normalize_vocab_category(data.get("category"))
+        notes_clean = str(data.get("notes", "") or "").strip()
+        app_scope = str(data.get("app_scope", "global") or "global").strip().lower()
+        cat = raw_cat if raw_cat else infer_vocab_category(ct, aliases, notes_clean, app_scope)
+        p_keys = [str(p).strip().upper() for p in (data.get("phonetic_keys") or []) if str(p).strip()]
+        if not p_keys and ct and " " not in ct:
+            pk = phonetic_key(ct)
+            if pk:
+                p_keys = [pk]
         return cls(
             id=data.get("id", str(uuid.uuid4())),
-            canonical_term=data.get("canonical_term", "").strip(),
-            aliases=[a.strip() for a in data.get("aliases", []) if a.strip()],
-            category=data.get("category", "Custom"),
+            canonical_term=ct,
+            aliases=aliases,
+            category=cat,
             enabled=bool(data.get("enabled", True)),
             case_sensitive=bool(data.get("case_sensitive", False)),
-            notes=data.get("notes", "").strip()
+            notes=notes_clean,
+            app_scope=app_scope,
+            phonetic_keys=p_keys,
+            auto_learned=bool(data.get("auto_learned", False)),
         )
 
 
@@ -153,9 +280,14 @@ _PASS5_STUTTER_PATS = [
     for phrase_len in range(12, 0, -1)
 ]
 _V_MY_NAME_RE = re.compile(r'\b(?:my name is|call me|introduce myself)\b', re.IGNORECASE)
-_V_TRAILING_NAME_RE = re.compile(r'[\s,\.]+(?:I am|This is|My name is)\s+Sriniwas\s*(?:Awasthi)?[\.\?!]?\s*$', re.IGNORECASE)
+_V_TRAILING_NAME_RE = re.compile(r'(?<=[.!?])[\s]+I\s+am\s+[A-Z][a-z]+\s+[A-Z][a-z]+[\.\?!]?\s*$')
+_V_GREETING_INTRO_RE = re.compile(
+    r'^\s*(?:hello|hi|hey|good\s+(?:morning|afternoon|evening))(?:\s+(?:there|everyone|team|all))?[\s,!.]*'
+    r'(?:I am|This is|My name is)\s+[A-Za-z]+(?:\s+[A-Za-z]+)?[\.\?!]?\s*$',
+    re.IGNORECASE,
+)
 _V_OH_HEY_RE = re.compile(r'^\s*Oh,?\s+(?=hey|hello|hi) ', re.IGNORECASE)
-_V_MID_GREET_RE = re.compile(r'(?<=[.!?])\s*(?:hello|hi|hey|testing|mic check)[.!?]?\s+(?=[A-Z])', re.IGNORECASE)
+_V_MID_GREET_RE = re.compile(r'(?<=[.!?])\s+(?:hello|hi|hey|testing|mic check)[.!?]+(?=\s+[A-Z])', re.IGNORECASE)
 _V_ORG_RE = re.compile(r'\b(?:the\s+)?many\s+living\s+organisms\s*,\s*(?:many\s+)?wild\s+living\s+organisms\b', re.IGNORECASE)
 _V_REFINE_RE = re.compile(r'\b(\w+)\s+(\w+)\s*,\s*\1\s+(\w+)\s+\2\b', re.IGNORECASE)
 _V_ITS_ALSO_RE = re.compile(r'\b(it\'?s\s+also)\s+(?:the|a|an)\s+\1\b', re.IGNORECASE)
@@ -182,34 +314,52 @@ _V_LIST_INTENT_RE = re.compile(
     re.IGNORECASE,
 )
 _V_PASS5_TOKEN_SPLIT_RE = re.compile(r'[\s,;:.!?—\-]+')
-_V_ENTRY_RULE_CACHE: Dict[Tuple[str, Tuple[str, ...], bool], Tuple[str, str, List[Tuple[str, re.Pattern]], Optional[re.Pattern]]] = {}
+_V_ENTRY_RULE_CACHE: Dict[
+    Tuple[str, Tuple[str, ...], bool, str],
+    Tuple[str, str, List[Tuple[str, re.Pattern]], Optional[re.Pattern], str, Tuple[str, ...], bool],
+] = {}
 
 
 def _get_entry_compiled_rule(entry: "VocabularyEntry"):
-    """Caches compiled alias & canonical regexes across VocabularyEngine instances."""
-    key = (entry.canonical_term, tuple(entry.aliases), bool(entry.case_sensitive))
+    """Caches compiled alias, canonical, and phonetic patterns across VocabularyEngine instances."""
+    parsed_aliases = parse_aliases(entry.aliases)
+    key = (entry.canonical_term, tuple(parsed_aliases), bool(entry.case_sensitive), str(getattr(entry, "app_scope", "global")))
     cached = _V_ENTRY_RULE_CACHE.get(key)
     if cached is not None:
         return cached
     flags = 0 if entry.case_sensitive else re.IGNORECASE
     alias_rules = []
-    for alias in sorted(entry.aliases, key=lambda a: len(a.strip()), reverse=True):
+    for alias in sorted(parsed_aliases, key=lambda a: len(a.strip()), reverse=True):
         alias_clean = alias.strip()
         if not alias_clean:
             continue
         if " " in alias_clean or "'" in alias_clean or "," in alias_clean:
-            tokens = re.findall(r"[\w']+", alias_clean.lower())
-            if tokens:
-                pat_str = r'\b' + r'[\s,]+'.join(re.escape(t) for t in tokens) + r'\b'
-                pat_str = re.sub(r"(\w)'s", r"\1'?s", pat_str)
-                alias_rules.append((tokens[0].replace("'", ""), re.compile(pat_str, flags)))
+            if re.fullmatch(r"[\w'\s,]+", alias_clean):
+                tokens = re.findall(r"[\w']+", alias_clean.lower())
+                if tokens:
+                    pat_str = r'(?<!\w)' + r'[\s,]+'.join(re.escape(t) for t in tokens) + r'(?!\w)'
+                    pat_str = re.sub(r"(\w)'s", r"\1'?s", pat_str)
+                    alias_rules.append((tokens[0].replace("'", ""), re.compile(pat_str, flags)))
+            else:
+                tokens = [t for t in re.split(r'[\s,]+', alias_clean) if t]
+                if tokens:
+                    pat_str = r'(?<!\w)' + r'[\s,]+'.join(re.escape(t) for t in tokens) + r'(?!\w)'
+                    alias_rules.append((tokens[0].lower(), re.compile(pat_str, flags)))
         else:
-            alias_rules.append((alias_clean.lower(), re.compile(r'\b' + re.escape(alias_clean) + r'\b', flags)))
+            alias_rules.append((alias_clean.lower(), re.compile(r'(?<!\w)' + re.escape(alias_clean) + r'(?!\w)', flags)))
 
     canon_pat = None
     if not entry.case_sensitive:
-        canon_pat = re.compile(r'\b' + re.escape(entry.canonical_term) + r'\b', re.IGNORECASE)
-    rule = (entry.canonical_term, entry.canonical_term.lower(), alias_rules, canon_pat)
+        canon_pat = re.compile(r'(?<!\w)' + re.escape(entry.canonical_term) + r'(?!\w)', re.IGNORECASE)
+    rule = (
+        entry.canonical_term,
+        entry.canonical_term.lower(),
+        alias_rules,
+        canon_pat,
+        str(getattr(entry, "app_scope", "global") or "global").lower(),
+        tuple(getattr(entry, "phonetic_keys", []) or []),
+        bool(getattr(entry, "auto_learned", False)),
+    )
     if len(_V_ENTRY_RULE_CACHE) > 2048:
         _V_ENTRY_RULE_CACHE.clear()
     _V_ENTRY_RULE_CACHE[key] = rule
@@ -317,11 +467,51 @@ class VocabularyEngine:
                 logger.error(f"Failed to save vocabulary: {e}")
                 return False
 
-    def add_pair(self, spoken: str, replacement: str, category: str = "Technical") -> bool:
+    def add_pair(
+        self,
+        spoken: str,
+        replacement: str,
+        category: Optional[str] = None,
+        app_scope: str = "global",
+        auto_learned: bool = False,
+    ) -> bool:
         """Adds or updates a spoken/replacement phonetic entry in the vocabulary engine."""
         with self._lock:
-            entry = self.add_entry(canonical_term=replacement, aliases=[spoken], category=category)
+            p_keys: List[str] = []
+            for tok in (replacement, spoken):
+                if tok and " " not in tok.strip():
+                    pk = phonetic_key(tok.strip())
+                    if pk and pk not in p_keys:
+                        p_keys.append(pk)
+            resolved_cat = normalize_vocab_category(category) or infer_vocab_category(
+                replacement, [spoken], app_scope=app_scope, fallback="Technical"
+            )
+            entry = self.add_entry(
+                canonical_term=replacement,
+                aliases=[spoken],
+                category=resolved_cat,
+                app_scope=app_scope,
+                phonetic_keys=p_keys,
+                auto_learned=auto_learned,
+            )
             return entry is not None
+
+    def learn_correction_pair(
+        self,
+        spoken: str,
+        replacement: str,
+        category: Optional[str] = None,
+        app_scope: str = "global",
+        auto_learned: bool = True,
+    ) -> bool:
+        """Records an explicit user-confirmed correction pair into the vocabulary engine."""
+        return self.add_pair(
+            spoken=spoken,
+            replacement=replacement,
+            category=category,
+            app_scope=app_scope,
+            auto_learned=auto_learned,
+        )
 
     def remove_pair(self, spoken: str, replacement: str) -> bool:
         """Removes a learned spoken/replacement phonetic entry or alias from the vocabulary engine."""
@@ -335,7 +525,7 @@ class VocabularyEngine:
                     if len(new_aliases) != len(e.aliases):
                         e.aliases = new_aliases
                         changed = True
-                    if not e.aliases and e.category in ("Technical", "Custom", "Personal"):
+                    if not e.aliases and e.category in ("Technical", "Programming", "Custom", "Personal"):
                         self.entries.remove(e)
                         changed = True
                     break
@@ -348,10 +538,13 @@ class VocabularyEngine:
         self,
         canonical_term: Any,
         aliases: Optional[List[str]] = None,
-        category: str = "Custom",
+        category: Optional[str] = None,
         enabled: bool = True,
         case_sensitive: bool = False,
-        notes: str = ""
+        notes: str = "",
+        app_scope: str = "global",
+        phonetic_keys: Optional[List[str]] = None,
+        auto_learned: bool = False,
     ) -> Optional[VocabularyEntry]:
         with self._lock:
             if isinstance(canonical_term, VocabularyEntry):
@@ -362,28 +555,66 @@ class VocabularyEngine:
                 enabled = entry_obj.enabled
                 case_sensitive = entry_obj.case_sensitive
                 notes = entry_obj.notes
+                app_scope = getattr(entry_obj, "app_scope", "global")
+                phonetic_keys = getattr(entry_obj, "phonetic_keys", None)
+                auto_learned = getattr(entry_obj, "auto_learned", False)
             else:
                 cleaned_term = str(canonical_term).strip()
 
             if not cleaned_term:
                 return None
 
+            norm_scope = str(app_scope or "global").strip().lower()
+            if norm_scope not in ("global", "code", "prose"):
+                norm_scope = "global"
+
+            clean_aliases = parse_aliases(aliases)
+            clean_notes = str(notes or "").strip()
+            resolved_category = normalize_vocab_category(category) or infer_vocab_category(
+                cleaned_term, clean_aliases, clean_notes, norm_scope, fallback="Technical"
+            )
+
+            computed_pkeys = list(phonetic_keys or [])
+            if " " not in cleaned_term:
+                pk_main = phonetic_key(cleaned_term)
+                if pk_main and pk_main not in computed_pkeys:
+                    computed_pkeys.append(pk_main)
+            for a in clean_aliases:
+                if " " not in a:
+                    pk_a = phonetic_key(a)
+                    if pk_a and pk_a not in computed_pkeys:
+                        computed_pkeys.append(pk_a)
+
+            new_aliases_low = {a.lower() for a in clean_aliases}
+            # Prune identical aliases from other entries so spelling refinements never collide
+            if new_aliases_low:
+                for other in self.entries:
+                    if other.canonical_term.lower() != cleaned_term.lower() and other.aliases:
+                        pruned = [oa for oa in other.aliases if oa.strip().lower() not in new_aliases_low]
+                        if len(pruned) != len(other.aliases):
+                            other.aliases = pruned
+
             # Check existing
             for e in self.entries:
                 if e.canonical_term.lower() == cleaned_term.lower():
                     # Merge aliases
-                    if aliases:
+                    if clean_aliases:
                         existing_aliases_low = {a.strip().lower() for a in e.aliases}
-                        for a in aliases:
-                            a_clean = a.strip()
-                            if a_clean and a_clean.lower() not in existing_aliases_low:
+                        for a_clean in clean_aliases:
+                            if a_clean.lower() not in existing_aliases_low:
                                 e.aliases.append(a_clean)
                                 existing_aliases_low.add(a_clean.lower())
                     e.canonical_term = cleaned_term
-                    e.category = category
+                    e.category = resolved_category
                     e.enabled = enabled
                     e.case_sensitive = case_sensitive
-                    e.notes = notes or e.notes
+                    e.notes = clean_notes or e.notes
+                    e.app_scope = norm_scope
+                    for pk in computed_pkeys:
+                        if pk not in e.phonetic_keys:
+                            e.phonetic_keys.append(pk)
+                    if auto_learned:
+                        e.auto_learned = True
                     self._version += 1
                     self.save_vocabulary()
                     return e
@@ -391,11 +622,14 @@ class VocabularyEngine:
             entry = VocabularyEntry(
                 id=str(uuid.uuid4()),
                 canonical_term=cleaned_term,
-                aliases=[a.strip() for a in (aliases or []) if a.strip()],
-                category=category,
+                aliases=clean_aliases,
+                category=resolved_category,
                 enabled=enabled,
                 case_sensitive=case_sensitive,
-                notes=notes
+                notes=clean_notes,
+                app_scope=norm_scope,
+                phonetic_keys=computed_pkeys,
+                auto_learned=bool(auto_learned),
             )
             self.entries.append(entry)
             self._version += 1
@@ -407,17 +641,45 @@ class VocabularyEngine:
             for e in self.entries:
                 if e.id == entry_id:
                     if "canonical_term" in updates:
-                        e.canonical_term = updates["canonical_term"].strip()
+                        new_ct = str(updates["canonical_term"] or "").strip()
+                        if new_ct:
+                            e.canonical_term = new_ct
                     if "aliases" in updates:
-                        e.aliases = [a.strip() for a in updates["aliases"] if a.strip()]
+                        e.aliases = parse_aliases(updates["aliases"])
+                        new_aliases_low = {a.lower() for a in e.aliases}
+                        if new_aliases_low:
+                            for other in self.entries:
+                                if other.id != e.id and other.aliases:
+                                    pruned = [oa for oa in other.aliases if oa.strip().lower() not in new_aliases_low]
+                                    if len(pruned) != len(other.aliases):
+                                        other.aliases = pruned
                     if "category" in updates:
-                        e.category = updates["category"]
+                        norm_cat = normalize_vocab_category(updates["category"])
+                        e.category = norm_cat if norm_cat else infer_vocab_category(
+                            e.canonical_term, e.aliases, e.notes, e.app_scope
+                        )
                     if "enabled" in updates:
                         e.enabled = bool(updates["enabled"])
                     if "case_sensitive" in updates:
                         e.case_sensitive = bool(updates["case_sensitive"])
                     if "notes" in updates:
-                        e.notes = updates["notes"].strip()
+                        e.notes = str(updates["notes"] or "").strip()
+                    if "app_scope" in updates:
+                        ns = str(updates["app_scope"] or "global").strip().lower()
+                        if ns in ("global", "code", "prose"):
+                            e.app_scope = ns
+                    if "canonical_term" in updates or "aliases" in updates:
+                        pkeys: List[str] = []
+                        if e.canonical_term and " " not in e.canonical_term:
+                            pk_m = phonetic_key(e.canonical_term)
+                            if pk_m:
+                                pkeys.append(pk_m)
+                        for a in e.aliases:
+                            if " " not in a:
+                                pk_a = phonetic_key(a)
+                                if pk_a and pk_a not in pkeys:
+                                    pkeys.append(pk_a)
+                        e.phonetic_keys = pkeys
                     self._version += 1
                     self.save_vocabulary()
                     return True
@@ -472,23 +734,26 @@ class VocabularyEngine:
     def get_whisper_prompt(self, max_terms: int = 12) -> str:
         """
         Constructs a concise acoustic priming prompt tuned for Whisper's decoder.
-        Prioritizes user / auto-learned entries ahead of built-in defaults.
+        Prioritizes auto-learned entries first, then custom user entries, ahead of built-in defaults.
         """
         with self._lock:
+            auto_learned_terms: List[str] = []
             user_terms: List[str] = []
             builtin_terms: List[str] = []
             for e in self.entries:
                 if not e.enabled:
                     continue
                 ct = (e.canonical_term or "").strip()
-                if not ct:
+                if not ct or " " in ct and len(ct.split()) > 3:
                     continue
-                if ct.lower() in _BUILTIN_VOCAB_TERMS_SET:
+                if getattr(e, "auto_learned", False):
+                    auto_learned_terms.append(ct)
+                elif ct.lower() in _BUILTIN_VOCAB_TERMS_SET:
                     if e.category != "Personal":
                         builtin_terms.append(ct)
                 else:
                     user_terms.append(ct)
-            ordered = user_terms + builtin_terms
+            ordered = auto_learned_terms + user_terms + builtin_terms
             if ordered:
                 return "Vocabulary: " + ", ".join(ordered[:max_terms]) + "."
             return "Clean speech dictation, proper grammar, accurate punctuation."
@@ -599,10 +864,10 @@ class VocabularyEngine:
         except Exception as brain_err:
             logger.debug(f"AIPolishBrain self-correction note: {brain_err}")
 
-        # Pass 0b: Eliminate unsolicited trailing name injection (e.g. '... to the GitHub. I am Sriniwas Awasthi.')
-        # If the user did not say 'introduce myself' or 'my name is', strip unsolicited trailing self-introduction
-        if "sriniwas" in result.lower() and not _V_MY_NAME_RE.search(result):
-            result = _V_TRAILING_NAME_RE.sub('.', result)
+        # Pass 0b: Eliminate unsolicited trailing name hallucination after a completed sentence
+        # Preserve authentic greetings/self-introductions
+        if "i am " in result.lower() and not _V_MY_NAME_RE.search(result) and not _V_GREETING_INTRO_RE.match(result):
+            result = _V_TRAILING_NAME_RE.sub('', result).strip()
 
         # Pass 1: Clean punctuation and whitespace corrections
         result = re.sub(r'^\s*Oh,?\s+(?=hey|hello|hi)', '', result, flags=re.IGNORECASE)
@@ -706,9 +971,21 @@ class VocabularyEngine:
         return result
 
     def _get_compiled_normalize_rules(self):
-        """Compiles and caches alias/canonical patterns keyed on mutation version & entry count."""
+        """Compiles and caches alias/canonical patterns keyed on mutation version and entry content."""
         with self._lock:
-            sig = (self._version, len(self.entries))
+            content_sig = tuple(
+                (
+                    e.id,
+                    e.canonical_term,
+                    tuple(e.aliases),
+                    bool(e.enabled),
+                    bool(e.case_sensitive),
+                    str(getattr(e, "app_scope", "global")),
+                    bool(getattr(e, "auto_learned", False)),
+                )
+                for e in self.entries
+            )
+            sig = (self._version, content_sig)
             cached = getattr(self, "_compiled_norm_rules", None)
             if cached is not None and cached[0] == sig:
                 return cached[1]
@@ -721,30 +998,89 @@ class VocabularyEngine:
             self._compiled_norm_rules = (sig, rules)
             return rules
 
-    def normalize(self, text: str) -> str:
+    def normalize(self, text: str, app_scope: Optional[str] = None) -> str:
         """
-        Post-processes recognized text. Collapses stuttered/repeated phrases and
-        replaces any spoken variants or aliases with their canonical terms cleanly.
+        Post-processes recognized text. Collapses stuttered/repeated phrases,
+        replaces spoken variants or aliases (scoped cleanly by app_scope), and
+        resolves phonetic variants for auto-learned / personal terms.
         """
         if not text:
             return text
 
+        import difflib
+        active_scope = str(app_scope or "global").strip().lower()
         result = self.collapse_repetitions_and_stutters(text)
         low_result = result.lower()
         rules = self._get_compiled_normalize_rules()
-        for canonical_term, canonical_low, alias_rules, canon_pat in rules:
+        phonetic_candidates: List[Tuple[str, Tuple[str, ...]]] = []
+
+        for canonical_term, canonical_low, alias_rules, canon_pat, entry_scope, pkeys, is_auto in rules:
+            if active_scope != "global" and entry_scope != "global" and entry_scope != active_scope:
+                continue
             for trigger_low, pat in alias_rules:
                 if trigger_low in low_result:
-                    updated = pat.sub(canonical_term, result)
+                    updated = pat.sub(lambda _m, rep=canonical_term: rep, result)
                     if updated != result:
                         result = updated
                         low_result = result.lower()
 
             if canon_pat is not None and canonical_low in low_result:
-                updated = canon_pat.sub(canonical_term, result)
+                updated = canon_pat.sub(lambda _m, rep=canonical_term: rep, result)
                 if updated != result:
                     result = updated
                     low_result = result.lower()
+
+            if is_auto and pkeys and " " not in canonical_term and len(canonical_term) >= 4:
+                phonetic_candidates.append((canonical_term, pkeys))
+
+        # Phonetic fallback pass for auto-learned single terms (e.g. 'kubernetis' -> 'Kubernetes')
+        if phonetic_candidates:
+            pkey_map: Dict[str, List[str]] = {}
+            for ct, pks in phonetic_candidates:
+                for pk in pks:
+                    if len(pk) >= 3:
+                        pkey_map.setdefault(pk, []).append(ct)
+
+            if pkey_map:
+                _COMMON_GUARD = {
+                    "there", "their", "where", "which", "these", "those", "could", "would",
+                    "should", "about", "after", "other", "think", "right", "might", "every",
+                    "still", "never", "under", "while", "world", "great", "first", "place",
+                    "reads", "case", "notes", "scale", "files", "lines", "types", "words",
+                    "means", "makes", "takes", "gives", "shows", "works", "looks", "seems",
+                    "calls", "keeps", "turns", "wants", "needs", "knows", "comes", "check",
+                    "state", "start", "build", "names", "codes", "tests", "texts", "times",
+                    "forms", "lists", "modes", "rules", "views", "pages", "hands", "heads",
+                    "rooms", "homes", "teams", "lives", "sorts", "kinds", "feels", "hears",
+                    "waits", "stops", "holds", "sends", "saves", "loads", "finds", "helps",
+                    "plays", "talks", "walks", "stays", "falls", "picks", "pulls", "drops",
+                    "fills", "moves", "steps", "plans", "parts", "terms", "users", "items",
+                    "order", "value", "error", "level", "field", "table", "class", "model",
+                    "stage", "audio", "voice", "speak", "spoke", "wrong", "clear", "exact",
+                    "clean", "quick", "short", "large", "above", "below", "until", "wrote",
+                }
+
+                def _phon_sub(m: re.Match) -> str:
+                    tok = m.group(0)
+                    tok_low = tok.lower()
+                    if len(tok) < 4 or tok_low in _COMMON_GUARD:
+                        return tok
+                    tpk = phonetic_key(tok)
+                    cands = pkey_map.get(tpk)
+                    if not cands:
+                        return tok
+                    for ct in cands:
+                        if tok == ct:
+                            return tok
+                        if (
+                            tok_low[0] == ct[0].lower()
+                            and abs(len(tok_low) - len(ct)) <= 2
+                            and difflib.SequenceMatcher(None, tok_low, ct.lower()).ratio() >= 0.68
+                        ):
+                            return ct
+                    return tok
+
+                result = re.sub(r'\b[A-Za-z][A-Za-z0-9_]{3,}\b', _phon_sub, result)
 
         return result
 

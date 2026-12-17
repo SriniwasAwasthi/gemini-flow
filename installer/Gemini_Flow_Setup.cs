@@ -150,8 +150,8 @@ namespace GeminiFlowSetup
             this.Controls.Add(chkStartMenu);
 
             chkStartup = new CheckBox();
-            chkStartup.Text = "Start Gemini Flow automatically when Windows starts";
-            chkStartup.Checked = false;
+            chkStartup.Text = "Start Gemini Flow automatically when Windows starts (Recommended)";
+            chkStartup.Checked = true;
             chkStartup.Location = new Point(28, 226);
             chkStartup.AutoSize = true;
             chkStartup.Font = new Font("Segoe UI", 9.5f);
@@ -246,6 +246,16 @@ namespace GeminiFlowSetup
                     if (Directory.Exists(srcRuntime))
                     {
                         CopyDirectory(srcRuntime, Path.Combine(targetDir, "runtime"));
+                    }
+
+                    string srcAssets = Path.Combine(sourceDir, "assets");
+                    if (!Directory.Exists(srcAssets) && Directory.Exists(Path.Combine(sourceDir, "..", "assets")))
+                    {
+                        srcAssets = Path.Combine(sourceDir, "..", "assets");
+                    }
+                    if (Directory.Exists(srcAssets))
+                    {
+                        CopyDirectory(srcAssets, Path.Combine(targetDir, "assets"));
                     }
 
                     UpdateStatus("Configuring application executables and icons...", 85);
@@ -431,7 +441,7 @@ namespace GeminiFlowSetup
                     {
                         key.SetValue("DisplayName", "Gemini Flow (Zero-Truncation AI Voice Assistant)");
                         key.SetValue("DisplayVersion", "2.0.0");
-                        key.SetValue("Publisher", "Sriniwas Awasthi");
+                        key.SetValue("Publisher", "Gemini Flow");
                         key.SetValue("InstallLocation", installDir);
                         key.SetValue("DisplayIcon", Path.Combine(installDir, "app_icon.ico"));
                         key.SetValue("UninstallString", "\"" + uninstScript + "\"");

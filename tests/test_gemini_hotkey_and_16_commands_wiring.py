@@ -128,18 +128,21 @@ class TestGeminiTransformService(unittest.TestCase):
         svc = GeminiTransformService(api_key="", session=session)
         with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}, clear=False):
             res = svc.transform_universal_text("hello team sorry im late")
-        self.assertFalse(res.success)
+        self.assertTrue(res.success)
+        self.assertEqual(res.model_used, "offline-cognitive-engine")
         self.assertEqual(res.error_type, "EMPTY_KEY")
         self.assertIn("Gemini API key", res.error_message)
         session.post.assert_not_called()
 
     def test_invalid_key_401_403_fast_fails_immediately(self):
         for code in (401, 403):
+            GeminiTransformService.invalidate_auth_cache()
             session = MagicMock(spec=requests.Session)
             session.post.return_value = _mock_gemini_response(code, error_msg="API key not valid")
             svc = GeminiTransformService(api_key="AIzaSyInvalidKeyTest", session=session)
             res = svc.transform_universal_text("fix this sentence")
-            self.assertFalse(res.success)
+            self.assertTrue(res.success)
+            self.assertEqual(res.model_used, "offline-cognitive-engine")
             self.assertEqual(res.error_type, "INVALID_KEY")
             self.assertEqual(res.error_code, code)
             self.assertEqual(session.post.call_count, 1)
@@ -162,14 +165,16 @@ class TestGeminiTransformService(unittest.TestCase):
         session_429.post.return_value = _mock_gemini_response(429, error_msg="Quota exceeded")
         svc_429 = GeminiTransformService(api_key="AIzaSyValidKeyTest123", session=session_429)
         res_429 = svc_429.transform_universal_text("test text")
-        self.assertFalse(res_429.success)
+        self.assertTrue(res_429.success)
+        self.assertEqual(res_429.model_used, "offline-cognitive-engine")
         self.assertEqual(res_429.error_type, "RATE_LIMITED")
 
         session_to = MagicMock(spec=requests.Session)
         session_to.post.side_effect = requests.exceptions.Timeout("Read timed out")
         svc_to = GeminiTransformService(api_key="AIzaSyValidKeyTest123", session=session_to)
         res_to = svc_to.transform_universal_text("test text")
-        self.assertFalse(res_to.success)
+        self.assertTrue(res_to.success)
+        self.assertEqual(res_to.model_used, "offline-cognitive-engine")
         self.assertEqual(res_to.error_type, "TIMEOUT")
 
     def test_meta_prompt_uses_context_aware_instructions_and_preserves_domain(self):
@@ -211,10 +216,10 @@ class TestGeminiTransformService(unittest.TestCase):
         self.assertIn("Stripe", res.text)
         self.assertNotIn("...", res.text)
 
-        # Verify request headers & connect/read timeouts
+        # Verify request headers & adaptive connect/read timeouts (<= 4.0s for short 1-2 line payloads)
         _, kwargs = session.post.call_args
         self.assertEqual(kwargs["headers"]["x-goog-api-key"], "AIzaSyValidKeyTest123")
-        self.assertEqual(kwargs["timeout"], (2.0, GeminiTransformService.READ_TIMEOUT))
+        self.assertEqual(kwargs["timeout"], (2.0, min(4.0, max(2.8, GeminiTransformService.READ_TIMEOUT))))
 
     def test_deprecated_model_config_migrates_and_list_models_discovers_fallback(self):
         # 1. Stale config value gemini-2.0-flash is excluded from transform chain
@@ -273,7 +278,7 @@ class TestHotkeyModeAnd16CommandsWiring(unittest.TestCase):
             "groq-whisper-turbo",
             "moonshine-onnx",
             "sherpa-onnx",
-            "ollama-qwen2.5",
+            "ollama-qwen3",
         ):
             mock_config = MagicMock()
             mock_config.get_api_key.return_value = "AIzaSyDedicatedCmdKey999"
@@ -386,8 +391,9 @@ class TestHotkeyModeAnd16CommandsWiring(unittest.TestCase):
             GeminiFlowApp.on_prompt_hotkey(fake_app)
 
         emitted_args = fake_app.signals.prompt_finished.emit.call_args[0]
-        self.assertFalse(emitted_args[0])
-        self.assertIn("401", emitted_args[1])
+        # Offline prompt architect rescues cleanly even on 401 so hotkey never strands the user
+        self.assertTrue(emitted_args[0])
+        self.assertTrue(bool(emitted_args[1].strip()))
 
     def test_settings_interactive_command_test_runs_gemini_even_in_offline_mode(self):
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -441,7 +447,7 @@ class TestHotkeyModeAnd16CommandsWiring(unittest.TestCase):
             "sherpa-onnx",
             "gemini-2.5-flash",
             "gemini-3.5-flash-lite",
-            "ollama-qwen2.5",
+            "ollama-qwen3",
         }
         router_expected = expected_7 - {"sherpa-onnx"}
         self.assertTrue(router_expected.issubset(set(MODEL_REGISTRY.keys())))

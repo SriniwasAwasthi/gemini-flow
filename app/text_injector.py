@@ -525,7 +525,11 @@ class TextInjector:
             # 4. Set clipboard with finalized text
             self._last_injected_text = formatted_text
             if not self._safe_set_clipboard(formatted_text):
-                logger.warning("Could not set primary clipboard text.")
+                logger.warning("Could not set primary clipboard text; aborting paste.")
+                return False
+
+            # Brief yield so target apps (Electron/browsers/Office) observe updated clipboard before Ctrl+V
+            time.sleep(0.012)
 
             # 5. Release any physically held modifier keys
             released = release_held_modifiers()
@@ -641,7 +645,9 @@ class TextInjector:
 
             # 1. Set CF_UNICODETEXT first
             self._last_injected_text = text
-            self._safe_set_clipboard(text)
+            if not self._safe_set_clipboard(text):
+                logger.warning("Could not set primary clipboard text for rich paste; aborting paste.")
+                return False
 
             # 2. Set CF_HTML for rich text applications (Word, Outlook, Google Docs, Notion, Slack)
             if not is_terminal and html:
@@ -664,6 +670,7 @@ class TextInjector:
                 except Exception as html_err:
                     logger.debug(f"CF_HTML clipboard injection note: {html_err}")
 
+            time.sleep(0.012)
             released = release_held_modifiers()
             send_atomic_paste(is_terminal=is_terminal)
             if released:

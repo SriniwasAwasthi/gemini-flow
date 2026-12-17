@@ -273,6 +273,7 @@ class FloatingHUD(QWidget):
     mic_clicked = pyqtSignal()
     cancel_clicked = pyqtSignal()
     send_clicked = pyqtSignal()
+    uncertain_fix_applied = pyqtSignal(str, str)  # (spoken_span, replacement)
 
     STATE_LISTENING = "listening"
     STATE_PROCESSING = "processing"
@@ -300,6 +301,7 @@ class FloatingHUD(QWidget):
         self._is_dragging = False
         self._pressed_btn: Optional[str] = None
         self._hovered_btn: Optional[str] = None
+        self._last_context_menu_ts: float = 0.0
 
         # Current outer window pill dimensions (updated cleanly on state transitions)
         self._win_pill_w = int(SIZE_IDLE[0])
@@ -364,6 +366,12 @@ class FloatingHUD(QWidget):
         self._rect_cancel = QRectF()
         self._rect_action = QRectF()
         self._rect_pill = QRectF()
+        self._rect_fix_chip = QRectF()
+
+        # Interactive uncertain-span review state (Step 5)
+        self._uncertain_spans: List[str] = []
+        self._uncertain_full_text: str = ""
+        self._uncertain_suggestions: dict = {}
 
         # Compatibility shim
         self.wave_widget = AudioWaveWidget(self)
@@ -650,7 +658,7 @@ class FloatingHUD(QWidget):
             self._status_opacity.animate_to(1.0, duration=0.20, delay=0.06)
 
             self.show()
-            timeout_ms = 1600 if len(disp) > 16 else 1200
+            timeout_ms = 4200 if self._uncertain_spans else (1600 if len(disp) > 16 else 1200)
             self.hide_timer.start(timeout_ms)
 
         elif state in (self.STATE_ERROR, self.STATE_CANCELLED, self.STATE_OFFLINE):
@@ -695,6 +703,9 @@ class FloatingHUD(QWidget):
         self.current_state = self.STATE_IDLE
         self.current_message = ""
         self.current_border_color = "rgba(129, 140, 248, 0.55)"
+        self._rect_fix_chip = QRectF()
+        self._uncertain_spans = []
+        self._uncertain_suggestions = {}
 
         self._cancel_opacity.animate_to(0.0, duration=0.16, ease="ease_in")
         self._cancel_scale.set_target(0.6, stiffness=420.0, damping=30.0)
@@ -721,7 +732,7 @@ class FloatingHUD(QWidget):
         self._y_breathe_t = 0.0
 
     def _measure_text_pill_width(self, text: str, extra: int = 58) -> int:
-        font = QFont("Segoe UI", 9, QFont.Weight.DemiBold)
+        font = QFont("Century", 9, QFont.Weight.DemiBold)
         fm = QFontMetrics(font)
         return min(340, fm.horizontalAdvance(text) + extra)
 
@@ -831,6 +842,13 @@ class FloatingHUD(QWidget):
     # Mouse Drag, Interactive Button Clicks & Right-Click Context Menu
     # -------------------------------------------------------------------------
     def _hit_test_button(self, pos: QPointF) -> Optional[str]:
+        if (
+            self._uncertain_spans
+            and self.current_state in (self.STATE_PASTED, self.STATE_COPIED, self.STATE_OFFLINE)
+            and not self._rect_fix_chip.isEmpty()
+            and self._rect_fix_chip.adjusted(-4, -4, 4, 4).contains(pos)
+        ):
+            return "fix_chip"
         if self._mic_opacity.value > 0.4 and self._rect_mic.contains(pos):
             return "mic"
         if self._cancel_opacity.value > 0.4 and self._rect_cancel.contains(pos):
@@ -857,9 +875,12 @@ class FloatingHUD(QWidget):
             return
 
         if event.button() == Qt.MouseButton.RightButton:
-            self._drag_start_pos = event.globalPosition().toPoint()
-            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            pos = event.position()
+            if not self._rect_pill.adjusted(-10, -10, 10, 10).contains(pos):
+                event.ignore()
+                return
             self._is_dragging = False
+            self._drag_start_pos = None
             event.accept()
             return
 
@@ -931,7 +952,69 @@ class FloatingHUD(QWidget):
             self.update()
         super().leaveEvent(event)
 
+    def set_uncertain_review(
+        self,
+        spans: List[str],
+        full_text: str = "",
+        suggestions: Optional[dict] = None,
+    ):
+        """Stores uncertain spans & phonetic suggestions for interactive 1-click HUD fixing."""
+        self._uncertain_spans = [str(s).strip() for s in (spans or []) if str(s).strip()][:5]
+        self._uncertain_full_text = str(full_text or "")
+        self._uncertain_suggestions = dict(suggestions or {})
+
+    def apply_uncertain_fix(self, old_span: str, replacement: str):
+        """Applies a user-selected replacement for an uncertain span and notifies listeners."""
+        old_s = str(old_span or "").strip()
+        new_s = str(replacement or "").strip()
+        if not old_s or not new_s:
+            return
+        if old_s in self._uncertain_spans:
+            self._uncertain_spans = [s for s in self._uncertain_spans if s != old_s]
+        self._rect_fix_chip = QRectF()
+        self.uncertain_fix_applied.emit(old_s, new_s)
+
+    def _show_uncertain_fix_menu(self):
+        """Displays a quick fix menu for the active uncertain span with phonetic suggestions."""
+        if not self._uncertain_spans:
+            return
+        self.hide_timer.stop()
+        target_span = self._uncertain_spans[0]
+        cands = list(self._uncertain_suggestions.get(target_span) or [])
+
+        menu = QMenu(self)
+        title_act = menu.addAction(f"Fix '{target_span}':")
+        title_act.setEnabled(False)
+        menu.addSeparator()
+
+        for cand in cands:
+            act = menu.addAction(f"Replace with '{cand}'")
+            act.triggered.connect(lambda _chk=False, s=target_span, c=cand: self.apply_uncertain_fix(s, c))
+
+        custom_act = menu.addAction("Custom replacement...")
+
+        def _prompt_custom():
+            from PyQt6.QtWidgets import QInputDialog
+            val, ok = QInputDialog.getText(
+                self,
+                "Correct Uncertain Word",
+                f"Replace '{target_span}' with (teaches AutoLearner):",
+                text=cands[0] if cands else target_span,
+            )
+            if ok and val and val.strip():
+                self.apply_uncertain_fix(target_span, val.strip())
+
+        custom_act.triggered.connect(_prompt_custom)
+        dismiss_act = menu.addAction("Dismiss")
+        dismiss_act.triggered.connect(lambda _chk=False: self.set_uncertain_review([], ""))
+
+        popup_pt = self.mapToGlobal(QPoint(int(self._rect_pill.left()), int(self._rect_pill.top() - 8)))
+        menu.exec(popup_pt)
+
     def _dispatch_button_click(self, btn: str):
+        if btn == "fix_chip":
+            self._show_uncertain_fix_menu()
+            return
         if btn == "mic":
             self.mic_clicked.emit()
         elif btn == "cancel":
@@ -943,103 +1026,28 @@ class FloatingHUD(QWidget):
                 self.cancel_clicked.emit()
 
     def contextMenuEvent(self, event):
-        self._show_context_menu(event.globalPos())
+        # Primary trigger is mouseReleaseEvent(RightButton); fallback here if Qt
+        # dispatches contextMenuEvent directly without mouseReleaseEvent.
+        if time.monotonic() - getattr(self, "_last_context_menu_ts", 0.0) > 0.18:
+            self._show_context_menu(event.globalPos())
         event.accept()
 
     def _show_context_menu(self, global_pos: QPoint):
-        """Sleek dark-glass context menu for repositioning and Liquid Voice options."""
-        menu = QMenu(self)
-        menu.setStyleSheet("""
-            QMenu {
-                background-color: #0F172A;
-                color: #F8FAFC;
-                border: 1px solid #334155;
-                border-radius: 8px;
-                padding: 6px;
-                font-family: 'Segoe UI', sans-serif;
-                font-size: 13px;
-            }
-            QMenu::item {
-                padding: 8px 18px 8px 12px;
-                border-radius: 5px;
-            }
-            QMenu::item:selected {
-                background-color: #6366F1;
-                color: #FFFFFF;
-            }
-            QMenu::separator {
-                height: 1px;
-                background: #334155;
-                margin: 4px 6px;
-            }
-        """)
-        action_move = menu.addAction("✥ Move HUD (Drag to reposition)")
-        action_reset = menu.addAction("🔄 Reset Position to Bottom-Center")
-        menu.addSeparator()
-
-        is_whisper = bool(self.config.get("whisper_mode", False) or self.config.get("whisper_mode_enabled", False)) if self.config else False
-        action_whisper = menu.addAction(
-            "🤫 Whisper Mode (Active - 3.5x Gain)" if is_whisper else "🤫 Whisper Mode (Off)"
-        )
-
-        is_vision = bool(self.config.get("vision_guided_enabled", False)) if self.config else False
-        action_vision = menu.addAction(
-            "👁️ Vision-Guided Voice (Active)" if is_vision else "👁️ Vision-Guided Voice (Off)"
-        )
-
-        is_auto_hide = self._is_auto_hide_enabled()
-        action_autohide = menu.addAction(
-            "💧 Always Show Idle Glass Drop" if is_auto_hide else "🙈 Auto-Hide When Idle"
-        )
-
-        is_dark = self._dark_tween._target >= 0.5
-        action_theme = menu.addAction(
-            "☀️ Switch Glass to Light Mode" if is_dark else "🌙 Switch Glass to Dark Mode"
-        )
-
-        chosen = menu.exec(global_pos)
-        if chosen == action_move:
-            self.setCursor(Qt.CursorShape.SizeAllCursor)
-            self.show_state(self.STATE_PROCESSING, "Drag to Place...")
-        elif chosen == action_reset:
-            if self.config:
-                self.config.set("hud_custom_x", None)
-                self.config.set("hud_custom_y", None)
-                self.config.set("hud_position", "bottom_center")
-            self.reposition(force_default=True)
-            logger.info("Liquid HUD position reset to default bottom-center.")
-        elif chosen == action_whisper and self.config:
-            new_val = not is_whisper
-            self.config.set("whisper_mode", new_val)
-            self.config.set("whisper_mode_enabled", new_val)
-            if self.audio_recorder:
-                self.audio_recorder.whisper_mode = new_val
-            self.show_state(self.STATE_READY, "Whisper Mode ON" if new_val else "Whisper Mode OFF")
-        elif chosen == action_vision and self.config:
-            new_val = not is_vision
-            self.config.set("vision_guided_enabled", new_val)
+        """Show the luxurious glassmorphic HUD Command Popover."""
+        self._last_context_menu_ts = time.monotonic()
+        if getattr(self, "_command_popover", None) is not None:
             try:
-                from app.intelligence.vision_engine import VisionEngine
-                VisionEngine.set_enabled(new_val)
-                VisionEngine.set_vision_mode(new_val)
+                self._command_popover.close()
+                self._command_popover.deleteLater()
             except Exception:
                 pass
-            self.show_state(self.STATE_READY, "Vision Voice ON" if new_val else "Vision Voice OFF")
-        elif chosen == action_autohide and self.config:
-            new_val = not is_auto_hide
-            self.config.set("hud_auto_hide_idle", new_val)
-            if new_val and self.current_state == self.STATE_IDLE:
-                self.hide()
-            elif not new_val:
-                self.show()
-                self._start_anim_loop()
-        elif chosen == action_theme:
-            new_theme = "light" if is_dark else "dark"
-            if self.config:
-                self.config.set("theme_mode", new_theme)
-            self.set_theme(new_theme)
+            self._command_popover = None
 
-    # -------------------------------------------------------------------------
+        popover = _HUDCommandPopover(self)
+        self._command_popover = popover
+        popover.popup_at(global_pos)
+
+
     # Liquid Glass Paint Engine (Ported from LiquidVoice WebGL Shader)
     # -------------------------------------------------------------------------
     def paintEvent(self, event):
@@ -1152,11 +1160,14 @@ class FloatingHUD(QWidget):
 
         painter.restore()
 
-        # 9. Outer 1px Specular Hairline
-        hairline_alpha = int(round(255 * _lerp(0.32, 0.22, dark)))
+        # 9. Outer 1px Specular Hairline + Top-Arc Luxury Rim Sheen
+        hairline_alpha = int(round(255 * _lerp(0.36, 0.26, dark)))
         painter.setPen(QPen(QColor(255, 255, 255, hairline_alpha), 1.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), max(1.0, radius - 0.5), max(1.0, radius - 0.5))
+
+        # 10. Vision-Guided Voice state is shown in the right-click menu;
+        # avoid drawing an overlapping corner badge on top of the HUD mic/action buttons.
 
     def _state_accent_color(self) -> QColor:
         if self.current_state == self.STATE_LISTENING:
@@ -1259,7 +1270,7 @@ class FloatingHUD(QWidget):
         margin_x = 38.0 if btns_visible else 16.0
         avail_w = max(40.0, rect.width() - margin_x * 2.0)
 
-        font = QFont("Segoe UI", 9, QFont.Weight.DemiBold)
+        font = QFont("Century", 9, QFont.Weight.DemiBold)
         fm = QFontMetrics(font)
         elided_msg = fm.elidedText(self.current_message, Qt.TextElideMode.ElideRight, int(max(20.0, avail_w - 20.0))) if has_msg else ""
         msg_w = fm.horizontalAdvance(elided_msg) if has_msg else 0.0
@@ -1321,7 +1332,21 @@ class FloatingHUD(QWidget):
             text_c.setAlpha(int(235 * op))
             painter.setPen(text_c)
             text_rect = QRectF(icon_x + 12.0, cy - 11.0, max(20.0, msg_w + 4.0), 22.0)
+            if self._uncertain_spans and self.current_state in (self.STATE_PASTED, self.STATE_COPIED, self.STATE_OFFLINE):
+                self._rect_fix_chip = text_rect
+                chip_bg = QColor(245, 158, 11, int(48 * op)) if self._hovered_btn == "fix_chip" else QColor(245, 158, 11, int(28 * op))
+                painter.save()
+                painter.setBrush(QBrush(chip_bg))
+                painter.setPen(QPen(QColor(245, 158, 11, int(130 * op)), 0.9))
+                painter.drawRoundedRect(text_rect.adjusted(-3, 0, 3, 0), 6.0, 6.0)
+                painter.restore()
+            else:
+                self._rect_fix_chip = QRectF()
             painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided_msg)
+        elif self._uncertain_spans and self.current_state in (self.STATE_PASTED, self.STATE_COPIED, self.STATE_OFFLINE):
+            self._rect_fix_chip = rect
+        else:
+            self._rect_fix_chip = QRectF()
 
     def _paint_button_hover(self, painter: QPainter, btn_rect: QRectF, name: str, op: float, dark: float):
         if self._hovered_btn != name and self._pressed_btn != name:
@@ -1422,3 +1447,624 @@ class FloatingHUD(QWidget):
 
         painter.drawPath(path)
         painter.restore()
+
+
+class _HUDCommandPopover(QWidget):
+    """
+    Luxurious glassmorphic command popover for the Liquid Voice Floating HUD.
+    Uses a standalone frameless Tool window + QApplication outside-click filter
+    so right-clicking a WindowDoesNotAcceptFocus HUD works 100% reliably on Windows.
+    """
+
+    POPUP_W = 332
+    SHADOW_PAD = 16
+    CORNER_R = 18.0
+
+    def __init__(self, hud: "FloatingHUD"):
+        super().__init__(
+            None,
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint,
+        )
+        self.hud = hud
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.setMouseTracking(True)
+        self._hover_id: Optional[str] = None
+        self._pressed_id: Optional[str] = None
+        self._hit_rects: List[Tuple[str, QRectF]] = []
+        self._app_filter_installed = False
+        self._opened_at: float = 0.0
+
+        self._header_h = 48
+        self._quick_h = 42
+        self._row_h = 52
+        self._footer_h = 22
+        self._pad_x = 16
+        self._gap_y = 7
+        content_h = (
+            14
+            + self._header_h
+            + 10
+            + self._quick_h
+            + 12
+            + (4 * self._row_h)
+            + (3 * self._gap_y)
+            + 10
+            + self._footer_h
+            + 10
+        )
+        self.resize(self.POPUP_W + 2 * self.SHADOW_PAD, content_h + 2 * self.SHADOW_PAD)
+
+    def _install_outside_filter(self):
+        app = QApplication.instance()
+        if app and not self._app_filter_installed:
+            app.installEventFilter(self)
+            self._app_filter_installed = True
+
+    def _remove_outside_filter(self):
+        app = QApplication.instance()
+        if app and self._app_filter_installed:
+            try:
+                app.removeEventFilter(self)
+            except Exception:
+                pass
+            self._app_filter_installed = False
+
+    def eventFilter(self, obj, event):
+        from PyQt6.QtCore import QEvent
+        if event.type() == QEvent.Type.MouseButtonPress and self.isVisible():
+            try:
+                gpos = event.globalPosition().toPoint()
+                if not self.geometry().contains(gpos):
+                    self.close()
+            except Exception:
+                pass
+        elif event.type() == QEvent.Type.ApplicationDeactivate and self.isVisible():
+            # Grace period prevents immediate self-dismissal when Windows delays foreground activation
+            if time.monotonic() - self._opened_at > 0.35:
+                self.close()
+        return super().eventFilter(obj, event)
+
+    def closeEvent(self, event):
+        self._remove_outside_filter()
+        if getattr(self.hud, "_command_popover", None) is self:
+            self.hud._command_popover = None
+        super().closeEvent(event)
+
+    def _is_dark(self) -> bool:
+        return self.hud._dark_tween._target >= 0.5
+
+    def _get_states(self) -> dict:
+        cfg = self.hud.config
+        is_whisper = bool(
+            cfg.get("whisper_mode", False) or cfg.get("whisper_mode_enabled", False)
+        ) if cfg else False
+        is_vision = bool(cfg.get("vision_guided_enabled", False)) if cfg else False
+        is_auto_hide = self.hud._is_auto_hide_enabled()
+        is_dark = self._is_dark()
+        return {
+            "whisper": is_whisper,
+            "vision": is_vision,
+            "autohide": is_auto_hide,
+            "dark": is_dark,
+        }
+
+    def popup_at(self, global_pos: QPoint):
+        """Position cleanly near global_pos, clamped to the active screen's work area."""
+        screen = QApplication.screenAt(global_pos) or QApplication.primaryScreen()
+        avail = screen.availableGeometry() if screen else QRectF(0, 0, 1920, 1080).toRect()
+
+        w, h = self.width(), self.height()
+        # Prefer opening above the HUD if near bottom of screen, otherwise below
+        x = global_pos.x() - w // 2
+        if global_pos.y() - h + self.SHADOW_PAD >= avail.top():
+            y = global_pos.y() - h + self.SHADOW_PAD - 6
+        else:
+            y = global_pos.y() - self.SHADOW_PAD + 8
+
+        x = max(avail.left() + 6, min(x, avail.right() - w - 6))
+        y = max(avail.top() + 6, min(y, avail.bottom() - h - 6))
+        self.move(x, y)
+        self._opened_at = time.monotonic()
+        self._install_outside_filter()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        try:
+            import ctypes
+            ctypes.windll.user32.SetForegroundWindow(int(self.winId()))
+        except Exception:
+            pass
+
+    def _hit_test(self, pos: QPointF) -> Optional[str]:
+        for item_id, rect in self._hit_rects:
+            if rect.contains(pos):
+                return item_id
+        return None
+
+    def mouseMoveEvent(self, event):
+        hid = self._hit_test(event.position())
+        if hid != self._hover_id:
+            self._hover_id = hid
+            self.setCursor(
+                Qt.CursorShape.PointingHandCursor if hid else Qt.CursorShape.ArrowCursor
+            )
+            self.update()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        if self._hover_id is not None:
+            self._hover_id = None
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pressed_id = self._hit_test(event.position())
+            if self._pressed_id:
+                self.update()
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            released_id = self._hit_test(event.position())
+            target = self._pressed_id
+            self._pressed_id = None
+            self.update()
+            if target and target == released_id:
+                self._activate(target)
+                event.accept()
+                return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _activate(self, item_id: str):
+        cfg = self.hud.config
+        st = self._get_states()
+
+        if item_id == "move":
+            self.close()
+            self.hud.setCursor(Qt.CursorShape.SizeAllCursor)
+            self.hud.show_state(self.hud.STATE_PROCESSING, "Drag to Place...")
+        elif item_id == "reset":
+            self.close()
+            if cfg:
+                cfg.set("hud_custom_x", None)
+                cfg.set("hud_custom_y", None)
+                cfg.set("hud_position", "bottom_center")
+            self.hud.reposition(force_default=True)
+            logger.info("Liquid HUD position reset to default bottom-center.")
+        elif item_id == "whisper" and cfg:
+            new_val = not st["whisper"]
+            cfg.set("whisper_mode", new_val)
+            cfg.set("whisper_mode_enabled", new_val)
+            if self.hud.audio_recorder:
+                self.hud.audio_recorder.whisper_mode = new_val
+                if getattr(self.hud.audio_recorder, "_noise_suppressor", None) is not None:
+                    self.hud.audio_recorder._noise_suppressor.whisper_mode = new_val
+            self.hud.show_state(
+                self.hud.STATE_READY, "Whisper Mode ON" if new_val else "Whisper Mode OFF"
+            )
+            self.update()
+        elif item_id == "vision" and cfg:
+            new_val = not st["vision"]
+            cfg.set("vision_guided_enabled", new_val)
+            try:
+                from app.intelligence.vision_engine import VisionEngine
+                VisionEngine.set_enabled(new_val)
+                VisionEngine.set_vision_mode(new_val)
+            except Exception:
+                pass
+            self.hud.show_state(
+                self.hud.STATE_READY, "Vision Voice ON" if new_val else "Vision Voice OFF"
+            )
+            self.hud.update()
+            self.update()
+        elif item_id == "settings":
+            self.close()
+            if getattr(self.hud, "main_app", None) and hasattr(self.hud.main_app, "open_settings"):
+                self.hud.main_app.open_settings()
+        elif item_id == "autohide" and cfg:
+            new_val = not st["autohide"]
+            cfg.set("hud_auto_hide_idle", new_val)
+            if new_val and self.hud.current_state == self.hud.STATE_IDLE:
+                self.hud.hide()
+            elif not new_val:
+                self.hud.show()
+                self.hud._start_anim_loop()
+            self.update()
+        elif item_id == "theme":
+            new_theme = "light" if st["dark"] else "dark"
+            if cfg:
+                cfg.set("theme_mode", new_theme)
+            self.hud.set_theme(new_theme)
+            self.update()
+
+    # ------------------------------------------------------------------
+    # Custom Vector Iconography & Switch Painters
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _draw_pill_switch(painter: QPainter, rect: QRectF, active: bool, accent: QColor, is_dark: bool):
+        r = rect.height() / 2.0
+        if active:
+            track_col = QColor(accent.red(), accent.green(), accent.blue(), 220)
+            border_col = QColor(255, 255, 255, 65)
+        else:
+            track_col = QColor(51, 65, 85, 180) if is_dark else QColor(203, 213, 225, 220)
+            border_col = QColor(255, 255, 255, 28) if is_dark else QColor(15, 23, 42, 24)
+
+        painter.setBrush(QBrush(track_col))
+        painter.setPen(QPen(border_col, 1.0))
+        painter.drawRoundedRect(rect, r, r)
+
+        knob_d = rect.height() - 4.0
+        knob_x = (rect.right() - knob_d - 2.0) if active else (rect.left() + 2.0)
+        knob_rect = QRectF(knob_x, rect.top() + 2.0, knob_d, knob_d)
+        painter.setBrush(QBrush(QColor(255, 255, 255)))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(knob_rect)
+
+    @staticmethod
+    def _draw_vector_icon(painter: QPainter, kind: str, center: QPointF, color: QColor):
+        painter.save()
+        pen = QPen(color, 1.65, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        cx, cy = center.x(), center.y()
+
+        if kind == "move":
+            # 4-way crosshair arrows
+            painter.drawLine(QPointF(cx - 5.5, cy), QPointF(cx + 5.5, cy))
+            painter.drawLine(QPointF(cx, cy - 5.5), QPointF(cx, cy + 5.5))
+            for dx, dy in [(-5.5, 0), (5.5, 0)]:
+                s = 1 if dx < 0 else -1
+                painter.drawLine(QPointF(cx + dx, cy), QPointF(cx + dx + 2.2 * s, cy - 2.0))
+                painter.drawLine(QPointF(cx + dx, cy), QPointF(cx + dx + 2.2 * s, cy + 2.0))
+            for dx, dy in [(0, -5.5), (0, 5.5)]:
+                s = 1 if dy < 0 else -1
+                painter.drawLine(QPointF(cx, cy + dy), QPointF(cx - 2.0, cy + dy + 2.2 * s))
+                painter.drawLine(QPointF(cx, cy + dy), QPointF(cx + 2.0, cy + dy + 2.2 * s))
+        elif kind == "reset":
+            # Target / dock-to-bottom-center icon
+            painter.drawRoundedRect(QRectF(cx - 6.0, cy - 5.0, 12.0, 10.0), 2.5, 2.5)
+            painter.setBrush(QBrush(color))
+            painter.drawRoundedRect(QRectF(cx - 3.2, cy + 1.5, 6.4, 1.8), 0.9, 0.9)
+        elif kind == "whisper":
+            # Acoustic wave bars
+            heights = [3.2, 6.2, 4.4, 5.4]
+            xs = [-4.5, -1.5, 1.5, 4.5]
+            for x_off, h in zip(xs, heights):
+                painter.drawLine(QPointF(cx + x_off, cy - h), QPointF(cx + x_off, cy + h))
+        elif kind == "vision":
+            # Precision optical aperture / eye
+            path = QPainterPath()
+            path.moveTo(cx - 7.0, cy)
+            path.quadTo(cx, cy - 5.8, cx + 7.0, cy)
+            path.quadTo(cx, cy + 5.8, cx - 7.0, cy)
+            painter.drawPath(path)
+            painter.drawEllipse(QPointF(cx, cy), 2.4, 2.4)
+        elif kind == "autohide":
+            # Glass droplet
+            path = QPainterPath()
+            path.moveTo(cx, cy - 6.0)
+            path.cubicTo(cx + 5.0, cy - 0.5, cx + 5.0, cy + 5.5, cx, cy + 5.5)
+            path.cubicTo(cx - 5.0, cy + 5.5, cx - 5.0, cy - 0.5, cx, cy - 6.0)
+            painter.drawPath(path)
+        elif kind == "theme":
+            # Crescent / sun ring
+            painter.drawEllipse(QPointF(cx, cy), 4.2, 4.2)
+            for ang in range(0, 360, 45):
+                rad = math.radians(ang)
+                painter.drawLine(
+                    QPointF(cx + 5.8 * math.cos(rad), cy + 5.8 * math.sin(rad)),
+                    QPointF(cx + 6.9 * math.cos(rad), cy + 6.9 * math.sin(rad)),
+                )
+
+        painter.restore()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+
+        self._hit_rects.clear()
+        st = self._get_states()
+        is_dark = st["dark"]
+
+        panel = QRectF(
+            self.SHADOW_PAD,
+            self.SHADOW_PAD,
+            self.width() - 2 * self.SHADOW_PAD,
+            self.height() - 2 * self.SHADOW_PAD,
+        )
+
+        # 1. Soft multi-layered drop shadow
+        for i in range(4):
+            expand = (4 - i) * 2.5
+            alpha = 18 + i * 10 if is_dark else 8 + i * 5
+            s_rect = panel.adjusted(-expand, -expand + 3.0, expand, expand + 3.0)
+            painter.setBrush(QBrush(QColor(2, 6, 23, alpha)))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(s_rect, self.CORNER_R + expand * 0.4, self.CORNER_R + expand * 0.4)
+
+        # 2. Frosted Glass Body + Multi-Stop Luxury Gradient & Top Specular Sheen
+        body_grad = QLinearGradient(panel.topLeft(), panel.bottomRight())
+        if is_dark:
+            body_grad.setColorAt(0.0, QColor(17, 24, 39, 250))
+            body_grad.setColorAt(0.5, QColor(12, 18, 34, 250))
+            body_grad.setColorAt(1.0, QColor(7, 11, 22, 252))
+        else:
+            body_grad.setColorAt(0.0, QColor(255, 255, 255, 252))
+            body_grad.setColorAt(0.55, QColor(248, 250, 252, 250))
+            body_grad.setColorAt(1.0, QColor(238, 242, 248, 248))
+
+        painter.setBrush(QBrush(body_grad))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(panel, self.CORNER_R, self.CORNER_R)
+
+        # Top-edge luminous specular sheen
+        sheen_grad = QLinearGradient(panel.left() + 24, panel.top(), panel.right() - 24, panel.top())
+        sheen_grad.setColorAt(0.0, QColor(255, 255, 255, 0))
+        sheen_grad.setColorAt(0.5, QColor(255, 255, 255, 115 if is_dark else 235))
+        sheen_grad.setColorAt(1.0, QColor(255, 255, 255, 0))
+        painter.setPen(QPen(QBrush(sheen_grad), 1.2))
+        painter.drawLine(
+            QPointF(panel.left() + self.CORNER_R, panel.top() + 1.0),
+            QPointF(panel.right() - self.CORNER_R, panel.top() + 1.0),
+        )
+
+        # Ambient top-left glow
+        glow = QRadialGradient(QPointF(panel.left() + 60, panel.top() + 20), 170.0)
+        glow.setColorAt(0.0, QColor(99, 102, 241, 34 if is_dark else 20))
+        glow.setColorAt(1.0, QColor(99, 102, 241, 0))
+        painter.setBrush(QBrush(glow))
+        painter.drawRoundedRect(panel, self.CORNER_R, self.CORNER_R)
+
+        # Specular hairline border
+        rim_grad = QLinearGradient(panel.topLeft(), panel.bottomRight())
+        if is_dark:
+            rim_grad.setColorAt(0.0, QColor(255, 255, 255, 72))
+            rim_grad.setColorAt(0.5, QColor(148, 163, 184, 34))
+            rim_grad.setColorAt(1.0, QColor(99, 102, 241, 68))
+        else:
+            rim_grad.setColorAt(0.0, QColor(255, 255, 255, 220))
+            rim_grad.setColorAt(1.0, QColor(148, 163, 184, 110))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QBrush(rim_grad), 1.15))
+        painter.drawRoundedRect(panel, self.CORNER_R, self.CORNER_R)
+
+        text_primary = QColor(248, 250, 252) if is_dark else QColor(15, 23, 42)
+        text_muted = QColor(148, 163, 184) if is_dark else QColor(100, 116, 139)
+        divider_col = QColor(255, 255, 255, 20) if is_dark else QColor(15, 23, 42, 18)
+
+        x0 = panel.left() + self._pad_x
+        cw = panel.width() - 2 * self._pad_x
+        y = panel.top() + 12
+
+        # 3. Branded Header Bar
+        header_rect = QRectF(x0, y, cw, self._header_h)
+        dot_color = QColor(16, 185, 129) if st["vision"] or st["whisper"] else QColor(99, 102, 241)
+        painter.setBrush(QBrush(QColor(dot_color.red(), dot_color.green(), dot_color.blue(), 60)))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(QPointF(x0 + 8, y + 14), 6.5, 6.5)
+        painter.setBrush(QBrush(dot_color))
+        painter.drawEllipse(QPointF(x0 + 8, y + 14), 3.2, 3.2)
+
+        f_title = QFont("Bell MT", 10, QFont.Weight.DemiBold)
+        f_title.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.1)
+        painter.setFont(f_title)
+        painter.setPen(text_primary)
+        painter.drawText(
+            QRectF(x0 + 21, y + 4, cw - 110, 20),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            "GEMINI FLOW",
+        )
+
+        f_sub = QFont("Times New Roman", 8)
+        painter.setFont(f_sub)
+        painter.setPen(text_muted)
+        painter.drawText(
+            QRectF(x0 + 21, y + 22, cw - 110, 16),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            "Liquid HUD Control",
+        )
+
+        # Settings quick-action pill + Theme status pill on right of header
+        settings_rect = QRectF(header_rect.right() - 144, y + 8, 58, 22)
+        self._hit_rects.append(("settings", settings_rect))
+        s_hov = self._hover_id == "settings"
+        painter.setBrush(QBrush(QColor(255, 255, 255, 24 if s_hov else 12) if is_dark else QColor(15, 23, 42, 18 if s_hov else 8)))
+        painter.setPen(QPen(QColor(148, 163, 184, 95 if s_hov else 45), 1.0))
+        painter.drawRoundedRect(settings_rect, 11.0, 11.0)
+        f_badge = QFont("Century", 7, QFont.Weight.Bold)
+        f_badge.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.7)
+        painter.setFont(f_badge)
+        painter.setPen(text_primary if s_hov else text_muted)
+        painter.drawText(settings_rect, Qt.AlignmentFlag.AlignCenter, "SETTINGS")
+
+        badge_rect = QRectF(header_rect.right() - 80, y + 8, 80, 22)
+        painter.setBrush(QBrush(QColor(99, 102, 241, 34 if is_dark else 24)))
+        painter.setPen(QPen(QColor(129, 140, 248, 85), 1.0))
+        painter.drawRoundedRect(badge_rect, 11.0, 11.0)
+        painter.setFont(f_badge)
+        painter.setPen(QColor(165, 180, 252) if is_dark else QColor(79, 70, 229))
+        painter.drawText(
+            badge_rect,
+            Qt.AlignmentFlag.AlignCenter,
+            "DARK GLASS" if is_dark else "LIGHT GLASS",
+        )
+
+        y += self._header_h + 2
+        painter.setPen(QPen(divider_col, 1.0))
+        painter.drawLine(QPointF(x0, y), QPointF(x0 + cw, y))
+        y += 8
+
+        # 4. Quick-Position Row (Reset Center)
+        quick_items = [
+            ("reset", "reset", "Reset Center", QRectF(x0, y, cw, self._quick_h)),
+        ]
+        f_btn = QFont("Century", 9, QFont.Weight.DemiBold)
+        for item_id, icon_kind, label, r in quick_items:
+            self._hit_rects.append((item_id, r))
+            hovered = self._hover_id == item_id
+            pressed = self._pressed_id == item_id
+            if pressed:
+                bg = QColor(99, 102, 241, 75 if is_dark else 45)
+            elif hovered:
+                bg = QColor(255, 255, 255, 22) if is_dark else QColor(15, 23, 42, 16)
+            else:
+                bg = QColor(255, 255, 255, 11) if is_dark else QColor(15, 23, 42, 8)
+            bd = QColor(129, 140, 248, 120) if hovered else divider_col
+            painter.setBrush(QBrush(bg))
+            painter.setPen(QPen(bd, 1.0))
+            painter.drawRoundedRect(r, 10.0, 10.0)
+
+            icon_col = QColor(165, 180, 252) if hovered else text_muted
+            self._draw_vector_icon(painter, icon_kind, QPointF(r.left() + 20, r.center().y()), icon_col)
+            painter.setFont(f_btn)
+            painter.setPen(text_primary)
+            painter.drawText(
+                QRectF(r.left() + 34, r.top(), r.width() - 40, r.height()),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                label,
+            )
+
+        y += self._quick_h + 10
+
+        # 5. Interactive Luxury Toggle Rows
+        rows = [
+            (
+                "whisper",
+                "whisper",
+                "Whisper Mode",
+                "3.5× acoustic pre-amp gain" if st["whisper"] else "Standard microphone gain",
+                st["whisper"],
+                QColor(16, 185, 129),  # Emerald
+            ),
+            (
+                "vision",
+                "vision",
+                "Vision-Guided Voice",
+                "Active window context · Gemini" if st["vision"] else "Screen context disabled",
+                st["vision"],
+                QColor(99, 102, 241),  # Indigo
+            ),
+            (
+                "autohide",
+                "autohide",
+                "Auto-Hide When Idle",
+                "Hides drop when inactive" if st["autohide"] else "Always show idle glass drop",
+                st["autohide"],
+                QColor(56, 189, 248),  # Sky cyan
+            ),
+            (
+                "theme",
+                "theme",
+                "Light Glass Mode",
+                "Switch to Dark Glass" if not st["dark"] else "Switch to Light Glass",
+                not st["dark"],
+                QColor(245, 158, 11),  # Amber
+            ),
+        ]
+
+        f_row_title = QFont("Century", 9, QFont.Weight.DemiBold)
+        f_row_sub = QFont("Times New Roman", 8)
+
+        for idx, (item_id, icon_kind, title, subtitle, is_on, accent) in enumerate(rows):
+            r = QRectF(x0, y, cw, self._row_h)
+            self._hit_rects.append((item_id, r))
+            hovered = self._hover_id == item_id
+            pressed = self._pressed_id == item_id
+
+            if pressed:
+                row_bg = QColor(accent.red(), accent.green(), accent.blue(), 42)
+            elif hovered:
+                row_bg = QColor(255, 255, 255, 18) if is_dark else QColor(15, 23, 42, 14)
+            elif is_on:
+                row_bg = QColor(accent.red(), accent.green(), accent.blue(), 20 if is_dark else 16)
+            else:
+                row_bg = QColor(255, 255, 255, 6) if is_dark else QColor(15, 23, 42, 5)
+
+            row_bd = (
+                QColor(accent.red(), accent.green(), accent.blue(), 110)
+                if (hovered or is_on)
+                else divider_col
+            )
+            painter.setBrush(QBrush(row_bg))
+            painter.setPen(QPen(row_bd, 1.0))
+            painter.drawRoundedRect(r, 11.0, 11.0)
+
+            # Icon badge circle
+            icon_box = QRectF(r.left() + 10, r.center().y() - 14, 28, 28)
+            box_bg = (
+                QColor(accent.red(), accent.green(), accent.blue(), 40)
+                if is_on
+                else (QColor(255, 255, 255, 12) if is_dark else QColor(15, 23, 42, 10))
+            )
+            painter.setBrush(QBrush(box_bg))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(icon_box, 8.0, 8.0)
+            self._draw_vector_icon(
+                painter,
+                icon_kind,
+                icon_box.center(),
+                accent if is_on else text_muted,
+            )
+
+            # Title + Technical Subtitle
+            text_x = icon_box.right() + 10
+            text_w = r.width() - 96
+            painter.setFont(f_row_title)
+            painter.setPen(text_primary)
+            painter.drawText(
+                QRectF(text_x, r.top() + 7, text_w, 18),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                title,
+            )
+            painter.setFont(f_row_sub)
+            painter.setPen(accent.lighter(125) if (is_on and is_dark) else text_muted)
+            painter.drawText(
+                QRectF(text_x, r.top() + 24, text_w, 16),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                subtitle,
+            )
+
+            # Pill toggle switch
+            sw_rect = QRectF(r.right() - 46, r.center().y() - 10, 34, 20)
+            self._draw_pill_switch(painter, sw_rect, is_on, accent, is_dark)
+
+            y += self._row_h + (self._gap_y if idx < len(rows) - 1 else 0)
+
+        # 6. Luxury Footer Micro-Bar (Privacy Shield + Shortcut Hint)
+        y += 10
+        painter.setPen(QPen(divider_col, 1.0))
+        painter.drawLine(QPointF(x0, y), QPointF(x0 + cw, y))
+        y += 5
+        f_foot = QFont("Comic Sans MS", 7)
+        painter.setFont(f_foot)
+        painter.setPen(QColor(16, 185, 129) if st["vision"] else text_muted)
+        shield_label = "● Privacy Guard: Single-Window & Blocklist Active" if st["vision"] else "● Audio-Only Privacy Mode"
+        painter.drawText(
+            QRectF(x0, y, cw - 65, self._footer_h),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            shield_label,
+        )
+        painter.setPen(text_muted)
+        painter.drawText(
+            QRectF(x0 + cw - 65, y, 65, self._footer_h),
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+            "Esc to close",
+        )
+
+    # -------------------------------------------------------------------------

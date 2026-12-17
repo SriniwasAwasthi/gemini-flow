@@ -1,7 +1,7 @@
 """
 Tests for Phase 1 (Solution #1): Two-Pass Streaming + Clause-Level Reconciliation.
 Verifies:
-1. UnifiedTranscriptionEngine decode_mode ('streaming' -> beam_size=1, 'final' -> beam_size=3).
+1. UnifiedTranscriptionEngine decode_mode ('streaming' -> beam_size=1, 'final' -> beam_size=5).
 2. AudioRecorder.get_last_chunk_sample_range() & non-mutating get_wav_slice().
 3. CumulativeContextReconciler.get_pending_clause_span() & replace_clause_span().
 4. Two-pass streaming simulation on clip_60s.wav.
@@ -59,8 +59,8 @@ class TestTwoPassClauseReconciliation(unittest.TestCase):
         self.assertEqual(len(captured_kwargs), 2)
         self.assertEqual(captured_kwargs[0]["beam_size"], 1)
         self.assertEqual(captured_kwargs[0]["best_of"], 1)
-        self.assertEqual(captured_kwargs[1]["beam_size"], 3)
-        self.assertEqual(captured_kwargs[1]["best_of"], 3)
+        self.assertEqual(captured_kwargs[1]["beam_size"], 5)
+        self.assertEqual(captured_kwargs[1]["best_of"], 5)
         self.assertFalse(captured_kwargs[1]["condition_on_previous_text"])
 
     def test_audio_recorder_non_mutating_wav_slice(self):

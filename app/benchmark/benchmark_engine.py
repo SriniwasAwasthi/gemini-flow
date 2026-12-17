@@ -4,13 +4,15 @@ Tracks system-wide latency (P50, P95, Avg), success/failure rates, model utiliza
 and provides an automated 6-model benchmark suite matching Gemini_Flow_AI_Models_Guide.md.
 """
 import os
+import re
 import json
 import time
 import logging
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict
-from typing import Dict, List, Optional, Any, Callable, Union
+from pathlib import Path
+from typing import Dict, List, Optional, Any, Callable, Union, Sequence
 
 import requests
 import app.config as app_config
@@ -687,3 +689,187 @@ class BenchmarkEngine:
             time.sleep(0.2)
 
         return results
+
+
+def normalize_for_wer(text: str) -> List[str]:
+    """Normalizes text for Word Error Rate (WER) comparison: lowercase, strips punctuation, collapses whitespace."""
+    cleaned = re.sub(r"[^\w\s']", " ", (text or "").lower())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return [w.strip("'") for w in cleaned.split() if w.strip("'")]
+
+
+def _levenshtein_counts(ref_seq: Sequence[Any], hyp_seq: Sequence[Any]) -> Dict[str, int]:
+    """Computes exact Wagner-Fischer Levenshtein edit distance + S/I/D counts."""
+    n = len(ref_seq)
+    m = len(hyp_seq)
+    # dp[i][j] = (cost, subs, ins, dels)
+    dp: List[List[tuple]] = [[(0, 0, 0, 0) for _ in range(m + 1)] for _ in range(n + 1)]
+    for i in range(1, n + 1):
+        dp[i][0] = (i, 0, 0, i)
+    for j in range(1, m + 1):
+        dp[0][j] = (j, 0, j, 0)
+
+    for i in range(1, n + 1):
+        r_item = ref_seq[i - 1]
+        for j in range(1, m + 1):
+            if r_item == hyp_seq[j - 1]:
+                dp[i][j] = dp[i - 1][j - 1]
+            else:
+                sub = dp[i - 1][j - 1]
+                ins = dp[i][j - 1]
+                dele = dp[i - 1][j]
+                cand_sub = (sub[0] + 1, sub[1] + 1, sub[2], sub[3])
+                cand_ins = (ins[0] + 1, ins[1], ins[2] + 1, ins[3])
+                cand_del = (dele[0] + 1, dele[1], dele[2], dele[3] + 1)
+                dp[i][j] = min(cand_sub, cand_del, cand_ins, key=lambda x: x[0])
+
+    cost, subs, ins, dels = dp[n][m]
+    return {"edits": cost, "substitutions": subs, "insertions": ins, "deletions": dels}
+
+
+def compute_wer(reference: str, hypothesis: str) -> Dict[str, Any]:
+    """Computes normalized Word Error Rate (WER) and S/I/D breakdown."""
+    ref_tokens = normalize_for_wer(reference)
+    hyp_tokens = normalize_for_wer(hypothesis)
+    if not ref_tokens:
+        wer_val = 0.0 if not hyp_tokens else 1.0
+        return {
+            "wer": wer_val,
+            "edits": len(hyp_tokens),
+            "substitutions": 0,
+            "insertions": len(hyp_tokens),
+            "deletions": 0,
+            "ref_words": 0,
+            "hyp_words": len(hyp_tokens),
+            "exact_match": (len(hyp_tokens) == 0),
+        }
+    counts = _levenshtein_counts(ref_tokens, hyp_tokens)
+    wer_val = round(counts["edits"] / float(len(ref_tokens)), 4)
+    return {
+        "wer": wer_val,
+        "edits": counts["edits"],
+        "substitutions": counts["substitutions"],
+        "insertions": counts["insertions"],
+        "deletions": counts["deletions"],
+        "ref_words": len(ref_tokens),
+        "hyp_words": len(hyp_tokens),
+        "exact_match": (ref_tokens == hyp_tokens),
+    }
+
+
+def compute_cer(reference: str, hypothesis: str) -> float:
+    """Computes normalized Character Error Rate (CER) over lowercased single-spaced text."""
+    ref_chars = list(re.sub(r"\s+", " ", (reference or "").lower()).strip())
+    hyp_chars = list(re.sub(r"\s+", " ", (hypothesis or "").lower()).strip())
+    if not ref_chars:
+        return 0.0 if not hyp_chars else 1.0
+    counts = _levenshtein_counts(ref_chars, hyp_chars)
+    return round(counts["edits"] / float(len(ref_chars)), 4)
+
+
+# Add STT regression evaluation methods onto BenchmarkEngine
+def _evaluate_stt_regression(
+    cases: List[Dict[str, Any]],
+    transcribe_fn: Callable[[Any, Dict[str, Any]], str],
+    max_avg_wer: float = 0.15,
+    max_case_wer: float = 0.50,
+) -> Dict[str, Any]:
+    """
+    Runs a labeled audio STT regression suite via `transcribe_fn(audio_input, case) -> text`
+    and gates overall average WER, per-case WER, CER, exact match rate, and P50/P95 latency.
+    """
+    per_case: List[Dict[str, Any]] = []
+    latencies_ms: List[float] = []
+    total_edits = 0
+    total_ref_words = 0
+    cer_sum = 0.0
+    exact_matches = 0
+    failures: List[str] = []
+
+    for idx, case in enumerate(cases or []):
+        cid = str(case.get("id") or f"case_{idx + 1}")
+        ref = str(case.get("reference") or "")
+        audio_in = case.get("wav_bytes") if case.get("wav_bytes") is not None else case.get("audio_path")
+        t0 = time.perf_counter()
+        err_msg = ""
+        hyp = ""
+        try:
+            hyp = str(transcribe_fn(audio_in, case) or "")
+        except Exception as ex:
+            err_msg = str(ex)
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        latencies_ms.append(elapsed_ms)
+
+        wer_info = compute_wer(ref, hyp)
+        cer_val = compute_cer(ref, hyp)
+        total_edits += wer_info["edits"]
+        total_ref_words += wer_info["ref_words"]
+        cer_sum += cer_val
+        if wer_info["exact_match"]:
+            exact_matches += 1
+        if err_msg or wer_info["wer"] > max_case_wer:
+            failures.append(f"{cid}: wer={wer_info['wer']:.3f}" + (f" ({err_msg})" if err_msg else ""))
+
+        per_case.append({
+            "id": cid,
+            "category": case.get("category", "general"),
+            "reference": ref,
+            "hypothesis": hyp,
+            "wer": wer_info["wer"],
+            "cer": cer_val,
+            "exact_match": wer_info["exact_match"],
+            "latency_ms": elapsed_ms,
+            "error": err_msg,
+        })
+
+    n = len(per_case)
+    avg_wer = round(total_edits / float(total_ref_words), 4) if total_ref_words > 0 else 0.0
+    avg_cer = round(cer_sum / float(n), 4) if n > 0 else 0.0
+    sorted_lat = sorted(latencies_ms)
+    passed = (n > 0) and (avg_wer <= max_avg_wer) and (len(failures) == 0)
+
+    return {
+        "passed": passed,
+        "total_cases": n,
+        "exact_match_count": exact_matches,
+        "exact_match_rate": round(exact_matches / float(n), 4) if n > 0 else 0.0,
+        "avg_wer": avg_wer,
+        "avg_cer": avg_cer,
+        "p50_latency_ms": round(_percentile(sorted_lat, 0.50), 2),
+        "p95_latency_ms": round(_percentile(sorted_lat, 0.95), 2),
+        "max_avg_wer": max_avg_wer,
+        "max_case_wer": max_case_wer,
+        "failures": failures,
+        "cases": per_case,
+    }
+
+
+def _discover_ground_truth_cases(
+    dataset_dir: Optional[Union[str, Path]] = None,
+    limit: int = 25,
+) -> List[Dict[str, Any]]:
+    """Discovers paired audio_samples/*.wav and ground_truth/*.txt regression fixtures if present."""
+    if dataset_dir is None:
+        dataset_dir = Path(__file__).resolve().parent.parent.parent / "tests" / "benchmark_600"
+    else:
+        dataset_dir = Path(dataset_dir)
+    audio_dir = dataset_dir / "audio_samples"
+    gt_dir = dataset_dir / "ground_truth"
+    if not audio_dir.exists() or not gt_dir.exists():
+        return []
+
+    cases: List[Dict[str, Any]] = []
+    for wav_p in sorted(audio_dir.glob("sample_*.wav")):
+        suffix = wav_p.stem.replace("sample_", "")
+        gt_p = gt_dir / f"ground_truth_{suffix}.txt"
+        if gt_p.exists():
+            ref = gt_p.read_text(encoding="utf-8", errors="ignore").strip()
+            if ref:
+                cases.append({"id": wav_p.stem, "audio_path": str(wav_p), "reference": ref, "category": "benchmark_600"})
+        if len(cases) >= limit:
+            break
+    return cases
+
+
+BenchmarkEngine.evaluate_stt_regression = staticmethod(_evaluate_stt_regression)
+BenchmarkEngine.discover_ground_truth_cases = staticmethod(_discover_ground_truth_cases)

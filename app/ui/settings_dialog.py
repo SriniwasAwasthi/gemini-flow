@@ -10,7 +10,7 @@ import logging
 import threading
 from typing import Optional, List, Dict, Set, Any, Tuple
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject, QDate, QSize, QEvent, QPoint
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject, QDate, QSize, QEvent, QPoint, QRect, QThread
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QTabWidget, QWidget, QLabel,
     QLineEdit, QPushButton, QComboBox, QRadioButton, QButtonGroup,
@@ -18,16 +18,32 @@ from PyQt6.QtWidgets import (
     QMessageBox, QFrame, QScrollArea, QApplication, QTableWidget,
     QTableWidgetItem, QHeaderView, QAbstractItemView, QListView,
     QInputDialog, QDialogButtonBox, QSizePolicy, QTreeWidget,
-    QTreeWidgetItem, QMenu, QCalendarWidget, QStyledItemDelegate
+    QTreeWidgetItem, QMenu, QCalendarWidget, QStyledItemDelegate,
+    QSplitter, QStackedWidget, QStyle, QStyleOptionViewItem, QLayout
 )
-from PyQt6.QtGui import QFont, QColor, QIcon, QAction, QTextDocument, QPainter, QLinearGradient, QBrush, QPen
+from PyQt6.QtGui import (
+    QFont, QFontMetrics, QColor, QIcon, QAction, QTextDocument, QTextOption, QTextCursor, QPainter,
+    QLinearGradient, QBrush, QPen, QKeySequence, QShortcut
+)
+from .luxury_theme import (
+    ToggleSwitch, SegmentedControl, SegmentedVUMeter,
+    CommandPaletteDialog,
+    LUXURY_DARK_STYLE, LUXURY_LIGHT_STYLE, svg_icon, svg_pixmap
+)
 from pynput import keyboard
 
 from ..audio_recorder import AudioRecorder
 from ..text_injector import TextInjector
 from ..router.model_router import MODEL_REGISTRY, ModelRouter
 from ..profiles.profile_manager import ProfileManager, BUILTIN_PROFILES
-from ..vocabulary.vocab_engine import VocabularyEngine, VocabularyEntry
+from ..vocabulary.vocab_engine import (
+    VocabularyEngine,
+    VocabularyEntry,
+    DEFAULT_CATEGORIES,
+    parse_aliases,
+    infer_vocab_category,
+    normalize_vocab_category,
+)
 from ..benchmark.benchmark_engine import MetricsTracker, BenchmarkEngine, BENCHMARK_TEST_SUITE
 from ..security.security_manager import SecurityManager
 from ..transformation.transform_engine import TransformType, TransformEngine
@@ -40,6 +56,7 @@ from ..cost_awareness import (
     format_duration
 )
 from ..languages import get_all_languages, REGIONS, REGION_ALL, LanguageItem, fuzzy_search_languages, get_language_by_name
+from ..config import extract_snippet_triggers
 
 from pathlib import Path
 
@@ -56,30 +73,55 @@ _CHEVRON_DOWN_LIGHT = (_RESOURCES_DIR / "chevron-down-light.svg").resolve().as_p
 class SafeComboBox(QComboBox):
     """
     Rock-Solid QComboBox subclass for Windows.
-    Prevents popup dropdowns from instantly snapping shut on mouse-release.
-    Enforces a smooth 200ms debounce protection against premature dismissal.
+    Prevents popup dropdowns from instantly snapping shut on mouse-release,
+    closes immediately when an item is clicked/selected, and ignores accidental
+    mouse-wheel scrolling while the dropdown is closed.
     """
     def __init__(self, parent=None):
         super().__init__(parent)
         self._popup_open_time = 0.0
+        self._item_activated = False
+        self._view_filter_installed = False
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(16)
+        self.activated.connect(self._mark_item_activated)
+
+    def _mark_item_activated(self, _index: int = -1):
+        self._item_activated = True
+
+    def eventFilter(self, obj, event):
+        if event is not None and event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
+            self._item_activated = True
+        return super().eventFilter(obj, event)
+
+    def wheelEvent(self, event):
+        if self.view() is not None and self.view().isVisible():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
 
     def showPopup(self):
         import time
+        self._item_activated = False
         self._popup_open_time = time.time()
+        if not self._view_filter_installed and self.view() is not None and self.view().viewport() is not None:
+            self.view().viewport().installEventFilter(self)
+            self._view_filter_installed = True
         super().showPopup()
 
     def hidePopup(self):
         import time
-        # If user opened the popup within the last 220ms, ignore immediate closing from mouse release
-        if time.time() - self._popup_open_time < 0.22:
+        # Guard against phantom instant (<140ms) dismissal only when no item was interacted with
+        if not self._item_activated and (time.time() - self._popup_open_time < 0.14):
             return
+        self._item_activated = False
         super().hidePopup()
 
 DARK_STYLE = """
 QDialog {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #080C14, stop:0.5 #0B0F19, stop:1 #080C14);
     color: #F8FAFC;
-    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    font-family: 'Century', 'Times New Roman', serif;
 }
 QTabWidget::pane {
     border: 1px solid rgba(255, 255, 255, 0.08);
@@ -499,17 +541,19 @@ QFrame#tabHeroBanner {
     border-radius: 12px;
     padding: 12px 16px;
 }
-QLabel#heroBannerTitle { color: #FFFFFF; font-size: 16px; font-weight: 800; }
-QLabel#heroBannerSubtitle { color: #94A3B8; font-size: 11px; }
-QLabel#heroBannerQuote { color: #CBD5E1; font-size: 11px; font-style: italic; }
+QLabel#heroBannerTitle { color: #FFFFFF; font-family: 'Bell MT', 'Century', 'Times New Roman', serif; font-size: 17px; font-weight: 800; }
+QLabel#heroBannerSubtitle { color: #94A3B8; font-family: 'Times New Roman', 'Century', serif; font-size: 12px; }
+QLabel#heroBannerQuote { color: #CBD5E1; font-family: 'Comic Sans MS', 'Century', sans-serif; font-size: 11px; font-style: italic; }
 QTextEdit#historyDetailText, QTextEdit#showcaseOutputEdit {
     background-color: #0B1120;
     color: #F8FAFC;
+    font-family: 'Times New Roman', 'Century', serif;
     border: 1px solid #334155;
     border-radius: 8px;
 }
 QLabel#blueSectionHeader, QLabel#blueSectionTitle {
     color: #38BDF8;
+    font-family: 'Century', 'Bell MT', 'Times New Roman', serif;
     font-weight: 700;
     font-size: 15px;
     border: none;
@@ -517,13 +561,15 @@ QLabel#blueSectionHeader, QLabel#blueSectionTitle {
 }
 QLabel#sidebarBrandTitle {
     color: #FFFFFF;
+    font-family: 'Bell MT', 'Century', 'Times New Roman', serif;
     font-weight: 800;
-    font-size: 15px;
+    font-size: 16px;
 }
 QLabel#waveSlogan {
     color: #38BDF8;
+    font-family: 'Comic Sans MS', 'Century', sans-serif;
 }
-QLabel#descLabel { color: #94A3B8; }
+QLabel#descLabel { color: #94A3B8; font-family: 'Times New Roman', 'Century', serif; }
 QLabel#blueSectionHeader, QLabel#blueSectionHeader, QLabel#blueSectionTitle { color: #0284C7; font-weight: 700; font-size: 15px; border: none; background: transparent; }
 QPushButton#themeToggleBtn {
     background: rgba(56, 189, 248, 0.12);
@@ -558,7 +604,7 @@ QLabel#sampleBox {
     color: #FDE047;
     font-size: 13px;
     font-weight: 600;
-    font-family: Consolas, 'Segoe UI';
+    font-family: 'Century', 'Times New Roman', serif;
 }
 QLabel#showcasePurposeLabel {
     color: #E2E8F0;
@@ -735,12 +781,12 @@ QPushButton#presetHotkeyBtn:hover {
 }
 QLabel#escInfoLabel {
     color: #38BDF8;
-    font-size: 12px;
+    font-family: 'Comic Sans MS', 'Century', sans-serif;
+    font-size: 11px;
     background: #0F172A;
     border: 1px solid #334155;
-    padding: 10px 14px;
+    padding: 7px 12px;
     border-radius: 6px;
-    margin-top: 4px;
 }
 QTabWidget#historyDetailTabs::pane {
     border: 1px solid #1E293B;
@@ -834,7 +880,7 @@ QLabel#routerOutputBox {
     padding: 8px;
     color: #10B981;
     font-size: 12px;
-    font-family: Consolas, 'Segoe UI';
+    font-family: 'Century', 'Times New Roman', serif;
 }
 QLabel#benchStatPill {
     background: #1E293B;
@@ -877,7 +923,7 @@ LIGHT_STYLE = """
 QDialog {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #F8FAFC, stop:0.5 #F1F5F9, stop:1 #E2E8F0);
     color: #000000;
-    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    font-family: 'Century', 'Times New Roman', serif;
 }
 QTabWidget::pane {
     border: 1px solid #CBD5E1;
@@ -1280,11 +1326,13 @@ QFrame#tabHeroBanner {
 QTextEdit#historyDetailText, QTextEdit#showcaseOutputEdit {
     background-color: #FFFFFF;
     color: #000000;
+    font-family: 'Times New Roman', 'Century', serif;
     border: 1.5px solid #CBD5E1;
     border-radius: 8px;
 }
 QLabel#blueSectionHeader, QLabel#blueSectionTitle {
     color: #0284C7;
+    font-family: 'Century', 'Bell MT', 'Times New Roman', serif;
     font-weight: 700;
     font-size: 15px;
     border: none;
@@ -1292,15 +1340,17 @@ QLabel#blueSectionHeader, QLabel#blueSectionTitle {
 }
 QLabel#sidebarBrandTitle {
     color: #0284C7;
+    font-family: 'Bell MT', 'Century', 'Times New Roman', serif;
     font-weight: 800;
-    font-size: 15px;
+    font-size: 16px;
 }
 QLabel#waveSlogan {
     color: #0284C7;
+    font-family: 'Comic Sans MS', 'Century', sans-serif;
 }
-QLabel#heroBannerTitle { color: #000000; font-size: 16px; font-weight: 800; }
-QLabel#heroBannerSubtitle { color: #334155; font-size: 11px; }
-QLabel#heroBannerQuote { color: #0284C7; font-size: 11px; font-style: italic; }
+QLabel#heroBannerTitle { color: #000000; font-family: 'Bell MT', 'Century', 'Times New Roman', serif; font-size: 17px; font-weight: 800; }
+QLabel#heroBannerSubtitle { color: #334155; font-family: 'Times New Roman', 'Century', serif; font-size: 12px; }
+QLabel#heroBannerQuote { color: #0284C7; font-family: 'Comic Sans MS', 'Century', sans-serif; font-size: 11px; font-style: italic; }
 QFrame#micCard, QFrame#dspCard, QFrame#offlineCard, QFrame#langCard, QFrame#apiCard, QFrame#secCard, QFrame#showcaseCard, QFrame#milestoneCard, QFrame#temporalStatCard, QFrame#autoCostCard, QFrame#sandboxCard, QFrame#historyCard, QFrame#sampleCard, QFrame#profileDetailCard, QFrame#promptCard {
     background-color: #FFFFFF;
     border: 1.5px solid #CBD5E1;
@@ -1320,7 +1370,7 @@ QLabel#sampleBox {
     color: #000000;
     font-size: 13px;
     font-weight: 700;
-    font-family: Consolas, 'Segoe UI';
+    font-family: 'Century', 'Times New Roman', serif;
 }
 QLabel#showcasePurposeLabel {
     color: #000000;
@@ -1496,13 +1546,13 @@ QPushButton#presetHotkeyBtn:hover {
 }
 QLabel#escInfoLabel {
     color: #0284C7;
-    font-size: 12px;
+    font-family: 'Comic Sans MS', 'Century', sans-serif;
+    font-size: 11px;
     font-weight: 600;
     background: #EFF6FF;
     border: 1.5px solid #93C5FD;
-    padding: 10px 14px;
+    padding: 7px 12px;
     border-radius: 6px;
-    margin-top: 4px;
 }
 QTabWidget#historyDetailTabs::pane {
     border: 1.5px solid #CBD5E1;
@@ -1604,7 +1654,7 @@ QLabel#routerOutputBox {
     color: #065F46;
     font-size: 12px;
     font-weight: 600;
-    font-family: Consolas, 'Segoe UI';
+    font-family: 'Century', 'Times New Roman', serif;
 }
 QLabel#benchStatPill {
     background: #F1F5F9;
@@ -1644,6 +1694,10 @@ QPushButton#langSuggestionBtn:hover {
 """
 LIGHT_STYLE = LIGHT_STYLE.replace("{CHECK_ICON}", _CHECK_ICON).replace("{RADIO_ICON}", _RADIO_ICON).replace("{CHEVRON_DOWN}", _CHEVRON_DOWN_LIGHT).replace("{CHEVRON_DOWN_HOVER}", _CHEVRON_DOWN_HOVER)
 
+# Override with Linear / Apple / Stripe luxury obsidian & alabaster themes
+DARK_STYLE = LUXURY_DARK_STYLE.replace("{CHECK_ICON}", _CHECK_ICON).replace("{RADIO_ICON}", _RADIO_ICON).replace("{CHEVRON_DOWN}", _CHEVRON_DOWN).replace("{CHEVRON_DOWN_HOVER}", _CHEVRON_DOWN_HOVER)
+LIGHT_STYLE = LUXURY_LIGHT_STYLE.replace("{CHECK_ICON}", _CHECK_ICON).replace("{RADIO_ICON}", _RADIO_ICON).replace("{CHEVRON_DOWN}", _CHEVRON_DOWN_LIGHT).replace("{CHEVRON_DOWN_HOVER}", _CHEVRON_DOWN_HOVER)
+
 
 WINDOWS_RESERVED_COMBOS = {
     "Win",
@@ -1660,14 +1714,140 @@ WINDOWS_RESERVED_COMBOS = {
 }
 
 
+class FlowLayout(QLayout):
+    """Responsive wrapping flow layout for inline pill chips and diff previews."""
+
+    def __init__(self, parent=None, margin: int = 0, h_spacing: int = 6, v_spacing: int = 6):
+        super().__init__(parent)
+        self.setContentsMargins(margin, margin, margin, margin)
+        self._h_space = h_spacing
+        self._v_space = v_spacing
+        self._items = []
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index):
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def clear_widgets(self):
+        while self._items:
+            item = self._items.pop()
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect: QRect):
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        m = self.contentsMargins()
+        size += QSize(m.left() + m.right(), m.top() + m.bottom())
+        return size
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        m = self.contentsMargins()
+        eff = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x = eff.x()
+        y = eff.y()
+        line_h = 0
+        for item in self._items:
+            sz = item.sizeHint()
+            next_x = x + sz.width() + self._h_space
+            if next_x - self._h_space > eff.right() and line_h > 0:
+                x = eff.x()
+                y = y + line_h + self._v_space
+                next_x = x + sz.width() + self._h_space
+                line_h = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), sz))
+            x = next_x
+            line_h = max(line_h, sz.height())
+        return y + line_h - rect.y() + m.bottom()
+
+
+class TactileModeCard(QFrame):
+    """Clickable Raycast/Linear-style mode selection card synced with a QRadioButton."""
+
+    def __init__(self, radio: QRadioButton, title: str, subtitle: str, parent=None):
+        super().__init__(parent)
+        self.radio = radio
+        self.setObjectName("modeCard")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(12)
+
+        self.radio.setText("")
+        self.radio.setFixedWidth(22)
+        lay.addWidget(self.radio, 0, Qt.AlignmentFlag.AlignTop)
+
+        text_col = QVBoxLayout()
+        text_col.setSpacing(4)
+        self.lbl_title = QLabel(title, self)
+        self.lbl_title.setWordWrap(True)
+        self.lbl_title.setStyleSheet("font-family: 'Century', 'Bell MT', serif; font-size: 13.5px; font-weight: 700; border: none; background: transparent;")
+        self.lbl_sub = QLabel(subtitle, self)
+        self.lbl_sub.setObjectName("descLabel")
+        self.lbl_sub.setWordWrap(True)
+        self.lbl_sub.setStyleSheet("font-family: 'Times New Roman', 'Century', serif; font-size: 12px; border: none; background: transparent;")
+        text_col.addWidget(self.lbl_title)
+        text_col.addWidget(self.lbl_sub)
+        lay.addLayout(text_col, 1)
+
+        self.radio.toggled.connect(self._sync_active_style)
+        self._sync_active_style(self.radio.isChecked())
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.radio.setChecked(True)
+        super().mousePressEvent(event)
+
+    def _sync_active_style(self, checked: bool):
+        self.setProperty("active", "true" if checked else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+
 class HotkeyCaptureSignals(QObject):
     key_combo_updated = pyqtSignal(str, str)  # display_str, internal_str
+    hotkey_changed = pyqtSignal(str, str)     # finalized display_str, internal_str
+    reserved_key_detected = pyqtSignal(str)   # warning text
 
 
 class HotkeyCaptureButton(QPushButton):
     """
-    Interactive button that listens to physical keyboard presses in real-time
-    (e.g., Shift, Control, Windows, Alt, Space, F-keys) and formats them cleanly.
+    Compact tactile 'Record Key' trigger button that listens to physical keyboard presses
+    in real time while rendering clean keycap badges alongside it.
     """
     def __init__(self, default_display: str = "Ctrl + Win", default_internal: str = "<ctrl>+<cmd>", parent=None):
         super().__init__(parent)
@@ -1682,9 +1862,11 @@ class HotkeyCaptureButton(QPushButton):
         self._listener: Optional[keyboard.Listener] = None
         self._pressed_keys: Set[Any] = set()
 
-        self.setMinimumHeight(48)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        font = QFont("Segoe UI", 11)
+        self.setMinimumHeight(34)
+        self.setMinimumWidth(112)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        font = QFont("Century", 10)
         font.setWeight(QFont.Weight.DemiBold)
         self.setFont(font)
 
@@ -1699,71 +1881,70 @@ class HotkeyCaptureButton(QPushButton):
         self.display_str = display_str
         self.internal_str = internal_str
         self._update_button_text()
+        self.signals.hotkey_changed.emit(display_str, internal_str)
 
     def _update_button_text(self):
         if self.is_recording:
-            self.setText("🔴 Recording Shortcut... Press Keys on Keyboard (e.g. Ctrl, Alt, Shift, Keys)")
+            self.setText("Press Keys...")
+            self.setIcon(QIcon())
             if self.is_light:
                 self.setStyleSheet("""
                     QPushButton {
                         background-color: #FEF3C7;
                         color: #92400E;
-                        border: 2px solid #D97706;
+                        border: 1.5px solid #D97706;
                         border-radius: 8px;
-                        padding: 8px 16px;
-                        font-size: 13px;
-                        font-weight: bold;
-                        text-align: center;
+                        padding: 6px 14px;
+                        font-size: 12px;
+                        font-weight: 700;
                     }
                 """)
             else:
                 self.setStyleSheet("""
                     QPushButton {
-                        background-color: #312E81;
+                        background-color: rgba(245, 158, 11, 0.16);
                         color: #FDE047;
-                        border: 2px solid #F59E0B;
+                        border: 1.5px solid #F59E0B;
                         border-radius: 8px;
-                        padding: 8px 16px;
-                        font-size: 13px;
-                        font-weight: bold;
-                        text-align: center;
+                        padding: 6px 14px;
+                        font-size: 12px;
+                        font-weight: 700;
                     }
                 """)
         else:
-            self.setText(f"⌨️  {self.display_str}   (Click to Record Shortcut)")
+            self.setText("Record Key")
+            self.setIcon(QIcon())
             if self.is_light:
                 self.setStyleSheet("""
                     QPushButton {
-                        background-color: #FFFFFF;
-                        color: #0284C7;
-                        border: 2px dashed #0284C7;
+                        background-color: #F8FAFC;
+                        color: #1E293B;
+                        border: 1px solid #CBD5E1;
                         border-radius: 8px;
-                        padding: 8px 16px;
-                        font-size: 14px;
-                        font-weight: bold;
-                        text-align: center;
+                        padding: 6px 14px;
+                        font-size: 12px;
+                        font-weight: 600;
                     }
                     QPushButton:hover {
-                        background-color: #EFF6FF;
-                        border-color: #2563EB;
-                        color: #1D4ED8;
+                        background-color: #EEF2FF;
+                        border-color: #6366F1;
+                        color: #3730A3;
                     }
                 """)
             else:
                 self.setStyleSheet("""
                     QPushButton {
-                        background-color: #1E293B;
-                        color: #38BDF8;
-                        border: 2px dashed #6366F1;
+                        background-color: rgba(255, 255, 255, 0.055);
+                        color: #E2E8F0;
+                        border: 1px solid rgba(255, 255, 255, 0.12);
                         border-radius: 8px;
-                        padding: 8px 16px;
-                        font-size: 14px;
-                        font-weight: bold;
-                        text-align: center;
+                        padding: 6px 14px;
+                        font-size: 12px;
+                        font-weight: 600;
                     }
                     QPushButton:hover {
-                        background-color: #334155;
-                        border-color: #38BDF8;
+                        background-color: rgba(99, 102, 241, 0.20);
+                        border-color: rgba(129, 140, 248, 0.6);
                         color: #FFFFFF;
                     }
                 """)
@@ -1797,20 +1978,20 @@ class HotkeyCaptureButton(QPushButton):
             self._listener = None
         if getattr(self, "_is_current_reserved", False):
             # Reserved windows key detected: show warning and preserve previous valid key
-            self.setText(f"⚠️ default windows key — Kept ({self.display_str})")
+            self.setText("Reserved Key")
             self._is_current_reserved = False
             self.setStyleSheet("""
                 QPushButton {
-                    background-color: #7F1D1D;
+                    background-color: rgba(239, 68, 68, 0.18);
                     color: #FCA5A5;
-                    border: 2px solid #EF4444;
+                    border: 1.5px solid #EF4444;
                     border-radius: 8px;
-                    padding: 8px 16px;
-                    font-size: 13px;
-                    font-weight: bold;
-                    text-align: center;
+                    padding: 6px 14px;
+                    font-size: 12px;
+                    font-weight: 700;
                 }
             """)
+            self.signals.hotkey_changed.emit(self.display_str, self.internal_str)
             QTimer.singleShot(2200, self._update_button_text)
             return
 
@@ -1818,6 +1999,7 @@ class HotkeyCaptureButton(QPushButton):
             self.display_str = self._max_combo_disp
             self.internal_str = self._max_combo_inter
         self._update_button_text()
+        self.signals.hotkey_changed.emit(self.display_str, self.internal_str)
 
     def _on_pynput_press(self, key):
         if not self.is_recording:
@@ -1903,23 +2085,28 @@ class HotkeyCaptureButton(QPushButton):
 
     def _on_combo_updated(self, disp: str, inter: str):
         if not inter:  # Reserved warning
-            self.setText(f"⚠️ {disp} (Reserved Windows Key)")
+            self.setText("Reserved Key")
             self.setStyleSheet("""
                 QPushButton {
-                    background-color: #7F1D1D;
+                    background-color: rgba(239, 68, 68, 0.18);
                     color: #FCA5A5;
-                    border: 2px solid #EF4444;
+                    border: 1.5px solid #EF4444;
                     border-radius: 8px;
-                    padding: 8px 16px;
-                    font-size: 13px;
-                    font-weight: bold;
-                    text-align: center;
+                    padding: 6px 14px;
+                    font-size: 12px;
+                    font-weight: 700;
                 }
             """)
+            self.signals.reserved_key_detected.emit(f"⚠️ {disp} (Reserved Windows Key)")
         else:
             self.display_str = disp
             self.internal_str = inter
-            self.setText(f"🔴 {disp} (Release keys to confirm)")
+            self.setText("Release Keys...")
+            self.signals.hotkey_changed.emit(disp, inter)
+
+
+def _dialog_theme_style(parent) -> str:
+    return LIGHT_STYLE if getattr(parent, "theme_mode", "dark") == "light" else DARK_STYLE
 
 
 class DictEditDialog(QDialog):
@@ -1928,7 +2115,8 @@ class DictEditDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Edit Dictionary Entry" if spoken else "Add Dictionary Entry")
         self.setMinimumSize(480, 240)
-        self.setStyleSheet(DARK_STYLE)
+        is_light = (getattr(parent, "theme_mode", "dark") == "light")
+        self.setStyleSheet(LIGHT_STYLE if is_light else DARK_STYLE)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 18)
@@ -1941,16 +2129,20 @@ class DictEditDialog(QDialog):
 
         layout.addWidget(QLabel("Spoken / Misheard Phrase (What speech-to-text might hear):"))
         self.spoken_input = QLineEdit(self)
-        self.spoken_input.setPlaceholderText("e.g. Srinivas Avasthi, antiquee, Wisper...")
+        self.spoken_input.setPlaceholderText("e.g. Kubernetes, antiquee, Wisper...")
         self.spoken_input.setText(spoken)
-        self.spoken_input.setStyleSheet("font-size: 14px; font-weight: 600; color: #FFFFFF; padding: 8px 10px;")
+        self.spoken_input.setStyleSheet(
+            f"font-size: 14px; font-weight: 600; color: {'#0F172A' if is_light else '#FFFFFF'}; padding: 8px 10px;"
+        )
         layout.addWidget(self.spoken_input)
 
         layout.addWidget(QLabel("Target Replacement Spelling (What you actually want typed):"))
         self.replacement_input = QLineEdit(self)
-        self.replacement_input.setPlaceholderText("e.g. Sri Srinivas Awasthi, antiqui, Wispr...")
+        self.replacement_input.setPlaceholderText("e.g. Kubernetes, antiqui, Wispr...")
         self.replacement_input.setText(replacement)
-        self.replacement_input.setStyleSheet("font-size: 14px; font-weight: 600; color: #38BDF8; padding: 8px 10px;")
+        self.replacement_input.setStyleSheet(
+            f"font-size: 14px; font-weight: 600; color: {'#0284C7' if is_light else '#38BDF8'}; padding: 8px 10px;"
+        )
         layout.addWidget(self.replacement_input)
 
         btn_box = QHBoxLayout()
@@ -1982,28 +2174,72 @@ class DictEditDialog(QDialog):
 
 
 class SnippetEditDialog(QDialog):
-    """Modal dialog for creating or editing a voice quick text expansion."""
-    def __init__(self, trigger: str = "", content: str = "", parent=None):
+    """Modal dialog for creating or editing a voice quick text expansion with one or more voice triggers."""
+    def __init__(
+        self,
+        trigger: str = "",
+        content: str = "",
+        triggers: Optional[List[str]] = None,
+        focus_new_trigger: bool = False,
+        parent=None,
+    ):
         super().__init__(parent)
-        self.setWindowTitle("Edit Quick Text" if trigger else "Add Quick Text")
-        self.setMinimumSize(500, 340)
-        self.setStyleSheet(DARK_STYLE)
+        initial_triggers: List[str] = []
+        seen_init: set = set()
+        for raw_t in (list(triggers or []) + ([trigger] if trigger else [])):
+            t_clean = str(raw_t or "").strip()
+            if t_clean and t_clean not in seen_init:
+                seen_init.add(t_clean)
+                initial_triggers.append(t_clean)
+
+        is_edit = bool(initial_triggers or content.strip())
+        self.setWindowTitle("Edit Quick Text" if is_edit else "Add Quick Text")
+        self.setMinimumSize(560, 470)
+        self.setStyleSheet(_dialog_theme_style(parent))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(12)
+        layout.setSpacing(10)
 
-        layout.addWidget(QLabel("Voice Trigger Phrase (What you speak):"))
-        self.trigger_input = QLineEdit(self)
-        self.trigger_input.setPlaceholderText("e.g. Hey I am Srinivas LinkedIn GitHub Instagram")
-        self.trigger_input.setText(trigger)
-        layout.addWidget(self.trigger_input)
+        trig_hdr = QHBoxLayout()
+        trig_hdr.addWidget(QLabel("Voice Trigger Phrases (One per line — speak any to expand):"))
+        trig_hdr.addStretch()
+        self.trigger_count_pill = QLabel("0 triggers", self)
+        self.trigger_count_pill.setObjectName("statScopeBadge")
+        trig_hdr.addWidget(self.trigger_count_pill)
+        layout.addLayout(trig_hdr)
+
+        self.triggers_edit = QTextEdit(self)
+        self.triggers_edit.setAcceptRichText(False)
+        self.triggers_edit.setTabChangesFocus(True)
+        self.triggers_edit.setMinimumHeight(115)
+        self.triggers_edit.setMaximumHeight(165)
+        self.triggers_edit.setPlaceholderText(
+            "Enter one or more voice triggers (one per line), e.g.\n"
+            "My protfolio\n"
+            "my protfolio\n"
+            "My portfolio.\n"
+            "my portfolio.\n"
+            "my profile"
+        )
+        init_text = "\n".join(initial_triggers)
+        if focus_new_trigger and init_text:
+            init_text += "\n"
+        self.triggers_edit.setPlainText(init_text)
+        self.triggers_edit.textChanged.connect(self._update_trigger_count_badge)
+        layout.addWidget(self.triggers_edit)
+
+        tip_lbl = QLabel("All voice triggers above share and paste the exact same Expanded Text below.", self)
+        tip_lbl.setObjectName("descLabel")
+        tip_lbl.setStyleSheet("font-size: 11px;")
+        layout.addWidget(tip_lbl)
 
         layout.addWidget(QLabel("Expanded Text (What gets pasted):"))
         self.content_edit = QTextEdit(self)
+        self.content_edit.setAcceptRichText(False)
         self.content_edit.setPlaceholderText("Enter the full text, profile, template, or links to expand...")
         self.content_edit.setPlainText(content)
-        layout.addWidget(self.content_edit)
+        layout.addWidget(self.content_edit, 1)
 
         btn_box = QHBoxLayout()
         btn_box.addStretch()
@@ -2017,29 +2253,64 @@ class SnippetEditDialog(QDialog):
         btn_box.addWidget(self.btn_save)
         layout.addLayout(btn_box)
 
+        self._update_trigger_count_badge()
+        if focus_new_trigger:
+            self.triggers_edit.setFocus()
+            self.triggers_edit.moveCursor(QTextCursor.MoveOperation.End)
+
+    def _parsed_triggers(self) -> List[str]:
+        triggers: List[str] = []
+        seen: set = set()
+        for line in self.triggers_edit.toPlainText().splitlines():
+            t = line.strip()
+            if t and t not in seen:
+                seen.add(t)
+                triggers.append(t)
+        return triggers
+
+    def _update_trigger_count_badge(self):
+        count = len(self._parsed_triggers())
+        self.trigger_count_pill.setText(f"{count} trigger" if count == 1 else f"{count} triggers")
+
     def _validate_and_accept(self):
-        if not self.trigger_input.text().strip():
-            QMessageBox.warning(self, "Missing Trigger", "Please enter a voice trigger phrase.")
+        if not self._parsed_triggers():
+            QMessageBox.warning(self, "Missing Trigger", "Please enter at least one voice trigger phrase.")
             return
         if not self.content_edit.toPlainText().strip():
             QMessageBox.warning(self, "Missing Content", "Please enter the expanded text.")
             return
         self.accept()
 
-    def get_data(self) -> Dict[str, str]:
+    def get_data(self) -> Dict[str, Any]:
+        triggers = self._parsed_triggers()
+        content = self.content_edit.toPlainText().strip()
         return {
-            "trigger": self.trigger_input.text().strip(),
-            "content": self.content_edit.toPlainText().strip()
+            "trigger": triggers[0] if triggers else "",
+            "triggers": triggers,
+            "content": content,
+            "text": content,
         }
 
 
 class VocabEditDialog(QDialog):
     """Modal dialog for creating or editing a Personal AI Vocabulary entry."""
-    def __init__(self, canonical: str = "", aliases: str = "", category: str = "Technical", enabled: bool = True, notes: str = "", parent=None):
+    def __init__(
+        self,
+        canonical: str = "",
+        aliases: str = "",
+        category: str = "Technical",
+        enabled: bool = True,
+        notes: str = "",
+        parent=None,
+        auto_categorize: bool = True,
+    ):
         super().__init__(parent)
-        self.setWindowTitle("Edit Vocabulary Term" if canonical else "Add Vocabulary Term")
+        self._is_edit_mode = bool(canonical and canonical.strip())
+        self._user_selected_category = self._is_edit_mode or (not auto_categorize)
+        self.setWindowTitle("Edit Vocabulary Term" if self._is_edit_mode else "Add Vocabulary Term")
         self.setMinimumSize(500, 380)
-        self.setStyleSheet(DARK_STYLE)
+        is_light = (getattr(parent, "theme_mode", "dark") == "light")
+        self.setStyleSheet(LIGHT_STYLE if is_light else DARK_STYLE)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 18)
@@ -2052,24 +2323,28 @@ class VocabEditDialog(QDialog):
 
         layout.addWidget(QLabel("Canonical Term (Exact spelling to output):"))
         self.canonical_input = QLineEdit(self)
-        self.canonical_input.setPlaceholderText("e.g. TypeScript, PyTorch, LeetCode, Srinivas Awasthi...")
+        self.canonical_input.setPlaceholderText("e.g. TypeScript, PyTorch, LeetCode, FastAPI...")
         self.canonical_input.setText(canonical)
-        self.canonical_input.setStyleSheet("font-size: 14px; font-weight: 600; color: #38BDF8; padding: 8px 10px;")
+        self.canonical_input.setStyleSheet(
+            f"font-size: 14px; font-weight: 600; color: {'#0284C7' if is_light else '#38BDF8'}; padding: 8px 10px;"
+        )
         layout.addWidget(self.canonical_input)
 
         layout.addWidget(QLabel("Spoken Aliases / Phonetic Variants (comma separated):"))
         self.aliases_input = QLineEdit(self)
-        self.aliases_input.setPlaceholderText("e.g. types script, type script, ts")
+        self.aliases_input.setPlaceholderText("e.g. types script, type script, ts (separate with commas or semicolons)")
         self.aliases_input.setText(aliases)
         layout.addWidget(self.aliases_input)
 
         layout.addWidget(QLabel("Category:"))
         self.category_combo = SafeComboBox(self)
         # self.category_combo uses native view
-        self.category_combo.addItems(["Technical", "Programming", "Personal", "Project", "Academic", "Business", "Custom"])
-        idx = self.category_combo.findText(category)
+        self.category_combo.addItems(DEFAULT_CATEGORIES)
+        norm_cat = normalize_vocab_category(category) or "Technical"
+        idx = self.category_combo.findText(norm_cat, Qt.MatchFlag.MatchFixedString)
         if idx >= 0:
             self.category_combo.setCurrentIndex(idx)
+        self.category_combo.activated.connect(self._on_category_user_selected)
         layout.addWidget(self.category_combo)
 
         layout.addWidget(QLabel("Notes / Context (Optional):"))
@@ -2078,9 +2353,14 @@ class VocabEditDialog(QDialog):
         self.notes_input.setText(notes)
         layout.addWidget(self.notes_input)
 
-        self.cb_enabled = QCheckBox("Enabled (Active in prompt priming & auto-normalization)")
+        self.cb_enabled = QCheckBox("Enabled (Active in prompt priming && auto-normalization)")
         self.cb_enabled.setChecked(enabled)
         layout.addWidget(self.cb_enabled)
+
+        if not self._is_edit_mode and auto_categorize:
+            self.canonical_input.textChanged.connect(self._auto_suggest_category)
+            self.aliases_input.textChanged.connect(self._auto_suggest_category)
+            self.notes_input.textChanged.connect(self._auto_suggest_category)
 
         btn_box = QHBoxLayout()
         btn_box.addStretch()
@@ -2094,6 +2374,24 @@ class VocabEditDialog(QDialog):
         btn_box.addWidget(self.btn_save)
         layout.addLayout(btn_box)
 
+    def _on_category_user_selected(self, _index: int = -1):
+        self._user_selected_category = True
+
+    def _auto_suggest_category(self):
+        if self._user_selected_category:
+            return
+        suggested = infer_vocab_category(
+            self.canonical_input.text().strip(),
+            parse_aliases(self.aliases_input.text()),
+            self.notes_input.text().strip(),
+            fallback="Technical",
+        )
+        idx = self.category_combo.findText(suggested, Qt.MatchFlag.MatchFixedString)
+        if idx >= 0 and self.category_combo.currentIndex() != idx:
+            self.category_combo.blockSignals(True)
+            self.category_combo.setCurrentIndex(idx)
+            self.category_combo.blockSignals(False)
+
     def _validate_and_accept(self):
         if not self.canonical_input.text().strip():
             QMessageBox.warning(self, "Missing Term", "Please enter the canonical term.")
@@ -2101,11 +2399,12 @@ class VocabEditDialog(QDialog):
         self.accept()
 
     def get_data(self) -> Dict[str, Any]:
-        raw_aliases = [a.strip() for a in self.aliases_input.text().split(",") if a.strip()]
+        raw_aliases = parse_aliases(self.aliases_input.text())
+        cat_text = normalize_vocab_category(self.category_combo.currentText()) or "Technical"
         return {
             "canonical_term": self.canonical_input.text().strip(),
             "aliases": raw_aliases,
-            "category": self.category_combo.currentText(),
+            "category": cat_text,
             "enabled": self.cb_enabled.isChecked(),
             "notes": self.notes_input.text().strip()
         }
@@ -2117,14 +2416,15 @@ class PromptResultDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("✨ Generated AI Prompt")
         self.setMinimumSize(640, 480)
-        self.setStyleSheet(DARK_STYLE)
+        is_light = (getattr(parent, "theme_mode", "dark") == "light")
+        self.setStyleSheet(LIGHT_STYLE if is_light else DARK_STYLE)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(12)
 
         header = QLabel("✨ Your Optimized AI Prompt is Ready!", self)
-        header.setStyleSheet("font-size: 16px; font-weight: bold; color: #38BDF8;")
+        header.setStyleSheet(f"font-size: 16px; font-weight: bold; color: {'#0284C7' if is_light else '#38BDF8'};")
         layout.addWidget(header)
 
         sub = QLabel("Formatted for ChatGPT, Claude, Gemini, or IDEs. Automatically copied to clipboard.", self)
@@ -2135,15 +2435,12 @@ class PromptResultDialog(QDialog):
         self.prompt_view = QTextEdit(self)
         self.prompt_view.setReadOnly(True)
         self.prompt_view.setPlainText(prompt_text)
-        self.prompt_view.setStyleSheet("""
-            background-color: #0B1120;
-            color: #F8FAFC;
-            border: 1px solid #334155;
-            border-radius: 8px;
-            padding: 12px;
-            font-size: 13px;
-            font-family: 'Consolas', 'Segoe UI', monospace;
-        """)
+        self.prompt_view.setStyleSheet(
+            f"background-color: {'#F8FAFC' if is_light else '#0B1120'}; "
+            f"color: {'#0F172A' if is_light else '#F8FAFC'}; "
+            f"border: 1px solid {'#CBD5E1' if is_light else '#334155'}; "
+            "border-radius: 8px; padding: 12px; font-size: 13.5px; font-family: 'Times New Roman', 'Century', serif;"
+        )
         layout.addWidget(self.prompt_view)
 
         btn_box = QHBoxLayout()
@@ -2177,14 +2474,15 @@ class RenameTranscriptDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("✏️ Rename Transcript")
         self.setFixedWidth(460)
-        self.setStyleSheet(DARK_STYLE)
+        is_light = (getattr(parent, "theme_mode", "dark") == "light")
+        self.setStyleSheet(LIGHT_STYLE if is_light else DARK_STYLE)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(12)
 
         title = QLabel("✏️ Set Custom Transcript Title", self)
-        title.setStyleSheet("font-size: 15px; font-weight: bold; color: #38BDF8;")
+        title.setStyleSheet(f"font-size: 15px; font-weight: bold; color: {'#0284C7' if is_light else '#38BDF8'};")
         layout.addWidget(title)
 
         sub = QLabel("Give this transcript a memorable name (e.g. 'Project Planning', 'Email to Team', 'Bug Report').", self)
@@ -2201,7 +2499,9 @@ class RenameTranscriptDialog(QDialog):
         self.title_input = QLineEdit(self)
         self.title_input.setText(current_title)
         self.title_input.setPlaceholderText("Enter custom title...")
-        self.title_input.setStyleSheet("font-size: 14px; font-weight: 600; color: #FFFFFF; padding: 8px 10px;")
+        self.title_input.setStyleSheet(
+            f"font-size: 14px; font-weight: 600; color: {'#0F172A' if is_light else '#FFFFFF'}; padding: 8px 10px;"
+        )
         layout.addWidget(self.title_input)
 
         btn_box = QHBoxLayout()
@@ -2228,14 +2528,15 @@ class CalendarFilterDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("📅 Filter Transcripts by Date")
         self.setFixedSize(400, 360)
-        self.setStyleSheet(DARK_STYLE)
+        is_light = (getattr(parent, "theme_mode", "dark") == "light")
+        self.setStyleSheet(LIGHT_STYLE if is_light else DARK_STYLE)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(12)
 
         header = QLabel("📅 Select Date to Filter", self)
-        header.setStyleSheet("font-size: 15px; font-weight: bold; color: #38BDF8;")
+        header.setStyleSheet(f"font-size: 15px; font-weight: bold; color: {'#0284C7' if is_light else '#38BDF8'};")
         layout.addWidget(header)
 
         self.calendar = QCalendarWidget(self)
@@ -2285,24 +2586,195 @@ def format_history_preview(text: str, max_chars: int = 240, max_lines: int = 3) 
     return combined
 
 
+class HistoryTreeWidget(QTreeWidget):
+    """
+    Accessible QTreeWidget for dictation history that navigates strictly across
+    visible transcript entries in visual order, skips non-selectable group headings,
+    keeps selection/focus synchronized, and scrolls minimally within its own viewport.
+    """
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("historyTree")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+
+    def visible_entry_items(self) -> List[QTreeWidgetItem]:
+        """Returns all visible, selectable history entry leaf items in visual display order."""
+        items: List[QTreeWidgetItem] = []
+        root = self.invisibleRootItem()
+        for i in range(root.childCount()):
+            top_item = root.child(i)
+            if top_item.isHidden():
+                continue
+            top_data = top_item.data(0, Qt.ItemDataRole.UserRole)
+            if isinstance(top_data, dict):
+                items.append(top_item)
+                continue
+            if not top_item.isExpanded():
+                continue
+            for j in range(top_item.childCount()):
+                leaf = top_item.child(j)
+                if not leaf.isHidden() and isinstance(leaf.data(0, Qt.ItemDataRole.UserRole), dict):
+                    items.append(leaf)
+        return items
+
+    def _navigate_entries(self, step: int) -> bool:
+        leaves = self.visible_entry_items()
+        if not leaves:
+            return True
+
+        curr = self.currentItem()
+        if curr is None:
+            sel = self.selectedItems()
+            curr = sel[0] if sel else None
+
+        idx = -1
+        if curr is not None:
+            for i, item in enumerate(leaves):
+                if item is curr:
+                    idx = i
+                    break
+
+        if idx == -1:
+            # If focus/current was on a group heading, resolve relative to its visual position
+            target = leaves[0] if step > 0 else leaves[-1]
+            if curr is not None and not isinstance(curr.data(0, Qt.ItemDataRole.UserRole), dict):
+                root = self.invisibleRootItem()
+                curr_top_idx = root.indexOfChild(curr)
+                if curr_top_idx >= 0:
+                    if step > 0:
+                        for leaf in leaves:
+                            parent = leaf.parent()
+                            if parent is not None and root.indexOfChild(parent) >= curr_top_idx:
+                                target = leaf
+                                break
+                    else:
+                        rev_match = None
+                        for leaf in leaves:
+                            parent = leaf.parent()
+                            if parent is not None and root.indexOfChild(parent) < curr_top_idx:
+                                rev_match = leaf
+                        if rev_match is not None:
+                            target = rev_match
+                        else:
+                            target = leaves[0]
+        else:
+            next_idx = max(0, min(len(leaves) - 1, idx + step))
+            target = leaves[next_idx]
+
+        if target is not self.currentItem() or target not in self.selectedItems():
+            self.setCurrentItem(target)
+        self.scrollToItem(target, QAbstractItemView.ScrollHint.EnsureVisible)
+        return True
+
+    def keyPressEvent(self, event):
+        if QApplication.activePopupWidget() is not None:
+            event.ignore()
+            return
+        if self.state() == QAbstractItemView.State.EditingState:
+            super().keyPressEvent(event)
+            return
+        key = event.key()
+        if event.modifiers() & (
+            Qt.KeyboardModifier.ControlModifier
+            | Qt.KeyboardModifier.AltModifier
+            | Qt.KeyboardModifier.MetaModifier
+        ):
+            if key in (Qt.Key.Key_Down, Qt.Key.Key_Up, Qt.Key.Key_Home, Qt.Key.Key_End):
+                event.ignore()
+                return
+            super().keyPressEvent(event)
+            return
+        if key == Qt.Key.Key_Down:
+            self._navigate_entries(1)
+            event.accept()
+            return
+        if key == Qt.Key.Key_Up:
+            self._navigate_entries(-1)
+            event.accept()
+            return
+        if key == Qt.Key.Key_Home:
+            leaves = self.visible_entry_items()
+            if leaves:
+                if leaves[0] is not self.currentItem() or leaves[0] not in self.selectedItems():
+                    self.setCurrentItem(leaves[0])
+                self.scrollToItem(leaves[0], QAbstractItemView.ScrollHint.EnsureVisible)
+            event.accept()
+            return
+        if key == Qt.Key.Key_End:
+            leaves = self.visible_entry_items()
+            if leaves:
+                if leaves[-1] is not self.currentItem() or leaves[-1] not in self.selectedItems():
+                    self.setCurrentItem(leaves[-1])
+                self.scrollToItem(leaves[-1], QAbstractItemView.ScrollHint.EnsureVisible)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class HistoryTranscriptDelegate(QStyledItemDelegate):
     """
-    Delegate for multi-line transcript rendering in the History QTreeWidget.
-    Dynamically computes height to show up to 3 lines with clean text wrapping.
+    Delegate for crisp multi-line transcript rendering in Column 0 of the History QTreeWidget
+    while keeping metadata columns (Application, Model, Time) cleanly single-line and readable.
     """
     def sizeHint(self, option, index):
-        if index.column() == 0 and index.parent().isValid():
+        if not index.parent().isValid():
+            return QSize(option.rect.width(), 34)
+        if index.column() == 0:
             text = index.data(Qt.ItemDataRole.DisplayRole) or ""
-            col_w = option.widget.columnWidth(0) if option.widget else 500
+            raw_w = option.widget.columnWidth(0) if option.widget else 0
+            col_w = raw_w if raw_w >= 140 else 280
             doc = QTextDocument()
-            doc.setDefaultFont(option.font)
-            doc.setTextWidth(max(150, col_w - 36))
+            t_font = QFont("Times New Roman", 10)
+            doc.setDefaultFont(t_font)
+            txt_opt = QTextOption()
+            txt_opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+            doc.setDefaultTextOption(txt_opt)
+            doc.setTextWidth(max(160, col_w - 22))
             doc.setPlainText(text)
 
-            line_height = option.fontMetrics.lineSpacing()
+            line_height = QFontMetrics(t_font).lineSpacing()
             needed_h = int(doc.size().height())
-            return QSize(int(doc.idealWidth()), max(line_height + 14, needed_h + 14))
-        return super().sizeHint(option, index)
+            return QSize(max(160, col_w), max(46, line_height + 16, needed_h + 18))
+        base = super().sizeHint(option, index)
+        return QSize(base.width() + 14, max(46, base.height() + 12))
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index):
+        if not index.parent().isValid() or index.column() != 0:
+            super().paint(painter, option, index)
+            return
+
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        text = opt.text
+        opt.text = ""
+
+        style = opt.widget.style() if opt.widget else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+
+        painter.save()
+        painter.setFont(QFont("Times New Roman", 10))
+        is_light = opt.palette.text().color().lightness() < 128
+        if opt.state & QStyle.StateFlag.State_Selected:
+            painter.setPen(QColor("#1E1B4B") if is_light else QColor("#FFFFFF"))
+        else:
+            fg = index.data(Qt.ItemDataRole.ForegroundRole)
+            if isinstance(fg, QBrush):
+                painter.setPen(fg.color())
+            elif isinstance(fg, QColor):
+                painter.setPen(fg)
+            else:
+                painter.setPen(opt.palette.text().color())
+
+        text_rect = opt.rect.adjusted(8, 7, -8, -7)
+        painter.drawText(
+            text_rect,
+            Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            text,
+        )
+        painter.restore()
 COMBINATION_SHOWCASE_DATA = [
     {
         "id": "combo_exec",
@@ -2460,6 +2932,8 @@ class NeonWaveCanvas(QWidget):
         self.timer.start(50)
 
     def _tick(self):
+        if not self.isVisible():
+            return
         self.phase += 0.12
         self.update()
 
@@ -2494,25 +2968,25 @@ class NeonWaveCanvas(QWidget):
 
 
 class SidebarWaveCard(QFrame):
-    """Luxury Neon Soundwave Card with brand motto at bottom of sidebar."""
+    """Luxury Obsidian Soundwave Card with VAD status at bottom of sidebar."""
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("sidebarWaveCard")
         vbox = QVBoxLayout(self)
-        vbox.setContentsMargins(6, 10, 6, 10)
-        vbox.setSpacing(6)
+        vbox.setContentsMargins(6, 8, 6, 8)
+        vbox.setSpacing(5)
         vbox.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.wave_canvas = NeonWaveCanvas(self)
         vbox.addWidget(self.wave_canvas)
 
-        self.slogan = QLabel("SPEAK • TRANSCRIBE • CREATE\nWITH GEMINI FLOW", self)
+        self.slogan = QLabel("16KHZ SILERO VAD READY", self)
         self.slogan.setObjectName("waveSlogan")
         self.slogan.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.slogan.setStyleSheet("""
-            font-size: 8px;
-            font-weight: 800;
-            letter-spacing: 0.8px;
+            font-size: 9px;
+            font-weight: 700;
+            letter-spacing: 0.9px;
             border: none;
             background: transparent;
         """)
@@ -2520,13 +2994,15 @@ class SidebarWaveCard(QFrame):
 
 
 class SidebarNavButton(QPushButton):
-    """Custom navigation pill button for the left sidebar."""
-    def __init__(self, icon_str: str, label_str: str, index: int, parent=None):
-        super().__init__(f"  {icon_str}  {label_str}", parent)
+    """Luxury navigation pill button with monochrome SVG icon and 3px left accent."""
+    def __init__(self, icon_key: str, label_str: str, index: int, parent=None):
+        super().__init__(f"  {label_str}", parent)
+        self.icon_key = icon_key
         self.index = index
-        self.setFixedHeight(38)
+        self.setFixedHeight(34)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
+        self.setFont(QFont("Century", 10, QFont.Weight.Medium))
+        self.setIconSize(QSize(15, 15))
         self.is_active_state = False
         self.is_light_mode = False
         self.set_active(False)
@@ -2538,53 +3014,71 @@ class SidebarNavButton(QPushButton):
     def set_active(self, active: bool):
         self.is_active_state = active
         if active:
-            self.setStyleSheet("""
-                QPushButton {
-                    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #2563EB, stop:0.5 #3B82F6, stop:1 #4F46E5);
-                    color: #FFFFFF;
-                    border: 1px solid rgba(255, 255, 255, 0.25);
-                    border-radius: 8px;
-                    text-align: left;
-                    padding-left: 10px;
-                    font-weight: 700;
-                    font-size: 12px;
-                }
-            """)
+            icon_color = "#4F46E5" if self.is_light_mode else "#818CF8"
+            self.setIcon(svg_icon(self.icon_key, icon_color, 15))
+            if self.is_light_mode:
+                self.setStyleSheet("""
+                    QPushButton {
+                        background-color: #EEF2FF;
+                        color: #1E1B4B;
+                        border: 1px solid #C7D2FE;
+                        border-left: 3px solid #4F46E5;
+                        border-radius: 8px;
+                        text-align: left;
+                        padding-left: 10px;
+                        font-weight: 600;
+                        font-size: 12.5px;
+                    }
+                """)
+            else:
+                self.setStyleSheet("""
+                    QPushButton {
+                        background-color: rgba(255, 255, 255, 0.065);
+                        color: #FFFFFF;
+                        border: 1px solid rgba(255, 255, 255, 0.09);
+                        border-left: 3px solid #818CF8;
+                        border-radius: 8px;
+                        text-align: left;
+                        padding-left: 10px;
+                        font-weight: 600;
+                        font-size: 12.5px;
+                    }
+                """)
         else:
+            icon_color = "#64748B" if self.is_light_mode else "#7B8399"
+            self.setIcon(svg_icon(self.icon_key, icon_color, 15))
             if self.is_light_mode:
                 self.setStyleSheet("""
                     QPushButton {
                         background-color: transparent;
-                        color: #000000;
+                        color: #475569;
                         border: 1px solid transparent;
                         border-radius: 8px;
                         text-align: left;
-                        padding-left: 10px;
-                        font-weight: 700;
-                        font-size: 12px;
+                        padding-left: 12px;
+                        font-weight: 500;
+                        font-size: 12.5px;
                     }
                     QPushButton:hover {
-                        background-color: #EFF6FF;
-                        color: #0284C7;
-                        border: 1px solid #93C5FD;
+                        background-color: #F1F5F9;
+                        color: #0F172A;
                     }
                 """)
             else:
                 self.setStyleSheet("""
                     QPushButton {
                         background-color: transparent;
-                        color: #94A3B8;
+                        color: #949DB2;
                         border: 1px solid transparent;
                         border-radius: 8px;
                         text-align: left;
-                        padding-left: 10px;
-                        font-weight: 600;
-                        font-size: 12px;
+                        padding-left: 12px;
+                        font-weight: 500;
+                        font-size: 12.5px;
                     }
                     QPushButton:hover {
-                        background-color: rgba(30, 41, 59, 0.7);
+                        background-color: rgba(255, 255, 255, 0.045);
                         color: #F8FAFC;
-                        border: 1px solid rgba(255, 255, 255, 0.08);
                     }
                 """)
 
@@ -2596,6 +3090,8 @@ class SettingsDialog(QDialog):
     command_test_finished = pyqtSignal(bool, str, str, object)  # (ok, out_or_err, inp, cmd)
     benchmark_step = pyqtSignal(object, int)  # (result, step)
     benchmark_done = pyqtSignal(str)  # (model)
+    audio_env_updated = pyqtSignal(object, bool)  # (env_dict, user_triggered)
+    mic_test_started = pyqtSignal(bool, int)  # (ok, req_id)
 
     def __init__(self, config_manager, gemini_engine, text_injector=None, main_app=None, parent=None):
         super().__init__(parent)
@@ -2604,7 +3100,18 @@ class SettingsDialog(QDialog):
         self.text_injector = text_injector or TextInjector()
         self.main_app = main_app
         self.test_recorder = None
-        self.mic_test_timer = None
+        self._pending_test_recorder = None
+        self._mic_test_amp: float = 0.0
+        self._mic_test_active: bool = False
+        self._mic_test_starting: bool = False
+        self._mic_test_req_id: int = 0
+        self._last_mic_test_val: int = -1
+        self._last_mic_test_hot: Optional[bool] = None
+        self._mic_stream_op_lock = threading.Lock()
+        self._mic_scan_in_flight: bool = False
+        self.mic_test_timer = QTimer(self)
+        self.mic_test_timer.setInterval(33)
+        self.mic_test_timer.timeout.connect(self._update_mic_test_ui)
 
         # Connect background worker signals
         self.api_test_finished.connect(self._on_api_test_result)
@@ -2612,6 +3119,8 @@ class SettingsDialog(QDialog):
         self.command_test_finished.connect(self._on_interactive_command_test_result)
         self.benchmark_step.connect(self._on_benchmark_step)
         self.benchmark_done.connect(self._on_benchmark_done)
+        self.audio_env_updated.connect(self._on_audio_env_updated)
+        self.mic_test_started.connect(self._on_mic_test_started)
 
         # Advanced History Filter & Selection State
         self._history_search_query = ""
@@ -2619,12 +3128,15 @@ class SettingsDialog(QDialog):
         self._history_filter_category = None  # "date", "model", "app", "transformation"
         self._history_filter_value = None
         self._selected_entry_id = None
+        self._selected_entry_section = None
 
         # Live background sync state & timer (every 2.5 seconds)
-        self._last_history_mtime = 0.0
+        from ..config import HISTORY_FILE
+        _init_history = self.config.get_history()
+        self._last_history_mtime = HISTORY_FILE.stat().st_mtime if HISTORY_FILE.exists() else 0.0
         self._last_config_mtime = 0.0
-        self._last_history_len = len(self.config.get_history())
-        self._last_top_id = ""
+        self._last_history_len = len(_init_history)
+        self._last_top_id = _init_history[0].get("id", "") if _init_history else ""
 
         self.live_sync_timer = QTimer(self)
         self.live_sync_timer.setInterval(2500)
@@ -2637,6 +3149,8 @@ class SettingsDialog(QDialog):
             Qt.WindowType.WindowMinMaxButtonsHint |
             Qt.WindowType.WindowCloseButtonHint
         )
+        self._apply_window_icon()
+        self.setFont(QFont("Century", 10))
         self.setMinimumSize(1080, 680)
         self.theme_mode = self.config.get("theme_mode", "dark")
         self.setStyleSheet(LIGHT_STYLE if self.theme_mode == "light" else DARK_STYLE)
@@ -2697,32 +3211,63 @@ class SettingsDialog(QDialog):
         except Exception as e:
             logger.warning(f"Could not save window geometry: {e}")
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if hasattr(self, '_debounce_save_timer') and self._debounce_save_timer:
-            self._debounce_save_timer.start()
+    def _apply_window_icon(self):
+        """Sets multi-resolution QIcon and Win32 WM_SETICON on the dialog handle."""
+        try:
+            root_dir = Path(__file__).resolve().parent.parent.parent
+            ico_path = next(
+                (p for p in (root_dir / "app_icon.ico", root_dir / "assets" / "app_icon.ico") if p.exists()),
+                None,
+            )
+            png_path = next(
+                (p for p in (root_dir / "app_icon.png", root_dir / "assets" / "app_icon.png") if p.exists()),
+                None,
+            )
+            icon = QIcon()
+            if ico_path:
+                icon.addFile(str(ico_path))
+            if png_path:
+                icon.addFile(str(png_path))
+            if not icon.isNull():
+                self.setWindowIcon(icon)
+                app_inst = QApplication.instance()
+                if app_inst:
+                    app_inst.setWindowIcon(icon)
 
-    def moveEvent(self, event):
-        super().moveEvent(event)
-        if hasattr(self, '_debounce_save_timer') and self._debounce_save_timer:
-            self._debounce_save_timer.start()
+            if ico_path and sys.platform == "win32":
+                import ctypes
+                user32 = ctypes.windll.user32
+                hwnd = int(self.winId())
+                if hwnd:
+                    cx_sm = user32.GetSystemMetrics(49) or 16
+                    cy_sm = user32.GetSystemMetrics(50) or 16
+                    cx_lg = user32.GetSystemMetrics(11) or 32
+                    cy_lg = user32.GetSystemMetrics(12) or 32
+                    h_sm = user32.LoadImageW(0, str(ico_path), 1, cx_sm, cy_sm, 0x0010)
+                    h_lg = user32.LoadImageW(0, str(ico_path), 1, cx_lg, cy_lg, 0x0010)
+                    if h_sm:
+                        user32.SendMessageW(hwnd, 0x0080, 0, h_sm)
+                    if h_lg:
+                        user32.SendMessageW(hwnd, 0x0080, 1, h_lg)
+        except Exception as e:
+            logger.debug(f"SettingsDialog icon apply note: {e}")
 
-    def _create_hero_banner(self, icon: str, title: str, subtitle: str, quote: str = "", quote_icon: str = "✦") -> QFrame:
+    def _create_hero_banner(self, icon: str, title: str, subtitle: str, quote: str = "", quote_icon: str = "") -> QFrame:
         banner = QFrame(self)
         banner.setObjectName("tabHeroBanner")
         b_layout = QHBoxLayout(banner)
-        b_layout.setContentsMargins(12, 10, 12, 10)
-        b_layout.setSpacing(14)
+        b_layout.setContentsMargins(14, 10, 14, 10)
+        b_layout.setSpacing(12)
 
-        icon_container = QLabel(icon, banner)
-        icon_container.setFixedSize(46, 46)
+        icon_key = icon if icon in ("api", "hotkeys", "cost", "vocab", "dictionary", "quick", "history", "ai", "audio", "key", "spark", "mic") else "spark"
+        icon_container = QLabel(banner)
+        icon_container.setFixedSize(38, 38)
         icon_container.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon_container.setPixmap(svg_pixmap(icon_key, "#FFFFFF", 18))
         icon_container.setStyleSheet("""
-            background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #2563EB, stop:1 #4F46E5);
-            color: #FFFFFF;
-            font-size: 22px;
-            border-radius: 23px;
-            border: 2px solid rgba(255, 255, 255, 0.22);
+            background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #4F46E5, stop:1 #06B6D4);
+            border-radius: 10px;
+            border: 1px solid rgba(255, 255, 255, 0.20);
         """)
         b_layout.addWidget(icon_container)
 
@@ -2730,29 +3275,22 @@ class SettingsDialog(QDialog):
         text_box.setSpacing(2)
         t_lbl = QLabel(title, banner)
         t_lbl.setObjectName("heroBannerTitle")
-        t_lbl.setStyleSheet("font-family: 'Segoe UI', system-ui; border: none; background: transparent;")
+        t_lbl.setStyleSheet("font-family: 'Bell MT', 'Century', 'Times New Roman', serif; border: none; background: transparent;")
         text_box.addWidget(t_lbl)
 
         s_lbl = QLabel(subtitle, banner)
         s_lbl.setObjectName("heroBannerSubtitle")
         s_lbl.setWordWrap(True)
-        s_lbl.setStyleSheet("border: none; background: transparent; line-height: 1.3;")
+        s_lbl.setStyleSheet("font-family: 'Times New Roman', 'Century', serif; border: none; background: transparent;")
         text_box.addWidget(s_lbl)
         b_layout.addLayout(text_box, stretch=1)
 
         if quote:
-            q_box = QHBoxLayout()
-            q_box.setSpacing(6)
-            if quote_icon:
-                qi = QLabel(quote_icon, banner)
-                qi.setStyleSheet("color: #0284C7; font-size: 15px; border: none; background: transparent;")
-                q_box.addWidget(qi)
             ql = QLabel(f'"{quote}"', banner)
             ql.setObjectName("heroBannerQuote")
-            ql.setStyleSheet("border: none; background: transparent;")
+            ql.setStyleSheet("font-family: 'Comic Sans MS', 'Century', sans-serif; border: none; background: transparent;")
             ql.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            q_box.addWidget(ql)
-            b_layout.addLayout(q_box)
+            b_layout.addWidget(ql)
 
         return banner
 
@@ -2770,78 +3308,225 @@ class SettingsDialog(QDialog):
     def _apply_theme(self):
         is_light = (self.theme_mode == "light")
         self.setStyleSheet(LIGHT_STYLE if is_light else DARK_STYLE)
-        btn_text = "🌙 Dark Mode" if is_light else "☀️ Light Mode"
         if hasattr(self, "btn_theme_toggle"):
-            self.btn_theme_toggle.setText(btn_text)
+            self.btn_theme_toggle.setText("Dark Mode" if is_light else "Light Mode")
+            self.btn_theme_toggle.setIcon(svg_icon("moon" if is_light else "sun", "#475569" if is_light else "#CBD5E1", 14))
         for btn in getattr(self, "nav_buttons", []):
             if hasattr(btn, "set_theme"):
                 btn.set_theme(is_light)
-        # Propagate theme to hotkey buttons
         for hk_name in ["hotkey_btn", "prompt_hotkey_btn", "transform_hotkey_btn", "recover_hotkey_btn"]:
             if hasattr(self, hk_name) and hasattr(getattr(self, hk_name), "set_theme"):
                 getattr(self, hk_name).set_theme(is_light)
+        for w in self.findChildren(ToggleSwitch):
+            w.set_theme(is_light)
+        for w in self.findChildren(SegmentedControl):
+            w.set_theme(is_light)
+        for w in self.findChildren(SegmentedVUMeter):
+            w.set_theme(is_light)
+        if hasattr(self, "cmd_palette_btn"):
+            self.cmd_palette_btn.setIcon(svg_icon("search", "#64748B" if is_light else "#7C8499", 14))
+
+        ico_col = "#475569" if is_light else "#CBD5E1"
+        for btn_attr, ico_name in [
+            ("btn_restart", "refresh"),
+            ("btn_close", "close"),
+            ("btn_undo_auto_learn", "undo"),
+            ("btn_filter_by", "filter"),
+            ("btn_history_retention", "lock"),
+            ("btn_retranscribe_last", "mic"),
+            ("btn_pin_selected", "pin"),
+            ("btn_rename_selected", "edit"),
+            ("btn_copy_selected", "copy"),
+            ("btn_add_trigger_snippet", "plus"),
+            ("btn_edit_snippet", "edit"),
+            ("btn_test_mic", "mic"),
+        ]:
+            b = getattr(self, btn_attr, None)
+            if b is not None:
+                b.setIcon(svg_icon(ico_name, ico_col, 13))
+        if hasattr(self, "btn_refresh_mics") and self.btn_refresh_mics:
+            self.btn_refresh_mics.setIcon(svg_icon("refresh", "#0284C7" if is_light else "#7DD3FC", 13))
+
+        if hasattr(self, "vision_privacy_notice") and self.vision_privacy_notice:
+            self.vision_privacy_notice.setStyleSheet(
+                "font-family: 'Comic Sans MS', 'Century', sans-serif; font-size: 11px; color: #92400E; background: #FEF3C7; border: 1px solid #F59E0B; border-radius: 8px; padding: 8px 12px; margin-left: 50px;"
+                if is_light
+                else "font-family: 'Comic Sans MS', 'Century', sans-serif; font-size: 11px; color: #FDE68A; background: rgba(245, 158, 11, 0.10); border: 1px solid rgba(245, 158, 11, 0.30); border-radius: 8px; padding: 8px 12px; margin-left: 50px;"
+            )
+        if hasattr(self, "dict_quick_test_output") and self.dict_quick_test_output:
+            self.dict_quick_test_output.setStyleSheet(
+                "color: #065F46; background: #ECFDF5; border: 1px solid #6EE7B7; border-radius: 10px; padding: 5px 12px; font-family: 'Century', 'Times New Roman', serif; font-size: 12px; font-weight: 600;"
+                if is_light
+                else "color: #6EE7B7; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(52, 211, 153, 0.35); border-radius: 10px; padding: 5px 12px; font-family: 'Century', 'Times New Roman', serif; font-size: 12px; font-weight: 600;"
+            )
+        if hasattr(self, "_cost_kpi_widgets") and "cost" in self._cost_kpi_widgets:
+            self._cost_kpi_widgets["cost"][0].setStyleSheet(
+                f"color: {'#059669' if is_light else '#34D399'}; font-family: 'Bell MT', 'Century', 'Times New Roman', serif; font-size: 23px; font-weight: 700; border: none; background: transparent;"
+            )
+        if hasattr(self, "history_tree") and self.history_tree:
+            pal = self.history_tree.palette()
+            pal.setColor(pal.ColorRole.Highlight, QColor("#EEF2FF") if is_light else QColor(99, 102, 241, 42))
+            self.history_tree.setPalette(pal)
+
+        if getattr(self, "_initial_load_done", False):
+            if hasattr(self, "vocab_table") and self.vocab_table:
+                self._refresh_vocab_table()
+                self._filter_vocab_table(self.vocab_search.text() if hasattr(self, "vocab_search") else "")
+                if hasattr(self, "vocab_test_input"):
+                    self._on_vocab_test_changed(self.vocab_test_input.text())
+            if hasattr(self, "dict_table") and self.dict_table:
+                self._refresh_dictionary()
+                self._filter_dictionary(self.dict_search.text() if hasattr(self, "dict_search") else "")
+            if hasattr(self, "snippet_table") and self.snippet_table:
+                self._refresh_snippets()
+            if hasattr(self, "history_tree") and self.history_tree:
+                self._refresh_history()
+            if hasattr(self, "lang_table") and self.lang_table:
+                self._update_lang_status_badge()
+            if hasattr(self, "mic_status_badge") and self.mic_status_badge:
+                self._update_mic_specs_display()
+            if hasattr(self, "cb_auto_cost_mode") and self.cb_auto_cost_mode:
+                self._on_auto_cost_toggled(self.cb_auto_cost_mode.isChecked())
 
     def _on_tab_changed(self, idx: int):
         for i, btn in enumerate(getattr(self, "nav_buttons", [])):
             btn.set_active(i == idx)
+        if hasattr(self, "tabs") and idx >= 0:
+            tab_txt = self.tabs.tabText(idx).lower()
+            if "audio" not in tab_txt and (getattr(self, "_mic_test_active", False) or getattr(self, "_mic_test_starting", False) or getattr(self, "test_recorder", None) is not None):
+                self._stop_mic_test()
+            if (
+                "history" in tab_txt
+                and hasattr(self, "history_tree")
+                and self.history_tree is not None
+                and QApplication.activePopupWidget() is None
+            ):
+                fw = QApplication.focusWidget()
+                if fw is None or fw not in (getattr(self, "history_search", None), getattr(self, "history_detail_text", None), getattr(self, "history_raw_detail_text", None)):
+                    self.history_tree.setFocus(Qt.FocusReason.TabFocusReason)
+
+    def _open_command_palette(self):
+        entries = [
+            ("Go to API & Routing", "Section 01", lambda: self.tabs.setCurrentIndex(0)),
+            ("Go to Hotkeys Mode", "Section 02", lambda: self.tabs.setCurrentIndex(1)),
+            ("Go to Cost & Productivity", "Section 03", lambda: self.tabs.setCurrentIndex(2)),
+            ("Go to Vocabulary Engine", "Section 04", lambda: self.tabs.setCurrentIndex(3)),
+            ("Go to Custom Dictionary", "Section 05", lambda: self.tabs.setCurrentIndex(4)),
+            ("Go to Quick Text", "Section 06", lambda: self.tabs.setCurrentIndex(5)),
+            ("Go to History", "Section 07", lambda: self.tabs.setCurrentIndex(6)),
+            ("Go to AI Dictation", "Section 08", lambda: self.tabs.setCurrentIndex(7)),
+            ("Go to Audio Device", "Section 09", lambda: self.tabs.setCurrentIndex(8)),
+            ("Toggle Obsidian Dark / Light Theme", "Appearance", self._toggle_theme),
+            ("Test & Save Gemini API Key", "Action", self._test_api),
+            ("Test Microphone Input", "Action", lambda: (self.tabs.setCurrentIndex(8), self._toggle_mic_test())),
+            ("Save & Apply Changes", "Action", self._save_settings),
+        ]
+        dlg = CommandPaletteDialog(entries, is_light=(self.theme_mode == "light"), parent=self)
+        dlg.exec()
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 14, 14, 12)
+        layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(10)
+
+        # Global Luxury Top Bar (Brand + Ctrl+K Command Palette + Engine Status Pill)
+        top_bar = QFrame(self)
+        top_bar.setObjectName("globalTopBar")
+        top_bar.setFixedHeight(48)
+        tb_lay = QHBoxLayout(top_bar)
+        tb_lay.setContentsMargins(14, 6, 14, 6)
+        tb_lay.setSpacing(10)
+
+        brand_badge = QLabel(top_bar)
+        brand_badge.setFixedSize(26, 26)
+        brand_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        brand_badge.setPixmap(svg_pixmap("spark", "#FFFFFF", 14))
+        brand_badge.setStyleSheet(
+            "background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #6366F1, stop:1 #22D3EE); "
+            "border-radius: 7px; border: none;"
+        )
+        tb_lay.addWidget(brand_badge)
+
+        tb_title = QLabel("Gemini Flow", top_bar)
+        tb_title.setObjectName("sidebarBrandTitle")
+        tb_title.setStyleSheet("font-size: 13.5px; font-weight: 700; border: none; background: transparent;")
+        tb_lay.addWidget(tb_title)
+
+        tb_ver = QLabel("Enterprise", top_bar)
+        tb_ver.setObjectName("milestoneBadge")
+        tb_lay.addWidget(tb_ver)
+
+        tb_lay.addStretch(1)
+
+        self.cmd_palette_btn = QPushButton("Search commands, transcripts, or settings...    [Ctrl+K]", top_bar)
+        self.cmd_palette_btn.setObjectName("cmdPaletteBtn")
+        self.cmd_palette_btn.setMinimumWidth(340)
+        self.cmd_palette_btn.setFixedHeight(32)
+        self.cmd_palette_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cmd_palette_btn.setIcon(svg_icon("search", "#7C8499", 14))
+        self.cmd_palette_btn.clicked.connect(self._open_command_palette)
+        tb_lay.addWidget(self.cmd_palette_btn)
+
+        tb_lay.addStretch(1)
+
+        self.global_status_pill = QLabel("Engine Ready", top_bar)
+        self.global_status_pill.setObjectName("globalStatusPill")
+        tb_lay.addWidget(self.global_status_pill)
+
+        layout.addWidget(top_bar)
+
+        self._cmd_shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
+        self._cmd_shortcut.activated.connect(self._open_command_palette)
 
         # Main Body: Left Sidebar + Right Tabbed Stack
         main_body_layout = QHBoxLayout()
-        main_body_layout.setSpacing(14)
+        main_body_layout.setSpacing(12)
         main_body_layout.setContentsMargins(0, 0, 0, 0)
 
-        # 1. Left Vertical Navigation Sidebar
+        # 1. Left Vertical Navigation Sidebar (Grouped, Monochrome SVG Icons)
         self.sidebar_frame = QFrame(self)
         self.sidebar_frame.setObjectName("leftSidebar")
-        self.sidebar_frame.setFixedWidth(220)
+        self.sidebar_frame.setFixedWidth(216)
         sidebar_layout = QVBoxLayout(self.sidebar_frame)
-        sidebar_layout.setContentsMargins(10, 12, 10, 10)
-        sidebar_layout.setSpacing(3)
+        sidebar_layout.setContentsMargins(10, 10, 10, 10)
+        sidebar_layout.setSpacing(2)
 
-        # Sidebar Header Branding
-        sb_brand = QHBoxLayout()
-        sb_brand.setSpacing(8)
-        sb_brand.setContentsMargins(6, 4, 6, 8)
-        sb_icon = QLabel("♾️", self.sidebar_frame)
-        sb_icon.setStyleSheet("font-size: 18px; color: #0284C7; border: none; background: transparent;")
-        sb_brand.addWidget(sb_icon)
-        sb_title = QLabel("Gemini Flow", self.sidebar_frame)
-        sb_title.setObjectName("sidebarBrandTitle")
-        sb_title.setStyleSheet("font-size: 15px; font-weight: 800; font-family: 'Segoe UI', system-ui; border: none; background: transparent;")
-        sb_brand.addWidget(sb_title)
-        sb_brand.addStretch()
-
-        sidebar_layout.addLayout(sb_brand)
-
-        # Nav Buttons (10 sections)
         self.nav_buttons = []
-        nav_items = [
-            ("🔑", "API General"),
-            ("⌨️", "Hotkeys Mode"),
-            ("📊", "Cost Productivity"),
-            ("📖", "Vocabulary Engine"),
-            ("📁", "Custom Dictionary"),
-            ("⚡", "Quick Text"),
-            ("🕒", "History"),
-            ("👤", "Profiles"),
-            ("🎙️", "AI Dictation"),
-            ("🔊", "Audio Device")
+        nav_groups = [
+            ("WORKSPACE", [
+                ("api", "API General", 0),
+                ("hotkeys", "Hotkeys Mode", 1),
+                ("cost", "Cost Productivity", 2),
+                ("history", "History", 6),
+            ]),
+            ("INTELLIGENCE", [
+                ("vocab", "Vocabulary Engine", 3),
+                ("dictionary", "Custom Dictionary", 4),
+                ("quick", "Quick Text", 5),
+                ("ai", "AI Dictation", 7),
+            ]),
+            ("CAPTURE", [
+                ("audio", "Audio Device", 8),
+            ]),
         ]
 
-        for idx, (icon_str, title_str) in enumerate(nav_items):
-            btn = SidebarNavButton(icon_str, title_str, idx, self.sidebar_frame)
-            btn.clicked.connect(lambda checked=False, i=idx: self.tabs.setCurrentIndex(i))
-            self.nav_buttons.append(btn)
-            sidebar_layout.addWidget(btn)
+        # Build buttons indexed 0..8 matching self.tabs order
+        buttons_by_idx = {}
+        for group_title, items in nav_groups:
+            grp_lbl = QLabel(group_title, self.sidebar_frame)
+            grp_lbl.setObjectName("navGroupLabel")
+            sidebar_layout.addWidget(grp_lbl)
+            for icon_key, title_str, tab_idx in items:
+                btn = SidebarNavButton(icon_key, title_str, tab_idx, self.sidebar_frame)
+                btn.clicked.connect(lambda checked=False, i=tab_idx: self.tabs.setCurrentIndex(i))
+                buttons_by_idx[tab_idx] = btn
+                sidebar_layout.addWidget(btn)
+
+        self.nav_buttons = [buttons_by_idx[i] for i in range(9)]
 
         sidebar_layout.addStretch()
 
-        # Bottom Sidebar Neon Waveform Box
+        # Bottom Sidebar Soundwave Card
         self.sidebar_wave_card = SidebarWaveCard(self.sidebar_frame)
         sidebar_layout.addWidget(self.sidebar_wave_card)
 
@@ -2853,16 +3538,15 @@ class SettingsDialog(QDialog):
         self.tabs.tabBar().setVisible(False)
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
-        self.tabs.addTab(self._create_general_tab(), "🔑 API_General")
-        self.tabs.addTab(self._create_hotkeys_tab(), "⌨️ Hotkeys_Mode")
-        self.tabs.addTab(self._create_cost_tab(), "💰 Cost_Productivity")
-        self.tabs.addTab(self._create_vocabulary_tab(), "📁 Vocabulary Engine")
-        self.tabs.addTab(self._create_dictionary_tab(), "📖 Custom Dictionary")
-        self.tabs.addTab(self._create_snippets_tab(), "⚡ Quick Text")
-        self.tabs.addTab(self._create_history_tab(), "📜 History")
-        self.tabs.addTab(self._create_profiles_tab(), "⚡ Profiles")
-        self.tabs.addTab(self._create_ai_tab(), "🧠 AI Dictation")
-        self.tabs.addTab(self._create_audio_tab(), "🎙️ Audio Device")
+        self.tabs.addTab(self._create_general_tab(), "API_General")
+        self.tabs.addTab(self._create_hotkeys_tab(), "Hotkeys_Mode")
+        self.tabs.addTab(self._create_cost_tab(), "Cost_Productivity")
+        self.tabs.addTab(self._create_vocabulary_tab(), "Vocabulary Engine")
+        self.tabs.addTab(self._create_dictionary_tab(), "Custom Dictionary")
+        self.tabs.addTab(self._create_snippets_tab(), "Quick Text")
+        self.tabs.addTab(self._create_history_tab(), "History")
+        self.tabs.addTab(self._create_ai_tab(), "AI Dictation")
+        self.tabs.addTab(self._create_audio_tab(), "Audio Device")
 
         if self.nav_buttons:
             self.nav_buttons[0].set_active(True)
@@ -2870,36 +3554,39 @@ class SettingsDialog(QDialog):
         main_body_layout.addWidget(self.tabs, stretch=1)
         layout.addLayout(main_body_layout)
 
-        # Bottom Action Buttons
+        # Bottom Action Bar
         btn_box = QHBoxLayout()
-        self.btn_theme_toggle = QPushButton("☀️ Light Mode" if self.theme_mode == "dark" else "🌙 Dark Mode", self)
+        self.btn_theme_toggle = QPushButton("Light Mode" if self.theme_mode == "dark" else "Dark Mode", self)
         self.btn_theme_toggle.setObjectName("secondaryBtn")
-        self.btn_theme_toggle.setMinimumHeight(38)
-        self.btn_theme_toggle.setToolTip("Toggle between Dark Mode and Light Mode")
+        self.btn_theme_toggle.setMinimumHeight(36)
+        self.btn_theme_toggle.setToolTip("Toggle between Obsidian Dark and Light Mode")
         self.btn_theme_toggle.clicked.connect(self._toggle_theme)
         btn_box.addWidget(self.btn_theme_toggle)
 
         self.save_status_label = QLabel("", self)
-        self.save_status_label.setStyleSheet("color: #10B981; font-weight: 600; font-size: 13px; padding-left: 8px;")
+        self.save_status_label.setStyleSheet("color: #10B981; font-weight: 600; font-size: 12.5px; padding-left: 8px; border: none; background: transparent;")
         btn_box.addWidget(self.save_status_label)
         btn_box.addStretch()
 
-        self.btn_save = QPushButton("💾 Save Apply Changes", self)
+        self.btn_save = QPushButton("Save && Apply Changes", self)
         self.btn_save.setObjectName("saveBtn")
-        self.btn_save.setMinimumHeight(38)
+        self.btn_save.setIcon(svg_icon("check", "#FFFFFF", 14))
+        self.btn_save.setMinimumHeight(36)
         self.btn_save.clicked.connect(self._save_settings)
         btn_box.addWidget(self.btn_save)
 
-        self.btn_restart = QPushButton("🔄 Restart App", self)
+        self.btn_restart = QPushButton("Restart App", self)
         self.btn_restart.setObjectName("secondaryBtn")
-        self.btn_restart.setMinimumHeight(38)
+        self.btn_restart.setIcon(svg_icon("refresh", "#CBD5E1", 14))
+        self.btn_restart.setMinimumHeight(36)
         self.btn_restart.setToolTip("Saves changes and cleanly reloads Gemini Flow without rebooting Windows")
         self.btn_restart.clicked.connect(self._restart_app)
         btn_box.addWidget(self.btn_restart)
 
-        self.btn_close = QPushButton("✖ Close", self)
+        self.btn_close = QPushButton("Close", self)
         self.btn_close.setObjectName("secondaryBtn")
-        self.btn_close.setMinimumHeight(38)
+        self.btn_close.setIcon(svg_icon("close", "#CBD5E1", 14))
+        self.btn_close.setMinimumHeight(36)
         self.btn_close.clicked.connect(self.close)
         btn_box.addWidget(self.btn_close)
 
@@ -2909,37 +3596,43 @@ class SettingsDialog(QDialog):
     def _create_general_tab(self) -> QWidget:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setStyleSheet("QScrollArea { background: transparent; border: none; } QWidget#generalScrollChild { background: transparent; }")
 
         tab = QWidget()
         tab.setObjectName("generalScrollChild")
         layout = QVBoxLayout(tab)
-        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(14)
 
         # Top Hero Banner Card
         layout.addWidget(self._create_hero_banner(
-            icon="🔑",
+            icon="api",
             title="Google Gemini AI & Cloud Inference Engine",
-            subtitle="Configure your Gemini API credentials, default inference model, and automated payload routing.",
-            quote="Speech recognition redefined. Zero latency, infinite scale."
+            subtitle="Configure encrypted DPAPI API credentials, resilient multi-model failover routing, and core desktop behavior.",
+            quote="Zero latency, infinite scale."
         ))
 
-        # API Key Section Card
+        # 1. API Key Credentials Card
         api_card = QFrame(self)
         api_card.setObjectName("apiCard")
         api_card_layout = QVBoxLayout(api_card)
+        api_card_layout.setContentsMargins(16, 14, 16, 14)
         api_card_layout.setSpacing(10)
 
         api_header_layout = QHBoxLayout()
-        api_label = QLabel("🔑 Google Gemini API Key:", api_card)
+        api_label = QLabel("Google Gemini API Key", api_card)
         api_label.setObjectName("blueSectionHeader")
         api_header_layout.addWidget(api_label)
+        dpapi_pill = QLabel("Windows DPAPI Encrypted", api_card)
+        dpapi_pill.setObjectName("activePromptBadge")
+        api_header_layout.addWidget(dpapi_pill)
         api_header_layout.addStretch()
 
-        self.btn_get_api_key = QPushButton("🔗 Get Free API Key (AI Studio) ↗", api_card)
+        self.btn_get_api_key = QPushButton("Get Free API Key (AI Studio) ->", api_card)
         self.btn_get_api_key.setObjectName("secondaryBtn")
+        self.btn_get_api_key.setIcon(svg_icon("key", "#93C5FD", 13))
         self.btn_get_api_key.setToolTip("Opens Google AI Studio (aistudio.google.com) in browser to generate a free Gemini API key")
         self.btn_get_api_key.clicked.connect(self._open_ai_studio_link)
         api_header_layout.addWidget(self.btn_get_api_key)
@@ -2955,25 +3648,29 @@ class SettingsDialog(QDialog):
         self.api_key_input.editingFinished.connect(self._on_api_key_editing_finished)
         key_box.addWidget(self.api_key_input, stretch=4)
 
-        self.btn_toggle_key = QPushButton("👁️ Show", api_card)
+        self.btn_toggle_key = QPushButton("Show", api_card)
         self.btn_toggle_key.setObjectName("secondaryBtn")
+        self.btn_toggle_key.setIcon(svg_icon("eye", "#CBD5E1", 13))
         self.btn_toggle_key.clicked.connect(self._toggle_key_echo)
         key_box.addWidget(self.btn_toggle_key)
 
-        self.btn_paste_key = QPushButton("📋 Paste & Test", api_card)
+        self.btn_paste_key = QPushButton("Paste && Test", api_card)
         self.btn_paste_key.setObjectName("secondaryBtn")
+        self.btn_paste_key.setIcon(svg_icon("paste", "#CBD5E1", 13))
         self.btn_paste_key.setToolTip("Paste API key from clipboard, sanitize, and test automatically")
         self.btn_paste_key.clicked.connect(self._paste_api_key)
         key_box.addWidget(self.btn_paste_key)
 
-        self.btn_clear_key = QPushButton("✖ Clear", api_card)
+        self.btn_clear_key = QPushButton("Clear", api_card)
         self.btn_clear_key.setObjectName("secondaryBtn")
+        self.btn_clear_key.setIcon(svg_icon("close", "#CBD5E1", 13))
         self.btn_clear_key.setToolTip("Clear API key")
         self.btn_clear_key.clicked.connect(self._clear_api_key)
         key_box.addWidget(self.btn_clear_key)
 
-        self.btn_test_api = QPushButton("⚡ Test & Save", api_card)
-        self.btn_test_api.setStyleSheet("background-color: #0284C7; color: white; font-weight: 700; border-radius: 6px; padding: 6px 14px;")
+        self.btn_test_api = QPushButton("Test && Save", api_card)
+        self.btn_test_api.setObjectName("saveBtn")
+        self.btn_test_api.setIcon(svg_icon("spark", "#FFFFFF", 13))
         self.btn_test_api.setToolTip("Validates connection to Gemini API and automatically activates the key")
         self.btn_test_api.clicked.connect(self._test_api)
         key_box.addWidget(self.btn_test_api)
@@ -2985,15 +3682,20 @@ class SettingsDialog(QDialog):
         api_card_layout.addWidget(self.api_status_label)
 
         # Groq LPU Whisper API Key Section
-        api_card_layout.addSpacing(6)
+        sep_groq = QFrame(api_card)
+        sep_groq.setObjectName("tabSeparator")
+        sep_groq.setFixedHeight(1)
+        api_card_layout.addWidget(sep_groq)
+
         groq_header_layout = QHBoxLayout()
-        groq_label = QLabel("⚡ Groq API Key (for Groq Whisper Large V3 Turbo — Sub-250ms LPU):", api_card)
+        groq_label = QLabel("Groq API Key (Whisper Large V3 Turbo · Sub-250ms LPU)", api_card)
         groq_label.setObjectName("blueSectionHeader")
         groq_header_layout.addWidget(groq_label)
         groq_header_layout.addStretch()
 
-        self.btn_get_groq_key = QPushButton("🔗 Get Free Groq Key (console.groq.com) ↗", api_card)
+        self.btn_get_groq_key = QPushButton("Get Free Groq Key ->", api_card)
         self.btn_get_groq_key.setObjectName("secondaryBtn")
+        self.btn_get_groq_key.setIcon(svg_icon("key", "#93C5FD", 13))
         self.btn_get_groq_key.setToolTip("Opens Groq Console (console.groq.com/keys) in browser to generate a free Groq API key")
         self.btn_get_groq_key.clicked.connect(self._open_groq_console_link)
         groq_header_layout.addWidget(self.btn_get_groq_key)
@@ -3008,25 +3710,29 @@ class SettingsDialog(QDialog):
         self.groq_key_input.textChanged.connect(self._on_groq_key_text_changed)
         groq_key_box.addWidget(self.groq_key_input, stretch=4)
 
-        self.btn_toggle_groq_key = QPushButton("👁️ Show", api_card)
+        self.btn_toggle_groq_key = QPushButton("Show", api_card)
         self.btn_toggle_groq_key.setObjectName("secondaryBtn")
+        self.btn_toggle_groq_key.setIcon(svg_icon("eye", "#CBD5E1", 13))
         self.btn_toggle_groq_key.clicked.connect(self._toggle_groq_key_echo)
         groq_key_box.addWidget(self.btn_toggle_groq_key)
 
-        self.btn_paste_groq_key = QPushButton("📋 Paste & Test", api_card)
+        self.btn_paste_groq_key = QPushButton("Paste && Test", api_card)
         self.btn_paste_groq_key.setObjectName("secondaryBtn")
+        self.btn_paste_groq_key.setIcon(svg_icon("paste", "#CBD5E1", 13))
         self.btn_paste_groq_key.setToolTip("Paste Groq API key from clipboard, sanitize, and test automatically")
         self.btn_paste_groq_key.clicked.connect(self._paste_groq_key)
         groq_key_box.addWidget(self.btn_paste_groq_key)
 
-        self.btn_clear_groq_key = QPushButton("✖ Clear", api_card)
+        self.btn_clear_groq_key = QPushButton("Clear", api_card)
         self.btn_clear_groq_key.setObjectName("secondaryBtn")
+        self.btn_clear_groq_key.setIcon(svg_icon("close", "#CBD5E1", 13))
         self.btn_clear_groq_key.setToolTip("Clear Groq API key")
         self.btn_clear_groq_key.clicked.connect(self._clear_groq_key)
         groq_key_box.addWidget(self.btn_clear_groq_key)
 
-        self.btn_test_groq_api = QPushButton("⚡ Test & Save", api_card)
-        self.btn_test_groq_api.setStyleSheet("background-color: #0284C7; color: white; font-weight: 700; border-radius: 6px; padding: 6px 14px;")
+        self.btn_test_groq_api = QPushButton("Test && Save", api_card)
+        self.btn_test_groq_api.setObjectName("saveBtn")
+        self.btn_test_groq_api.setIcon(svg_icon("spark", "#FFFFFF", 13))
         self.btn_test_groq_api.setToolTip("Validates connection to Groq API and automatically activates the key")
         self.btn_test_groq_api.clicked.connect(self._test_groq_api)
         groq_key_box.addWidget(self.btn_test_groq_api)
@@ -3039,15 +3745,24 @@ class SettingsDialog(QDialog):
 
         layout.addWidget(api_card)
 
-        # Model Selection (Intelligent Router + Models)
-        model_label = QLabel("Gemini AI Model / Routing Mode:")
-        layout.addWidget(model_label)
+        # 2. Primary Model & Whisper Configuration Card
+        routing_card = QFrame(tab)
+        routing_card.setObjectName("secCard")
+        rc_lay = QVBoxLayout(routing_card)
+        rc_lay.setContentsMargins(16, 14, 16, 14)
+        rc_lay.setSpacing(10)
+
+        model_row = QHBoxLayout()
+        model_label = QLabel("Primary AI Model / Routing Mode:", routing_card)
+        model_label.setObjectName("controlLabel")
+        model_label.setMinimumWidth(215)
+        model_row.addWidget(model_label)
+
         self.model_combo = SafeComboBox(self)
         mv = self.model_combo.view()
         mv.setTextElideMode(Qt.TextElideMode.ElideRight)
         mv.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         mv.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        # configured native view
         self.model_combo.setMaxVisibleItems(10)
         for text, data in [
             ("Offline Whisper AI (Faster-Whisper int8 — Sub-300ms — Default Recommended)", "offline-whisper"),
@@ -3055,7 +3770,7 @@ class SettingsDialog(QDialog):
             ("Moonshine ONNX (Useful-Sensors Edge Speech — Sub-100ms CPU)", "moonshine-onnx"),
             ("gemini-2.5-flash (Dedicated Speech & Multimodal — Ultra Fast < 1.5s)", "gemini-2.5-flash"),
             ("gemini-3.5-flash-lite (Lowest Latency < 1.0s)", "gemini-3.5-flash-lite"),
-            ("ollama-qwen2.5 (Ollama Qwen 2.5 3B — 100% Local GPU Offline Brain)", "ollama-qwen2.5")
+            ("ollama-qwen3 (Ollama Qwen 3 1.7B — 100% Local GPU Offline Brain)", "ollama-qwen3")
         ]:
             self.model_combo.addItem(text, data)
         _diag_tips = {
@@ -3064,7 +3779,7 @@ class SettingsDialog(QDialog):
             "moonshine-onnx": "Moonshine ONNX (Useful-Sensors Moonshine edge speech engine).\n- Status: Ultra-fast sub-100ms on-device ASR without GPU.\n- Setup: Supports models/moonshine/ local weights (rescues via Offline Whisper AI if weights are not found).",
             "gemini-2.5-flash": "Gemini 2.5 Flash (Multimodal Cloud Speech).\n- Status: High accuracy and natural formatting (< 1.5s).\n- Setup: Requires Google Gemini API key.",
             "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite (Lowest Latency Cloud Speech).\n- Status: Fast sub-second transcription (< 1.0s).\n- Setup: Requires Google Gemini API key.",
-            "ollama-qwen2.5": "Ollama Qwen 2.5 3B (100% Local GPU Offline Brain).\n- Status: Local LLM text correction via Ollama.\n- Setup: Requires Ollama server running on http://localhost:11434."
+            "ollama-qwen3": "Ollama Qwen 3 1.7B (100% Local GPU Offline Brain, ~1.4 GB, think: false).\n- Status: Local LLM text correction via Ollama.\n- Setup: Requires Ollama server running on http://127.0.0.1:11434 with 'ollama pull qwen3:1.7b'."
         }
         for _i in range(self.model_combo.count()):
             _d = self.model_combo.itemData(_i)
@@ -3072,71 +3787,45 @@ class SettingsDialog(QDialog):
                 self.model_combo.setItemData(_i, _diag_tips[_d], Qt.ItemDataRole.ToolTipRole)
 
         self.model_combo.currentIndexChanged.connect(self._on_general_model_combo_changed)
-        layout.addWidget(self.model_combo)
+        model_row.addWidget(self.model_combo, stretch=1)
+        rc_lay.addLayout(model_row)
 
-        # Offline Whisper Engine Model Selection
         whisper_box = QHBoxLayout()
-        whisper_lbl = QLabel("Offline Whisper Engine Model:")
-        whisper_lbl.setStyleSheet("font-size: 13px; font-weight: 600;")
+        whisper_lbl = QLabel("Offline Whisper Engine Model:", routing_card)
+        whisper_lbl.setObjectName("controlLabel")
+        whisper_lbl.setMinimumWidth(215)
         whisper_box.addWidget(whisper_lbl)
         self.whisper_model_combo = SafeComboBox(self)
-        # self.whisper_model_combo uses native view
         self.whisper_model_combo.addItems([
             "small.en (Recommended — 2.8x Real-Time, Highest Accuracy)",
             "base.en (Fast — Standard Accuracy)",
             "tiny.en (Ultra-Fast — Lightweight)"
         ])
-        whisper_box.addWidget(self.whisper_model_combo, stretch=2)
-        layout.addLayout(whisper_box)
+        whisper_box.addWidget(self.whisper_model_combo, stretch=1)
+        rc_lay.addLayout(whisper_box)
+        layout.addWidget(routing_card)
 
-        # Auto-paste & Sound options
-        self.cb_auto_paste = QCheckBox("Automatically paste transcribed text into active cursor position")
-        layout.addWidget(self.cb_auto_paste)
+        # 3. Grouped Behavior & Startup Card (Apple Pill ToggleSwitches)
+        behav_card = QFrame(tab)
+        behav_card.setObjectName("secCard")
+        bh_lay = QVBoxLayout(behav_card)
+        bh_lay.setContentsMargins(16, 12, 16, 12)
+        bh_lay.setSpacing(8)
 
-        self.cb_sounds = QCheckBox("Play subtle sound cues on start, stop, and cancellation")
-        layout.addWidget(self.cb_sounds)
+        bh_hdr = QLabel("Behavior & Startup Preferences", behav_card)
+        bh_hdr.setObjectName("blueSectionHeader")
+        bh_lay.addWidget(bh_hdr)
 
-        self.cb_auto_prompt = QCheckBox("✨ Automatically convert voice to structured AI Prompts in AI Coding Agents (Antigravity, VS Code, Windsurf, Cursor)")
-        self.cb_auto_prompt.setToolTip("When checked: Converts voice to formatted AI Prompts in IDEs and keeps verbatim speech in clipboard.\nWhen unchecked: Outputs 100% pure, clean, natural speech dictation with perfect grammar & punctuation everywhere.")
-        layout.addWidget(self.cb_auto_prompt)
+        self.cb_auto_paste = ToggleSwitch("Automatically paste transcribed text into active cursor position", behav_card)
+        bh_lay.addWidget(self.cb_auto_paste)
 
-        self.cb_start_with_windows = QCheckBox("Start Gemini Flow automatically when Windows starts (Recommended)")
-        layout.addWidget(self.cb_start_with_windows)
+        self.cb_sounds = ToggleSwitch("Play subtle acoustic feedback cues on start, stop, and cancellation", behav_card)
+        bh_lay.addWidget(self.cb_sounds)
 
-        # Privacy, History Retention & Governance Card
-        sec_card = QFrame(self)
-        sec_card.setObjectName("secCard")
-        sec_layout = QVBoxLayout(sec_card)
-        sec_layout.setSpacing(10)
+        self.cb_start_with_windows = ToggleSwitch("Start Gemini Flow automatically when Windows starts (Recommended)", behav_card)
+        bh_lay.addWidget(self.cb_start_with_windows)
 
-        sec_header = QLabel("🔒 Privacy & History Retention Governance", sec_card)
-        sec_header.setObjectName("blueSectionHeader")
-        sec_layout.addWidget(sec_header)
-
-        ret_box = QHBoxLayout()
-        ret_lbl = QLabel("History Auto-Retention:", sec_card)
-        ret_lbl.setStyleSheet("font-size: 13px; border: none; font-weight: 600;")
-        ret_box.addWidget(ret_lbl)
-        self.retention_combo = SafeComboBox(sec_card)
-        # self.retention_combo uses native view
-        self.retention_combo.addItem("7 Days", 7)
-        self.retention_combo.addItem("14 Days", 14)
-        self.retention_combo.addItem("30 Days (Recommended)", 30)
-        self.retention_combo.addItem("90 Days", 90)
-        self.retention_combo.addItem("Keep Forever (0 Days)", 0)
-        ret_box.addWidget(self.retention_combo, stretch=2)
-
-        self.btn_purge_history = QPushButton("🗑️ Purge Expired Now", sec_card)
-        self.btn_purge_history.setObjectName("secondaryBtn")
-        self.btn_purge_history.clicked.connect(self._purge_expired_history)
-        ret_box.addWidget(self.btn_purge_history)
-        sec_layout.addLayout(ret_box)
-
-        self.cb_log_redaction = QCheckBox("Redact sensitive keys and personal entities in application logs", sec_card)
-        sec_layout.addWidget(self.cb_log_redaction)
-
-        layout.addWidget(sec_card)
-
+        layout.addWidget(behav_card)
         layout.addStretch()
         scroll.setWidget(tab)
         return scroll
@@ -3144,137 +3833,225 @@ class SettingsDialog(QDialog):
     def _create_hotkeys_tab(self) -> QWidget:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setStyleSheet("QScrollArea { background: transparent; border: none; } QWidget#hotkeyScrollChild { background: transparent; }")
 
         tab = QWidget()
         tab.setObjectName("hotkeyScrollChild")
         layout = QVBoxLayout(tab)
-        layout.setContentsMargins(18, 18, 18, 18)
+        layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(14)
 
+        # Header + Inline Escape Tip (red-marked top-right header area) + OS Key Guard Badge
+        hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(12)
+        hdr_col = QVBoxLayout()
+        hdr_col.setSpacing(2)
+        hk_page_title = QLabel("Hotkeys & Trigger Modes", tab)
+        hk_page_title.setObjectName("heroBannerTitle")
+        hdr_col.addWidget(hk_page_title)
+        hk_page_sub = QLabel("Global hardware keyboard triggers with 35ms Push-to-Talk watchdog", tab)
+        hk_page_sub.setObjectName("descLabel")
+        hk_page_sub.setWordWrap(True)
+        hdr_col.addWidget(hk_page_sub)
+        hdr_row.addLayout(hdr_col, 1)
 
-        mode_label = QLabel("Speech Dictation Mode:")
-        mode_label.setStyleSheet("font-size: 14px; font-weight: 600;")
-        layout.addWidget(mode_label)
+        esc_info = QLabel("Tip: Press Escape (Esc) anytime during active recording to cancel and discard speech immediately.", tab)
+        esc_info.setObjectName("escInfoLabel")
+        esc_info.setWordWrap(True)
+        esc_info.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        hdr_row.addWidget(esc_info, 2, Qt.AlignmentFlag.AlignVCenter)
 
-        self.radio_toggle = QRadioButton("Toggle Mode (Press hotkey once to start recording, press again to stop)")
-        self.radio_ptt = QRadioButton("Push-to-Talk Mode (Hold hotkey to record, release to transcribe & paste)")
+        self.hotkey_guard_pill = QLabel("● OS Reserved Key Guard: ON", tab)
+        self.hotkey_guard_pill.setObjectName("activePromptBadge")
+        hdr_row.addWidget(self.hotkey_guard_pill, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addLayout(hdr_row)
+
+        # Tactile Dictation Mode Cards (Toggle vs Push-to-Talk)
+        self.radio_toggle = QRadioButton()
+        self.radio_ptt = QRadioButton()
         self.mode_group = QButtonGroup(self)
         self.mode_group.addButton(self.radio_toggle)
         self.mode_group.addButton(self.radio_ptt)
-        layout.addWidget(self.radio_toggle)
-        layout.addWidget(self.radio_ptt)
 
-        # Dictation Hotkey Section with Interactive Key-Capture
-        hk_label = QLabel("🎙️ Voice Dictation Shortcut Key:")
-        hk_label.setObjectName("blueSectionHeader")
-        layout.addWidget(hk_label)
+        modes_row = QHBoxLayout()
+        modes_row.setSpacing(12)
+        self.mode_card_toggle = TactileModeCard(
+            self.radio_toggle,
+            "Toggle Mode (Hands-Free)",
+            "Press hotkey once to start recording, press again to stop & paste.",
+            tab,
+        )
+        self.mode_card_ptt = TactileModeCard(
+            self.radio_ptt,
+            "Push-to-Talk Mode (35ms Watchdog)",
+            "Hold hotkey to capture speech, release to transcribe & paste.",
+            tab,
+        )
+        modes_row.addWidget(self.mode_card_toggle, 1)
+        modes_row.addWidget(self.mode_card_ptt, 1)
+        layout.addLayout(modes_row)
+
+        def _make_keybind_card(title: str, subtitle: str, btn_widget: HotkeyCaptureButton, presets_list: list):
+            card = QFrame(tab)
+            card.setObjectName("secCard")
+            c_lay = QVBoxLayout(card)
+            c_lay.setContentsMargins(16, 14, 16, 14)
+            c_lay.setSpacing(10)
+
+            top = QHBoxLayout()
+            top.setSpacing(12)
+            tcol = QVBoxLayout()
+            tcol.setSpacing(2)
+            tl = QLabel(title, card)
+            tl.setObjectName("blueSectionHeader")
+            tcol.addWidget(tl)
+            sl = QLabel(subtitle, card)
+            sl.setObjectName("descLabel")
+            sl.setWordWrap(True)
+            tcol.addWidget(sl)
+            top.addLayout(tcol, 1)
+
+            keycap_host = QWidget(card)
+            keycap_host.setObjectName("keycapHost")
+            keycap_host.setStyleSheet("QWidget#keycapHost { background: transparent; border: none; }")
+            keycap_lay = QHBoxLayout(keycap_host)
+            keycap_lay.setContentsMargins(0, 0, 0, 0)
+            keycap_lay.setSpacing(6)
+            top.addWidget(keycap_host)
+            top.addWidget(btn_widget)
+            c_lay.addLayout(top)
+
+            warn_lbl = QLabel("", card)
+            warn_lbl.setVisible(False)
+            warn_lbl.setStyleSheet(
+                "color: #FCA5A5; background: rgba(239, 68, 68, 0.12); "
+                "border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 7px; "
+                "padding: 4px 10px; font-size: 11.5px; font-weight: 600;"
+            )
+            c_lay.addWidget(warn_lbl)
+
+            p_host = QWidget(card)
+            p_host.setObjectName("presetHost")
+            p_host.setStyleSheet("QWidget#presetHost { background: transparent; border: none; }")
+            p_row = FlowLayout(p_host, margin=0, h_spacing=6, v_spacing=6)
+            plbl = QLabel("PRESETS:", p_host)
+            plbl.setObjectName("navGroupLabel")
+            plbl.setStyleSheet("padding: 4px 6px 0 0; font-size: 10px; font-weight: 700; letter-spacing: 0.7px; border: none; background: transparent;")
+            p_row.addWidget(plbl)
+
+            preset_btns = []
+            for p_title, disp, inter in presets_list:
+                pbtn = QPushButton(p_title, p_host)
+                pbtn.setObjectName("presetHotkeyBtn")
+                pbtn.setCursor(Qt.CursorShape.PointingHandCursor)
+                pbtn.setMinimumHeight(28)
+                pbtn.setProperty("preset_internal", inter.lower())
+                pbtn.clicked.connect(lambda _, b=btn_widget, d=disp, i=inter: b.set_hotkey(d, i))
+                p_row.addWidget(pbtn)
+                preset_btns.append(pbtn)
+            c_lay.addWidget(p_host)
+
+            def _render_keycaps(disp_str: str, inter_str: str = ""):
+                while keycap_lay.count():
+                    item = keycap_lay.takeAt(0)
+                    w = item.widget()
+                    if w is not None:
+                        w.deleteLater()
+                parts = [p.strip() for p in (disp_str or "").split("+") if p.strip()]
+                if not parts:
+                    parts = ["Unassigned"]
+                for idx, part in enumerate(parts):
+                    if idx > 0:
+                        plus = QLabel("+", keycap_host)
+                        plus.setObjectName("keycapPlus")
+                        plus.setFixedWidth(14)
+                        plus.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                        plus.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+                        keycap_lay.addWidget(plus)
+                    cap = QLabel(part, keycap_host)
+                    cap.setObjectName("keycapBadge")
+                    cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                    cap.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+                    cap.ensurePolished()
+                    cap.setMinimumWidth(max(32, cap.fontMetrics().horizontalAdvance(part) + 26))
+                    keycap_lay.addWidget(cap)
+                keycap_lay.activate()
+                keycap_host.updateGeometry()
+
+                norm_inter = (inter_str or btn_widget.internal_str or "").strip().lower()
+                norm_disp = (disp_str or "").strip().lower()
+                for pb in preset_btns:
+                    is_match = (pb.property("preset_internal") == norm_inter) or (pb.text().strip().lower() == norm_disp)
+                    pb.setProperty("active", "true" if is_match else "false")
+                    pb.style().unpolish(pb)
+                    pb.style().polish(pb)
+                warn_lbl.setVisible(False)
+
+            def _show_reserved(msg: str):
+                warn_lbl.setText(msg)
+                warn_lbl.setVisible(True)
+                QTimer.singleShot(2600, lambda: warn_lbl.setVisible(False))
+
+            btn_widget.signals.hotkey_changed.connect(_render_keycaps)
+            btn_widget.signals.reserved_key_detected.connect(_show_reserved)
+            _render_keycaps(btn_widget.display_str, btn_widget.internal_str)
+            return card
 
         self.hotkey_btn = HotkeyCaptureButton("Ctrl + Win", "<ctrl>+<cmd>", self)
-        layout.addWidget(self.hotkey_btn)
-
-        # Quick preset buttons for main hotkey
-        preset_box = QHBoxLayout()
-        preset_box.setSpacing(8)
-        presets = [
-            ("Ctrl + Win", "Ctrl + Win", "<ctrl>+<cmd>"),
-            ("Ctrl + Space", "Ctrl + Space", "<ctrl>+<space>"),
-            ("F8", "F8", "f8"),
-            ("Alt + Space", "Alt + Space", "<alt>+<space>"),
-            ("Ctrl + Shift + V", "Ctrl + Shift + V", "<ctrl>+<shift>+v")
-        ]
-        for title, disp, inter in presets:
-            btn = QPushButton(title, self)
-            btn.setObjectName("presetHotkeyBtn")
-            btn.setMinimumHeight(36)
-            btn.clicked.connect(lambda _, d=disp, i=inter: self.hotkey_btn.set_hotkey(d, i))
-            preset_box.addWidget(btn)
-        preset_box.addStretch()
-        layout.addLayout(preset_box)
-
-        # Prompt Enhancer Shortcut Key
-        prompt_hk_label = QLabel("✨ AI Prompt Transformation Shortcut (Turns thoughts into AI Prompts):")
-        prompt_hk_label.setStyleSheet("font-size: 14px; font-weight: 600; color: #FDE047; margin-top: 6px;")
-        layout.addWidget(prompt_hk_label)
+        layout.addWidget(_make_keybind_card(
+            "Voice Dictation Shortcut",
+            "Triggers instant speech-to-text at your active cursor",
+            self.hotkey_btn,
+            [
+                ("Ctrl + Win", "Ctrl + Win", "<ctrl>+<cmd>"),
+                ("Ctrl + Space", "Ctrl + Space", "<ctrl>+<space>"),
+                ("F8", "F8", "f8"),
+                ("Alt + Space", "Alt + Space", "<alt>+<space>"),
+                ("Ctrl + Shift + V", "Ctrl + Shift + V", "<ctrl>+<shift>+v")
+            ]
+        ))
 
         self.prompt_hotkey_btn = HotkeyCaptureButton("Ctrl + Shift + P", "<ctrl>+<shift>+p", self)
-        layout.addWidget(self.prompt_hotkey_btn)
-
-        # Quick preset suggestions for prompt hotkey
-        prompt_preset_box = QHBoxLayout()
-        prompt_preset_box.setSpacing(8)
-        prompt_presets = [
-            ("Ctrl + Shift + P", "Ctrl + Shift + P", "<ctrl>+<shift>+p"),
-            ("Ctrl + Shift + L", "Ctrl + Shift + L", "<ctrl>+<shift>+l"),
-            ("Ctrl + Alt + P", "Ctrl + Alt + P", "<ctrl>+<alt>+p"),
-            ("Alt + P", "Alt + P", "<alt>+p"),
-            ("F9", "F9", "f9")
-        ]
-        for title, disp, inter in prompt_presets:
-            btn = QPushButton(title, self)
-            btn.setObjectName("presetHotkeyBtn")
-            btn.setMinimumHeight(36)
-            btn.clicked.connect(lambda _, d=disp, i=inter: self.prompt_hotkey_btn.set_hotkey(d, i))
-            prompt_preset_box.addWidget(btn)
-        prompt_preset_box.addStretch()
-        layout.addLayout(prompt_preset_box)
-
-        # Universal Text Transformation Shortcut
-        trans_hk_label = QLabel("⚡ Universal Text Transformation Shortcut (Transforms selected text anywhere):")
-        trans_hk_label.setStyleSheet("font-size: 14px; font-weight: 600; color: #A78BFA; margin-top: 6px;")
-        layout.addWidget(trans_hk_label)
+        layout.addWidget(_make_keybind_card(
+            "AI Prompt Transformation",
+            "Converts spoken ideas into structured AI Engineering Prompts",
+            self.prompt_hotkey_btn,
+            [
+                ("Ctrl + Shift + P", "Ctrl + Shift + P", "<ctrl>+<shift>+p"),
+                ("Ctrl + Shift + L", "Ctrl + Shift + L", "<ctrl>+<shift>+l"),
+                ("Ctrl + Alt + P", "Ctrl + Alt + P", "<ctrl>+<alt>+p"),
+                ("Alt + P", "Alt + P", "<alt>+p"),
+                ("F9", "F9", "f9")
+            ]
+        ))
 
         self.transform_hotkey_btn = HotkeyCaptureButton("Ctrl + Shift + T", "<ctrl>+<shift>+t", self)
-        layout.addWidget(self.transform_hotkey_btn)
-
-        trans_preset_box = QHBoxLayout()
-        trans_preset_box.setSpacing(8)
-        trans_presets = [
-            ("Ctrl + Shift + T", "Ctrl + Shift + T", "<ctrl>+<shift>+t"),
-            ("Ctrl + Alt + T", "Ctrl + Alt + T", "<ctrl>+<alt>+t"),
-            ("Alt + T", "Alt + T", "<alt>+t"),
-            ("F10", "F10", "f10")
-        ]
-        for title, disp, inter in trans_presets:
-            btn = QPushButton(title, self)
-            btn.setObjectName("presetHotkeyBtn")
-            btn.setMinimumHeight(36)
-            btn.clicked.connect(lambda _, d=disp, i=inter: self.transform_hotkey_btn.set_hotkey(d, i))
-            trans_preset_box.addWidget(btn)
-        trans_preset_box.addStretch()
-        layout.addLayout(trans_preset_box)
-
-        # Paste Last Transcript / Recovery Shortcut
-        recover_hk_label = QLabel("📋 Paste Last Transcript / Recovery Shortcut (Re-pastes your most recent dictation):")
-        recover_hk_label.setStyleSheet("font-size: 14px; font-weight: 600; color: #34D399; margin-top: 10px;")
-        layout.addWidget(recover_hk_label)
+        layout.addWidget(_make_keybind_card(
+            "Universal Text Transformation",
+            "Transforms highlighted text in any Windows application",
+            self.transform_hotkey_btn,
+            [
+                ("Ctrl + Shift + T", "Ctrl + Shift + T", "<ctrl>+<shift>+t"),
+                ("Ctrl + Alt + T", "Ctrl + Alt + T", "<ctrl>+<alt>+t"),
+                ("Alt + T", "Alt + T", "<alt>+t"),
+                ("F10", "F10", "f10")
+            ]
+        ))
 
         self.recover_hotkey_btn = HotkeyCaptureButton("Shift + Alt + Z", "<shift>+<alt>+z", self)
-        layout.addWidget(self.recover_hotkey_btn)
-
-        recover_preset_box = QHBoxLayout()
-        recover_preset_box.setSpacing(8)
-        recover_presets = [
-            ("Shift + Alt + Z (Recommended)", "Shift + Alt + Z", "<shift>+<alt>+z"),
-            ("Ctrl + Alt + Z", "Ctrl + Alt + Z", "<ctrl>+<alt>+z"),
-            ("Ctrl + Shift + V", "Ctrl + Shift + V", "<ctrl>+<shift>+v"),
-            ("Alt + Shift + V", "Alt + Shift + V", "<alt>+<shift>+v")
-        ]
-        for title, disp, inter in recover_presets:
-            btn = QPushButton(title, self)
-            btn.setObjectName("presetHotkeyBtn")
-            btn.setMinimumHeight(36)
-            btn.clicked.connect(lambda _, d=disp, i=inter: self.recover_hotkey_btn.set_hotkey(d, i))
-            recover_preset_box.addWidget(btn)
-        recover_preset_box.addStretch()
-        layout.addLayout(recover_preset_box)
-
-        # Escape info alert
-        esc_info = QLabel("ℹ️ Note: Pressing Escape (Esc) during recording will instantly cancel and discard that speech.")
-        esc_info.setObjectName("escInfoLabel")
-        esc_info.setWordWrap(True)
-        layout.addWidget(esc_info)
+        layout.addWidget(_make_keybind_card(
+            "Paste Last Transcript / Recovery",
+            "Re-pastes your most recent dictation from the local safeguard buffer",
+            self.recover_hotkey_btn,
+            [
+                ("Shift + Alt + Z", "Shift + Alt + Z", "<shift>+<alt>+z"),
+                ("Ctrl + Alt + Z", "Ctrl + Alt + Z", "<ctrl>+<alt>+z"),
+                ("Ctrl + Shift + V", "Ctrl + Shift + V", "<ctrl>+<shift>+v"),
+                ("Alt + Shift + V", "Alt + Shift + V", "<alt>+<shift>+v")
+            ]
+        ))
 
         layout.addStretch()
         scroll.setWidget(tab)
@@ -3413,7 +4190,7 @@ class SettingsDialog(QDialog):
                         err_detail = data["error"]["message"]
                 except Exception:
                     pass
-                return False, f"Invalid API Key ({resp.status_code}): {err_detail}\nTip: Ensure your key is active at https://console.groq.com/keys"
+                return False, f"Invalid API key ({resp.status_code}): Current Groq API key is not recognized. {err_detail}\nTip: Ensure your key is active at https://console.groq.com/keys"
             else:
                 return False, f"Groq API returned HTTP {resp.status_code}: {resp.text[:120]}\nTip: Ensure your key is active at https://console.groq.com/keys"
         except requests.exceptions.Timeout:
@@ -3428,6 +4205,13 @@ class SettingsDialog(QDialog):
         if ok:
             self.config.set("groq_api_key", key)
             os.environ["GROQ_API_KEY"] = key
+            try:
+                from ..transformation.gemini_transform_service import GeminiTransformService
+                from ..transcription.engine import UnifiedTranscriptionEngine
+                GeminiTransformService.invalidate_auth_cache()
+                UnifiedTranscriptionEngine.invalidate_auth_cache()
+            except Exception:
+                pass
             self.groq_status_label.setText(f"✅ {msg} — Key automatically saved & activated!")
             self.groq_status_label.setStyleSheet("color: #10B981; font-weight: 600; border: none;")
             self.settings_applied.emit()
@@ -3517,9 +4301,10 @@ class SettingsDialog(QDialog):
         for text, data in [
             ("Offline Whisper AI (Faster-Whisper int8 — Sub-300ms — Default Recommended)", "offline-whisper"),
             ("Groq Whisper Large V3 Turbo (Ultra-Low Latency < 0.25s — Groq LPU)", "groq-whisper-turbo"),
+            ("Moonshine ONNX (Useful-Sensors Edge Speech — Sub-100ms CPU)", "moonshine-onnx"),
             ("gemini-2.5-flash (Dedicated Speech & Multimodal — Ultra Fast < 1.5s)", "gemini-2.5-flash"),
             ("gemini-3.5-flash-lite (Lowest Latency < 1.0s)", "gemini-3.5-flash-lite"),
-            ("ollama-qwen2.5 (Ollama Qwen 2.5 3B — 100% Local GPU Offline Brain)", "ollama-qwen2.5")
+            ("ollama-qwen3 (Ollama Qwen 3 1.7B — 100% Local GPU Offline Brain)", "ollama-qwen3")
         ]:
             self.router_model_combo.addItem(text, data)
         for _i in range(self.router_model_combo.count()):
@@ -3618,9 +4403,9 @@ class SettingsDialog(QDialog):
                 "Zero-internet offline dictation, confidential documents, travel mode, and private offline typing."
             ),
             (
-                "4. ollama-qwen2.5 (Ollama Qwen 2.5 3B — 100% Local GPU Offline Brain)",
-                "🧠 ~0.5s – 1.8s (Local LLM Refinement)",
-                "Coupled with Faster-Whisper, sends transcripts to local Qwen 2.5 3B (or on-device AI Polish Brain with 0ms delay if daemon is offline) for deep restructuring.",
+                "4. ollama-qwen3 (Ollama Qwen 3 1.7B — 100% Local GPU Offline Brain)",
+                "⚡ ~0.15s – 0.40s (Local LLM Refinement)",
+                "Coupled with Faster-Whisper, sends transcripts to local Qwen 3 1.7B (think: false; or on-device AI Polish Brain with 0ms delay if daemon is offline) for grammar, tense & formatting.",
                 "Hey, could you explain how to use this AI dictation tool?\n\nStatus:\n• API Backend: In progress\n• Frontend UI: Almost done\n• Datasets: Provided two sets for comparison\n\nAction: Please analyze both and reply to the team today. Thanks!",
                 "Local AI structuring, converting spoken thoughts into clean bullet points with zero API usage."
             ),
@@ -3738,7 +4523,7 @@ class SettingsDialog(QDialog):
         sc_layout.addLayout(sc_top)
 
         sample_box = QLabel(
-            "\"hey team we gotta delay the launch to friday cause database test failed also Srinivas will prepare the slides and keep budget under five grand\"",
+            "\"hey team we gotta delay the launch to friday cause database test failed also Alex will prepare the slides and keep budget under five grand\"",
             sample_card
         )
         sample_box.setObjectName("sampleBox")
@@ -3783,112 +4568,112 @@ class SettingsDialog(QDialog):
                 "👔 Professionalize",
                 "Make this professional:\nMake it formal:\nFormalize this:",
                 "Converts informal speech into executive, articulate business prose. Preserves exact names & details.",
-                "Dear Team,\n\nWe need to postpone our project launch to Friday due to unresolved database test failures. Srinivas will prepare the presentation slides, and we will ensure the overall budget remains strictly under $5,000."
+                "Dear Team,\n\nWe need to postpone our project launch to Friday due to unresolved database test failures. Alex will prepare the presentation slides, and we will ensure the overall budget remains strictly under $5,000."
             ),
             (
                 "2",
                 "✍️ Fix Grammar",
                 "Fix the grammar:\nFix grammar:\nCorrect grammar:\nProofread this:",
                 "Zero hallucination. Strictly fixes spelling, typos, punctuation & phrasing.",
-                "Hey team, we've got to delay the launch to Friday because database tests failed. Also, Srinivas will prepare the slides and keep the budget under five grand."
+                "Hey team, we've got to delay the launch to Friday because database tests failed. Also, Alex will prepare the slides and keep the budget under five grand."
             ),
             (
                 "3",
                 "💻 Generate Code",
                 "Generate code in Python:\nWrite a python script to:\nWrite code in [Lang]:",
                 "Generates clean, runnable code with proper syntax, variables & comments.",
-                "def handle_launch_update(db_test_passed: bool, budget: float, slide_assignee: str):\n    if not db_test_passed:\n        print('Database test failed. Rescheduling launch to Friday.')\n    print(f'Assigning presentation slides to: {slide_assignee}')\n    MAX_BUDGET = 5000.00\n    if budget < MAX_BUDGET:\n        print(f'Budget approved: ${budget:,.2f} is under cap.')\n\nhandle_launch_update(db_test_passed=False, budget=4500.00, slide_assignee='Srinivas')"
+                "def handle_launch_update(db_test_passed: bool, budget: float, slide_assignee: str):\n    if not db_test_passed:\n        print('Database test failed. Rescheduling launch to Friday.')\n    print(f'Assigning presentation slides to: {slide_assignee}')\n    MAX_BUDGET = 5000.00\n    if budget < MAX_BUDGET:\n        print(f'Budget approved: ${budget:,.2f} is under cap.')\n\nhandle_launch_update(db_test_passed=False, budget=4500.00, slide_assignee='Alex')"
             ),
             (
                 "4",
                 "📋 Summarize / TLDR",
                 "Summarize this:\nGive me a summary:\nTLDR:\nBrief summary of:",
                 "Extracts key decisions, deliverables & bulleted action items.",
-                "• Launch Status: Postponed to Friday due to database test failure.\n• Presentation: Srinivas assigned to prepare presentation slides.\n• Budget Limit: Strictly capped under $5,000 total expenditure."
+                "• Launch Status: Postponed to Friday due to database test failure.\n• Presentation: Alex assigned to prepare presentation slides.\n• Budget Limit: Strictly capped under $5,000 total expenditure."
             ),
             (
                 "5",
                 "✨ Create AI Prompt",
                 "Turn this into a prompt:\nCreate a prompt from this:\nPrompt enhancer:",
                 "Formats raw ideas into structured prompts with Role, Objective & Steps.",
-                "Role: Technical Project Lead\nObjective: Coordinate launch postponement and stakeholder update.\nContext: Database test failure identified prior to release.\nInstructions:\n1. Update deployment schedule to Friday.\n2. Request slide deck from Srinivas.\n3. Audit project burn to ensure it remains <= $5,000."
+                "Role: Technical Project Lead\nObjective: Coordinate launch postponement and stakeholder update.\nContext: Database test failure identified prior to release.\nInstructions:\n1. Update deployment schedule to Friday.\n2. Request slide deck from Alex.\n3. Audit project burn to ensure it remains <= $5,000."
             ),
             (
                 "6",
                 "💬 Make Casual",
                 "Make this casual:\nMake it friendly:\nFriendly tone:",
                 "Friendly, conversational tone for chats, Slack & social messaging.",
-                "Hey everyone! Looks like we need to push the launch back to Friday since the database test ran into some snags. Srinivas is on slides, and we'll keep everything under $5k!"
+                "Hey everyone! Looks like we need to push the launch back to Friday since the database test ran into some snags. Alex is on slides, and we'll keep everything under $5k!"
             ),
             (
                 "7",
                 "✂️ Shorten / Concise",
                 "Make this shorter:\nShorten this:\nMake it concise:\nTrim this:",
                 "Cuts word count into punchy brevity while keeping core facts.",
-                "Launch delayed to Friday: database test failed. Srinivas: prepare slides. Budget: under $5,000."
+                "Launch delayed to Friday: database test failed. Alex: prepare slides. Budget: under $5,000."
             ),
             (
                 "8",
                 "📖 Expand / Elaborate",
                 "Expand this:\nElaborate on this:\nAdd more detail to:",
                 "Adds explanatory depth, strategic context, and thorough prose.",
-                "Team Update: Following comprehensive database test runs, critical regressions were identified that necessitate shifting our target deployment date to Friday. Srinivas will oversee slide preparations for executive review. Fiscal oversight remains active to ensure total burn stays well below the $5,000 ceiling."
+                "Team Update: Following comprehensive database test runs, critical regressions were identified that necessitate shifting our target deployment date to Friday. Alex will oversee slide preparations for executive review. Fiscal oversight remains active to ensure total burn stays well below the $5,000 ceiling."
             ),
             (
                 "9",
                 "💡 Explain Concept",
                 "Explain this:\nWhat does this mean:\nBreak down this:",
                 "Step-by-step educational explanations and operational breakdowns.",
-                "This project update contains three operational components:\n1. Release Delay: Moving the target date to Friday allows engineering to stabilize failing database tests.\n2. Ownership: Srinivas is designated to build the deck for team alignment.\n3. Cost Control: A strict $5k spending limit is maintained."
+                "This project update contains three operational components:\n1. Release Delay: Moving the target date to Friday allows engineering to stabilize failing database tests.\n2. Ownership: Alex is designated to build the deck for team alignment.\n3. Cost Control: A strict $5k spending limit is maintained."
             ),
             (
                 "10",
                 "🌐 Translate",
                 "Translate this to Spanish:\nTranslate to German:\nTranslate to French:",
                 "Accurate, natural translation into the requested target language.",
-                "[Spanish Translation]:\nHola equipo, tenemos que retrasar el lanzamiento para el viernes porque la prueba de la base de datos falló. Además, Srinivas preparará las diapositivas y mantendrá el presupuesto por debajo de cinco mil dólares."
+                "[Spanish Translation]:\nHola equipo, tenemos que retrasar el lanzamiento para el viernes porque la prueba de la base de datos falló. Además, Alex preparará las diapositivas y mantendrá el presupuesto por debajo de cinco mil dólares."
             ),
             (
                 "11",
                 "📧 Draft Email",
                 "Create an email:\nDraft an email to team about:\nWrite an email:",
                 "Complete email with Subject line, greeting, body, and sign-off.",
-                "Subject: Project Launch Update & Friday Timeline\n\nHi Team,\n\nPlease be advised that our project launch is rescheduled to Friday due to database testing delays. Srinivas will lead the presentation prep, and all operations remain within our $5,000 budget cap.\n\nBest regards,\nProject Lead"
+                "Subject: Project Launch Update & Friday Timeline\n\nHi Team,\n\nPlease be advised that our project launch is rescheduled to Friday due to database testing delays. Alex will lead the presentation prep, and all operations remain within our $5,000 budget cap.\n\nBest regards,\nProject Lead"
             ),
             (
                 "12",
                 "🐛 GitHub Issue",
                 "Create a GitHub issue:\nNew GitHub issue:\nBug report for:",
                 "Structured Markdown issue with Title, Description & Tasks.",
-                "## [BUG] Database Test Failures Blocking Release\n\n### Summary\nLaunch postponed to Friday to resolve database test failures.\n\n### Tasks\n- [ ] Fix failing database tests\n- [ ] Srinivas: Finalize presentation deck\n- [ ] Confirm total project costs remain < $5,000"
+                "## [BUG] Database Test Failures Blocking Release\n\n### Summary\nLaunch postponed to Friday to resolve database test failures.\n\n### Tasks\n- [ ] Fix failing database tests\n- [ ] Alex: Finalize presentation deck\n- [ ] Confirm total project costs remain < $5,000"
             ),
             (
                 "13",
                 "🚀 GitHub PR",
                 "Create a pull request:\nCreate PR:\nPR description for:",
                 "Summary of Changes, Motivation & Testing Verification checklist.",
-                "### Summary of Changes\n- Addresses database test blockers ahead of Friday release.\n- Added stakeholder slide assets by Srinivas.\n- Confirmed budget compliance (< $5,000)."
+                "### Summary of Changes\n- Addresses database test blockers ahead of Friday release.\n- Added stakeholder slide assets by Alex.\n- Confirmed budget compliance (< $5,000)."
             ),
             (
                 "14",
                 "☑️ Task List",
                 "Create task list:\nCreate action items:\nGenerate todo list:",
                 "Extracts actionable checklist with check-boxes [ ].",
-                "- [ ] Resolve failing database test suites\n- [ ] Reschedule release deployment to Friday\n- [ ] Srinivas: Prepare presentation slides\n- [ ] Verify budget remains below $5,000"
+                "- [ ] Resolve failing database test suites\n- [ ] Reschedule release deployment to Friday\n- [ ] Alex: Prepare presentation slides\n- [ ] Verify budget remains below $5,000"
             ),
             (
                 "15",
                 "📊 Format Table",
                 "Format this into a table:\nFormat as a markdown table:\nFormat into table:",
                 "Converts unstructured points into clean Markdown tables.",
-                "| Milestone / Task | Detail | Owner | Status |\n|---|---|---|---|\n| Launch Date | Delayed to Friday | Team | Rescheduled |\n| Database Tests | Fix Failures | Dev Team | In Progress |\n| Presentation | Prepare Slides | Srinivas | In Progress |\n| Budget | Under $5,000 | Finance | Active |"
+                "| Milestone / Task | Detail | Owner | Status |\n|---|---|---|---|\n| Launch Date | Delayed to Friday | Team | Rescheduled |\n| Database Tests | Fix Failures | Dev Team | In Progress |\n| Presentation | Prepare Slides | Alex | In Progress |\n| Budget | Under $5,000 | Finance | Active |"
             ),
             (
                 "16",
                 "🔄 Rewrite / Polish",
                 "Rewrite this:\nRephrase this:\nPolish this:",
                 "Polishes sentence flow and vocabulary while preserving the exact meaning.",
-                "Hey team, we must postpone the launch until Friday following recent database test failures. Srinivas will prepare the presentation slides, and we will ensure the overall budget stays strictly below $5,000."
+                "Hey team, we must postpone the launch until Friday following recent database test failures. Alex will prepare the presentation slides, and we will ensure the overall budget stays strictly below $5,000."
             ),
         ]
 
@@ -3899,17 +4684,17 @@ class SettingsDialog(QDialog):
             item_num = QTableWidgetItem(num)
             item_num.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             item_num.setForeground(QColor("#38BDF8"))
-            item_num.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+            item_num.setFont(QFont("Century", 10, QFont.Weight.Bold))
             cmd_table.setItem(r_idx, 0, item_num)
 
             item_cat = QTableWidgetItem(cat)
-            item_cat.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+            item_cat.setFont(QFont("Century", 10, QFont.Weight.Bold))
             item_cat.setForeground(QColor("#F8FAFC"))
             cmd_table.setItem(r_idx, 1, item_cat)
 
             item_trigs = QTableWidgetItem(trigs)
             item_trigs.setForeground(QColor("#FDE047"))
-            item_trigs.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+            item_trigs.setFont(QFont("Century", 9, QFont.Weight.Bold))
             cmd_table.setItem(r_idx, 2, item_trigs)
 
             item_purp = QTableWidgetItem(purp)
@@ -3918,7 +4703,7 @@ class SettingsDialog(QDialog):
 
             item_out = QTableWidgetItem(ex_out)
             item_out.setForeground(QColor("#10B981"))
-            item_out.setFont(QFont("Consolas", 9))
+            item_out.setFont(QFont("Times New Roman", 10))
             cmd_table.setItem(r_idx, 4, item_out)
 
         layout.addWidget(cmd_table)
@@ -4060,6 +4845,8 @@ class SettingsDialog(QDialog):
         return scroll
 
     def _on_profile_combo_changed(self):
+        if not hasattr(self, "profile_combo") or not self.profile_combo:
+            return
         prof_id = self.profile_combo.currentData()
         if prof_id in BUILTIN_PROFILES:
             p = BUILTIN_PROFILES[prof_id]
@@ -4082,109 +4869,307 @@ class SettingsDialog(QDialog):
     def _create_vocabulary_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(12)
 
-
-        header = QLabel("🗂️ Personal AI Vocabulary Engine")
-        header.setObjectName("blueSectionHeader")
-        layout.addWidget(header)
-
-        desc = QLabel("Teaches Gemini your specific company terminology, project codenames, technical APIs, and phonetic name spellings.")
+        hdr_row = QHBoxLayout()
+        hdr_col = QVBoxLayout()
+        hdr_col.setSpacing(2)
+        header = QLabel("Personal AI Vocabulary Engine", self)
+        header.setObjectName("heroBannerTitle")
+        hdr_col.addWidget(header)
+        desc = QLabel("Primes project codenames, camelCase APIs, and phonetic spellings", self)
         desc.setObjectName("descLabel")
-        desc.setStyleSheet("font-size: 12px;")
-        layout.addWidget(desc)
+        hdr_col.addWidget(desc)
+        hdr_row.addLayout(hdr_col, 1)
 
-        # Search bar & actions
-        top_box = QHBoxLayout()
-        self.vocab_search = QLineEdit(self)
-        self.vocab_search.setPlaceholderText("🔍 Search terms, spoken aliases, categories...")
-        self.vocab_search.textChanged.connect(self._filter_vocab_table)
-        top_box.addWidget(self.vocab_search, stretch=3)
-
-        self.btn_add_vocab = QPushButton("➕ Add Term", self)
+        self.btn_add_vocab = QPushButton("Add Term", self)
+        self.btn_add_vocab.setIcon(svg_icon("plus", "#FFFFFF", 13))
+        self.btn_add_vocab.setMinimumHeight(34)
+        self.btn_add_vocab.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_add_vocab.clicked.connect(self._on_add_vocab)
-        top_box.addWidget(self.btn_add_vocab)
+        hdr_row.addWidget(self.btn_add_vocab)
+        layout.addLayout(hdr_row)
 
-        self.btn_edit_vocab = QPushButton("✏️ Edit", self)
-        self.btn_edit_vocab.setObjectName("secondaryBtn")
-        self.btn_edit_vocab.clicked.connect(self._on_edit_vocab)
-        top_box.addWidget(self.btn_edit_vocab)
+        # Search bar & category filter pills
+        top_box = QHBoxLayout()
+        top_box.setSpacing(8)
+        self.vocab_search = QLineEdit(self)
+        self.vocab_search.setPlaceholderText("Search canonical terms or aliases...")
+        self.vocab_search.addAction(svg_icon("search", "#64748B", 14), QLineEdit.ActionPosition.LeadingPosition)
+        self.vocab_search.textChanged.connect(self._filter_vocab_table)
+        top_box.addWidget(self.vocab_search, stretch=1)
 
-        self.btn_delete_vocab = QPushButton("🗑️ Delete", self)
-        self.btn_delete_vocab.setObjectName("dangerBtn")
-        self.btn_delete_vocab.clicked.connect(self._on_delete_vocab)
-        top_box.addWidget(self.btn_delete_vocab)
+        self._vocab_category_filter = "All"
+        self._vocab_cat_buttons = {}
+        for cat in ("All", "Project", "Technical", "Programming", "Other"):
+            cbtn = QPushButton("..." if cat == "Other" else cat, self)
+            cbtn.setObjectName("langRegionBtn")
+            cbtn.setCheckable(True)
+            cbtn.setChecked(cat == "All")
+            cbtn.setCursor(Qt.CursorShape.PointingHandCursor)
+            cbtn.setMinimumHeight(32)
+            cbtn.setToolTip("Show other categories" if cat == "Other" else f"Filter by {cat}")
+            cbtn.clicked.connect(lambda _=False, c=cat: self._on_vocab_category_clicked(c))
+            self._vocab_cat_buttons[cat] = cbtn
+            top_box.addWidget(cbtn)
 
         layout.addLayout(top_box)
 
-        # Vocab table
+        # Borderless Modern Vocab Table (Alias chips, Category pills, Active ToggleSwitch)
         self.vocab_table = QTableWidget(self)
         self.vocab_table.setColumnCount(4)
-        self.vocab_table.setHorizontalHeaderLabels(["Canonical Term", "Spoken Aliases / Variants", "Category", "Status"])
-        self.vocab_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.vocab_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.vocab_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.vocab_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.vocab_table.setHorizontalHeaderLabels(["CANONICAL TERM", "SPOKEN ALIASES / VARIANTS", "CATEGORY", "ACTIVE"])
+        vh = self.vocab_table.horizontalHeader()
+        vh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        vh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        vh.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        vh.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.vocab_table.setColumnWidth(2, 152)
+        self.vocab_table.setColumnWidth(3, 174)
+        vh.setFixedHeight(36)
         self.vocab_table.verticalHeader().setVisible(False)
+        self.vocab_table.setShowGrid(False)
+        self.vocab_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.vocab_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.vocab_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.vocab_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.vocab_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.vocab_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.vocab_table.customContextMenuRequested.connect(self._show_vocab_context_menu)
         self.vocab_table.doubleClicked.connect(self._on_edit_vocab)
-        layout.addWidget(self.vocab_table)
+        layout.addWidget(self.vocab_table, 1)
 
-        # Normalization Sandbox
+        # Live Normalization Sandbox Card
         sandbox_frame = QFrame(self)
         sandbox_frame.setObjectName("sandboxCard")
         sb_layout = QVBoxLayout(sandbox_frame)
-        sb_layout.setSpacing(6)
+        sb_layout.setContentsMargins(16, 14, 16, 14)
+        sb_layout.setSpacing(10)
 
-        sb_title = QLabel("🧪 Live Normalization Sandbox (Test your vocabulary in real-time):", self)
+        sb_hdr = QHBoxLayout()
+        sb_title = QLabel("Live Normalization Sandbox", self)
         sb_title.setObjectName("blueSectionHeader")
-        sb_layout.addWidget(sb_title)
+        sb_hdr.addWidget(sb_title)
+        sb_hdr.addStretch()
+        sb_pill = QLabel("● Real-Time Preview", self)
+        sb_pill.setObjectName("activePromptBadge")
+        sb_hdr.addWidget(sb_pill)
+        sb_layout.addLayout(sb_hdr)
 
-        self.vocab_test_input = QLineEdit("dr sriniwas awasti deployed type script and pytorch on git hub", self)
+        in_row = QHBoxLayout()
+        in_row.setSpacing(10)
+        in_lbl = QLabel("Input:", self)
+        in_lbl.setStyleSheet("color: #64748B; font-family: 'Century', 'Times New Roman', serif; font-size: 12px; font-weight: 600; border: none; background: transparent;")
+        in_row.addWidget(in_lbl)
+        self.vocab_test_input = QLineEdit("alex deployed type script and pytorch on git hub", self)
         self.vocab_test_input.setPlaceholderText("Type spoken text with aliases...")
+        self.vocab_test_input.setStyleSheet("font-family: 'Century', 'Times New Roman', serif; font-size: 12.5px;")
         self.vocab_test_input.textChanged.connect(self._on_vocab_test_changed)
-        sb_layout.addWidget(self.vocab_test_input)
+        in_row.addWidget(self.vocab_test_input, 1)
+        sb_layout.addLayout(in_row)
 
         out_box = QHBoxLayout()
-        res_lbl = QLabel("Normalized Result:", self)
-        res_lbl.setObjectName("controlLabel")
-        out_box.addWidget(res_lbl)
+        out_box.setSpacing(10)
+        res_lbl = QLabel("Normalized:", self)
+        res_lbl.setStyleSheet("color: #34D399; font-size: 12px; font-weight: 600; border: none; background: transparent;")
+        out_box.addWidget(res_lbl, 0, Qt.AlignmentFlag.AlignTop)
+
+        self.vocab_test_pills_host = QWidget(sandbox_frame)
+        self.vocab_test_pills_host.setObjectName("vocabPillsHost")
+        self.vocab_test_pills_host.setStyleSheet("QWidget#vocabPillsHost { background: transparent; border: none; }")
+        self.vocab_test_flow = FlowLayout(self.vocab_test_pills_host, margin=2, h_spacing=5, v_spacing=5)
+        out_box.addWidget(self.vocab_test_pills_host, 1)
+
+        # Hidden plain-text fallback label preserved for programmatic inspection
         self.vocab_test_output = QLabel("", self)
-        self.vocab_test_output.setObjectName("vocabTestOutput")
-        out_box.addWidget(self.vocab_test_output, stretch=1)
+        self.vocab_test_output.setVisible(False)
         sb_layout.addLayout(out_box)
 
         layout.addWidget(sandbox_frame)
         return tab
+
+    def _on_vocab_category_clicked(self, category: str):
+        self._vocab_category_filter = category
+        for c, btn in getattr(self, "_vocab_cat_buttons", {}).items():
+            btn.setChecked(c == category)
+        self._filter_vocab_table(self.vocab_search.text() if hasattr(self, "vocab_search") else "")
 
     def _refresh_vocab_table(self):
         self.vocab_table.setRowCount(0)
         try:
             ve = VocabularyEngine.get_instance()
             entries = ve.entries
+            if "All" in getattr(self, "_vocab_cat_buttons", {}):
+                self._vocab_cat_buttons["All"].setText(f"All ({len(entries)})")
+
+            is_light = (self.theme_mode == "light")
+            cat_styles = {
+                "project": ("#EEF2FF", "#4338CA", "#C7D2FE") if is_light else ("rgba(99, 102, 241, 0.16)", "#A5B4FC", "rgba(129, 140, 248, 0.32)"),
+                "programming": ("#E0F2FE", "#0369A1", "#BAE6FD") if is_light else ("rgba(14, 165, 233, 0.15)", "#7DD3FC", "rgba(56, 189, 248, 0.32)"),
+                "technical": ("#ECFDF5", "#047857", "#A7F3D0") if is_light else ("rgba(16, 185, 129, 0.14)", "#6EE7B7", "rgba(52, 211, 153, 0.30)"),
+            }
+            default_cat_style = ("#F3E8FF", "#6D28D9", "#DDD6FE") if is_light else ("rgba(168, 85, 247, 0.14)", "#D8B4FE", "rgba(192, 132, 252, 0.30)")
+
             for row, e in enumerate(entries):
                 self.vocab_table.insertRow(row)
-                self.vocab_table.setRowHeight(row, 38)
-                self.vocab_table.setItem(row, 0, QTableWidgetItem(e.canonical_term))
-                self.vocab_table.setItem(row, 1, QTableWidgetItem(", ".join(e.aliases)))
-                self.vocab_table.setItem(row, 2, QTableWidgetItem(e.category))
-                self.vocab_table.setItem(row, 3, QTableWidgetItem("✅ Active" if e.enabled else "⏸️ Disabled"))
+                self.vocab_table.setRowHeight(row, 48)
+
+                it_term = QTableWidgetItem(e.canonical_term)
+                it_term.setFont(QFont("Century", 10, QFont.Weight.DemiBold))
+                it_term.setData(Qt.ItemDataRole.UserRole, {
+                    "id": e.id,
+                    "canonical": e.canonical_term,
+                    "aliases": ", ".join(e.aliases),
+                    "category": e.category,
+                    "notes": e.notes,
+                })
+                self.vocab_table.setItem(row, 0, it_term)
+
+                # Column 1: Alias pill chips
+                alias_host = QWidget(self.vocab_table)
+                alias_host.setObjectName("aliasHost")
+                alias_host.setStyleSheet("QWidget#aliasHost { background: transparent; border: none; }")
+                a_lay = QHBoxLayout(alias_host)
+                a_lay.setContentsMargins(6, 4, 6, 4)
+                a_lay.setSpacing(6)
+                visible_aliases = list(e.aliases[:4])
+                for al in visible_aliases:
+                    chip = QLabel(al, alias_host)
+                    chip.setObjectName("aliasChip")
+                    a_lay.addWidget(chip)
+                if len(e.aliases) > 4:
+                    more_chip = QLabel(f"+{len(e.aliases) - 4}", alias_host)
+                    more_chip.setObjectName("aliasChip")
+                    a_lay.addWidget(more_chip)
+                a_lay.addStretch()
+                self.vocab_table.setCellWidget(row, 1, alias_host)
+
+                # Column 2: Colored category badge (centered cleanly beneath CATEGORY header)
+                cat_host = QWidget(self.vocab_table)
+                cat_host.setObjectName("catHost")
+                cat_host.setStyleSheet("QWidget#catHost { background: transparent; border: none; }")
+                c_lay = QHBoxLayout(cat_host)
+                c_lay.setContentsMargins(8, 4, 8, 4)
+                c_lay.addStretch()
+                c_bg, c_fg, c_bd = cat_styles.get((e.category or "").strip().lower(), default_cat_style)
+                cat_badge = QLabel(e.category or "General", cat_host)
+                cat_badge.setStyleSheet(
+                    f"background: {c_bg}; color: {c_fg}; border: 1px solid {c_bd}; "
+                    f"border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 600;"
+                )
+                c_lay.addWidget(cat_badge)
+                c_lay.addStretch()
+                self.vocab_table.setCellWidget(row, 2, cat_host)
+
+                # Column 3: ToggleSwitch + subtle inline Edit/Delete actions (spaced cleanly without overlap/clipping)
+                act_host = QWidget(self.vocab_table)
+                act_host.setObjectName("vocabActHost")
+                act_host.setStyleSheet("QWidget#vocabActHost { background: transparent; border: none; }")
+                act_lay = QHBoxLayout(act_host)
+                act_lay.setContentsMargins(10, 4, 20, 4)
+                act_lay.setSpacing(10)
+                act_lay.addStretch()
+
+                sw = ToggleSwitch("", act_host)
+                sw.set_theme(is_light)
+                sw.setFixedWidth(44)
+                sw.setChecked(bool(e.enabled))
+                sw.toggled.connect(lambda checked, canon=e.canonical_term: self._on_vocab_row_toggled(canon, checked))
+                act_lay.addWidget(sw)
+
+                btn_ed = QPushButton(act_host)
+                btn_ed.setObjectName("vocabInlineEditBtn")
+                btn_ed.setIcon(svg_icon("edit", "#475569" if is_light else "#94A3B8", 12))
+                btn_ed.setFixedSize(28, 28)
+                btn_ed.setStyleSheet(
+                    "QPushButton { background-color: #FFFFFF; border: 1px solid #CBD5E1; min-width: 28px; max-width: 28px; min-height: 28px; max-height: 28px; padding: 0px; border-radius: 7px; }"
+                    "QPushButton:hover { background-color: #F1F5F9; border-color: #94A3B8; }"
+                    if is_light else
+                    "QPushButton { background-color: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.14); min-width: 28px; max-width: 28px; min-height: 28px; max-height: 28px; padding: 0px; border-radius: 7px; }"
+                    "QPushButton:hover { background-color: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.28); }"
+                )
+                btn_ed.setToolTip(f"Edit '{e.canonical_term}'")
+                btn_ed.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_ed.clicked.connect(lambda _=False, canon=e.canonical_term, eid=e.id: self._on_edit_vocab_term(canon, entry_id=eid))
+                act_lay.addWidget(btn_ed)
+
+                btn_rm = QPushButton(act_host)
+                btn_rm.setObjectName("vocabInlineRemoveBtn")
+                btn_rm.setIcon(svg_icon("trash", "#B91C1C" if is_light else "#FCA5A5", 12))
+                btn_rm.setFixedSize(28, 28)
+                btn_rm.setStyleSheet(
+                    "QPushButton { background-color: #FEF2F2; border: 1px solid #FECACA; min-width: 28px; max-width: 28px; min-height: 28px; max-height: 28px; padding: 0px; border-radius: 7px; }"
+                    "QPushButton:hover { background-color: #FEE2E2; border-color: #F87171; }"
+                    if is_light else
+                    "QPushButton { background-color: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.25); min-width: 28px; max-width: 28px; min-height: 28px; max-height: 28px; padding: 0px; border-radius: 7px; }"
+                    "QPushButton:hover { background-color: rgba(239, 68, 68, 0.18); border-color: rgba(248, 113, 113, 0.50); }"
+                )
+                btn_rm.setToolTip(f"Delete '{e.canonical_term}'")
+                btn_rm.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_rm.clicked.connect(lambda _=False, canon=e.canonical_term: self._on_delete_vocab_term(canon))
+                act_lay.addWidget(btn_rm)
+                act_lay.addStretch()
+
+                self.vocab_table.setCellWidget(row, 3, act_host)
         except Exception as ex:
             logger.error(f"Error refreshing vocab table: {ex}")
 
+    def _on_vocab_row_toggled(self, canonical_term: str, enabled: bool):
+        try:
+            ve = VocabularyEngine.get_instance()
+            entry = next((e for e in ve.entries if e.canonical_term.lower() == canonical_term.lower()), None)
+            if entry is not None:
+                entry.enabled = bool(enabled)
+                ve.save_vocabulary()
+                self._on_vocab_test_changed(self.vocab_test_input.text())
+        except Exception as ex:
+            logger.debug(f"Vocab toggle note: {ex}")
+
+    def _show_vocab_context_menu(self, pos):
+        row = self.vocab_table.rowAt(pos.y())
+        if row < 0:
+            return
+        self.vocab_table.selectRow(row)
+        menu = QMenu(self)
+        act_edit = menu.addAction("Edit Term")
+        act_del = menu.addAction("Delete Term")
+        chosen = menu.exec(self.vocab_table.viewport().mapToGlobal(pos))
+        if chosen == act_edit:
+            self._on_edit_vocab()
+        elif chosen == act_del:
+            self._on_delete_vocab()
+
     def _filter_vocab_table(self, query: str):
         q = (query or "").lower().strip()
+        cat_filter = getattr(self, "_vocab_category_filter", "All").lower()
         for r in range(self.vocab_table.rowCount()):
-            c_term = self.vocab_table.item(r, 0).text().lower() if self.vocab_table.item(r, 0) else ""
-            aliases = self.vocab_table.item(r, 1).text().lower() if self.vocab_table.item(r, 1) else ""
-            cat = self.vocab_table.item(r, 2).text().lower() if self.vocab_table.item(r, 2) else ""
-            match = (q in c_term) or (q in aliases) or (q in cat)
-            self.vocab_table.setRowHidden(r, not match)
+            it = self.vocab_table.item(r, 0)
+            meta = it.data(Qt.ItemDataRole.UserRole) if it else {}
+            if isinstance(meta, dict):
+                c_term = meta.get("canonical", "").lower()
+                aliases = meta.get("aliases", "").lower()
+                cat = meta.get("category", "").lower()
+                notes = meta.get("notes", "").lower()
+            else:
+                c_term = it.text().lower() if it else ""
+                aliases = ""
+                cat = ""
+                notes = ""
+            q_match = (q in c_term) or (q in aliases) or (q in cat) or (q in notes)
+            if cat_filter == "all":
+                cat_match = True
+            elif cat_filter == "other":
+                cat_match = not any(std in cat for std in ("project", "technical", "programming"))
+            else:
+                cat_match = cat_filter in cat
+            self.vocab_table.setRowHidden(r, not (q_match and cat_match))
 
     def _on_add_vocab(self):
-        dlg = VocabEditDialog(parent=self)
+        cat_filter = getattr(self, "_vocab_category_filter", "All")
+        default_cat = cat_filter if cat_filter in ("Project", "Technical", "Programming") else "Technical"
+        auto_cat = cat_filter in ("All", "Other", "Technical", "")
+        dlg = VocabEditDialog(category=default_cat, parent=self, auto_categorize=auto_cat)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             data = dlg.get_data()
             ve = VocabularyEngine.get_instance()
@@ -4196,6 +5181,7 @@ class SettingsDialog(QDialog):
                 notes=data["notes"]
             )
             self._refresh_vocab_table()
+            self._filter_vocab_table(self.vocab_search.text())
             self._on_vocab_test_changed(self.vocab_test_input.text())
 
     def _on_edit_vocab(self):
@@ -4205,9 +5191,17 @@ class SettingsDialog(QDialog):
         item = self.vocab_table.item(row, 0)
         if not item:
             return
-        c_term = item.text()
+        meta = item.data(Qt.ItemDataRole.UserRole)
+        entry_id = meta.get("id", "") if isinstance(meta, dict) else ""
+        self._on_edit_vocab_term(item.text(), entry_id=entry_id)
+
+    def _on_edit_vocab_term(self, c_term: str, entry_id: str = ""):
         ve = VocabularyEngine.get_instance()
-        entry = next((e for e in ve.entries if e.canonical_term.lower() == c_term.lower()), None)
+        entry = None
+        if entry_id:
+            entry = next((e for e in ve.entries if e.id == entry_id), None)
+        if entry is None:
+            entry = next((e for e in ve.entries if e.canonical_term.lower() == c_term.lower()), None)
         if not entry:
             return
         dlg = VocabEditDialog(
@@ -4216,17 +5210,21 @@ class SettingsDialog(QDialog):
             category=entry.category,
             enabled=entry.enabled,
             notes=entry.notes,
-            parent=self
+            parent=self,
+            auto_categorize=False,
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
             data = dlg.get_data()
-            entry.canonical_term = data["canonical_term"]
-            entry.aliases = data["aliases"]
-            entry.category = data["category"]
-            entry.enabled = data["enabled"]
-            entry.notes = data["notes"]
-            ve.save_vocabulary()
+            if not ve.update_entry(entry.id, data):
+                entry.canonical_term = data["canonical_term"]
+                entry.aliases = data["aliases"]
+                entry.category = data["category"]
+                entry.enabled = data["enabled"]
+                entry.notes = data["notes"]
+                ve._version += 1
+                ve.save_vocabulary()
             self._refresh_vocab_table()
+            self._filter_vocab_table(self.vocab_search.text())
             self._on_vocab_test_changed(self.vocab_test_input.text())
 
     def _on_delete_vocab(self):
@@ -4236,12 +5234,15 @@ class SettingsDialog(QDialog):
         item = self.vocab_table.item(row, 0)
         if not item:
             return
-        c_term = item.text()
+        self._on_delete_vocab_term(item.text())
+
+    def _on_delete_vocab_term(self, c_term: str):
         res = QMessageBox.question(self, "Delete Term", f"Delete '{c_term}' from your vocabulary engine?")
         if res == QMessageBox.StandardButton.Yes:
             ve = VocabularyEngine.get_instance()
             ve.delete_entry(c_term)
             self._refresh_vocab_table()
+            self._filter_vocab_table(self.vocab_search.text())
             self._on_vocab_test_changed(self.vocab_test_input.text())
 
     def _on_vocab_test_changed(self, text: str):
@@ -4249,8 +5250,72 @@ class SettingsDialog(QDialog):
             ve = VocabularyEngine.get_instance()
             norm = ve.normalize(text)
             self.vocab_test_output.setText(norm)
+            self._render_vocab_sandbox_pills(text, norm, ve)
         except Exception:
             self.vocab_test_output.setText(text)
+            self._render_vocab_sandbox_pills(text, text, None)
+
+    def _render_vocab_sandbox_pills(self, raw_text: str, norm_text: str, ve):
+        if not hasattr(self, "vocab_test_flow") or self.vocab_test_flow is None:
+            return
+        self.vocab_test_flow.clear_widgets()
+        is_light = (self.theme_mode == "light")
+        plain_col = "#334155" if is_light else "#CBD5E1"
+        pill_style = (
+            "background: #E0F2FE; color: #0369A1; border: 1px solid #7DD3FC; border-radius: 6px; padding: 2px 8px; font-weight: 600; font-size: 12.5px;"
+            if is_light
+            else "background: rgba(56, 189, 248, 0.14); color: #E0F2FE; border: 1px solid rgba(56, 189, 248, 0.38); border-radius: 6px; padding: 2px 8px; font-weight: 600; font-size: 12.5px;"
+        )
+
+        import re
+        # Identify active canonical terms present in the normalized string so they render as diff pills.
+        # Guard against highlighting plain lowercase auto-learned common words that appeared unchanged in raw_text.
+        active_terms = []
+        if ve is not None:
+            for e in getattr(ve, "entries", []):
+                if not (getattr(e, "enabled", True) and getattr(e, "canonical_term", "")):
+                    continue
+                term = e.canonical_term.strip()
+                if not term:
+                    continue
+                if getattr(e, "auto_learned", False) and term.islower() and term.isalpha():
+                    if re.search(r'(?<!\w)' + re.escape(term) + r'(?!\w)', raw_text or ""):
+                        continue
+                active_terms.append(term)
+        active_terms = sorted(set(active_terms), key=len, reverse=True)
+
+        if not norm_text:
+            lbl = QLabel("(empty)", self.vocab_test_pills_host)
+            lbl.setStyleSheet("color: #64748B; font-size: 12.5px; border: none; background: transparent;")
+            self.vocab_test_flow.addWidget(lbl)
+            return
+
+        if active_terms:
+            pattern = re.compile(
+                r"(?<!\w)(" + "|".join(re.escape(t) for t in active_terms) + r")(?!\w)"
+            )
+            pos = 0
+            for m in pattern.finditer(norm_text):
+                if m.start() > pos:
+                    seg = norm_text[pos:m.start()].strip()
+                    if seg:
+                        lbl = QLabel(seg, self.vocab_test_pills_host)
+                        lbl.setStyleSheet(f"color: {plain_col}; font-size: 12.5px; border: none; background: transparent; padding: 2px 0;")
+                        self.vocab_test_flow.addWidget(lbl)
+                pill = QLabel(m.group(0), self.vocab_test_pills_host)
+                pill.setStyleSheet(pill_style)
+                self.vocab_test_flow.addWidget(pill)
+                pos = m.end()
+            if pos < len(norm_text):
+                tail = norm_text[pos:].strip()
+                if tail:
+                    lbl = QLabel(tail, self.vocab_test_pills_host)
+                    lbl.setStyleSheet(f"color: {plain_col}; font-size: 12.5px; border: none; background: transparent; padding: 2px 0;")
+                    self.vocab_test_flow.addWidget(lbl)
+        else:
+            lbl = QLabel(norm_text, self.vocab_test_pills_host)
+            lbl.setStyleSheet(f"color: {plain_col}; font-size: 12.5px; border: none; background: transparent;")
+            self.vocab_test_flow.addWidget(lbl)
 
     def _create_benchmark_tab(self) -> QWidget:
         scroll = QScrollArea()
@@ -4412,6 +5477,7 @@ class SettingsDialog(QDialog):
     def _create_ai_tab(self) -> QWidget:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setStyleSheet("QScrollArea { background: transparent; border: none; } QWidget#aiScrollChild { background: transparent; }")
 
@@ -4423,62 +5489,76 @@ class SettingsDialog(QDialog):
 
 
         # Header & Intro
-        ai_header = QLabel("🧠 AI Dictation & Custom Prompts Library", self)
-        ai_header.setObjectName("blueSectionHeader")
+        ai_header = QLabel("AI Dictation & Context Intelligence", self)
+        ai_header.setObjectName("heroBannerTitle")
         layout.addWidget(ai_header)
 
         ai_desc = QLabel(
-            "Configure your default dictation style, customize technical vocabulary, "
-            "or manage your personal library of custom AI system prompts with instant live updating.",
+            "Configure zero-config adaptive cleanup intensity, screen-aware vision context, and passive auto-learning.",
             self
         )
-        ai_desc.setStyleSheet("color: #94A3B8; font-size: 12px;")
+        ai_desc.setObjectName("descLabel")
         ai_desc.setWordWrap(True)
         layout.addWidget(ai_desc)
 
-        # 0. Wisper Flow Auto Cleanup & Writing Style Card
+        # 0. Smart Zero-Config Auto Cleanup & Adaptive Writing Style Card
         cleanup_card = QFrame(tab)
         cleanup_card.setObjectName("promptCard")
         cc_layout = QVBoxLayout(cleanup_card)
         cc_layout.setContentsMargins(16, 14, 16, 14)
-        cc_layout.setSpacing(10)
+        cc_layout.setSpacing(8)
 
         cc_header = QHBoxLayout()
-        cc_title = QLabel("🧹 Auto Cleanup Level (Wisper Flow Standard):", cleanup_card)
+        cc_title = QLabel("Smart Auto Cleanup & Adaptive Style (Zero-Config)", cleanup_card)
         cc_title.setObjectName("blueSectionHeader")
         cc_header.addWidget(cc_title)
         cc_header.addStretch()
-        cleanup_card_badge = QLabel("Intelligent Editing Control", cleanup_card)
-        cleanup_card_badge.setStyleSheet("font-size: 11px; font-weight: 600; color: #38BDF8; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 6px; padding: 3px 8px;")
+        cleanup_card_badge = QLabel("Automatic AI Routing Active", cleanup_card)
+        cleanup_card_badge.setObjectName("activePromptBadge")
         cc_header.addWidget(cleanup_card_badge)
         cc_layout.addLayout(cc_header)
 
-        # Row 1: Cleanup Level
-        cc_row = QHBoxLayout()
-        cc_lbl = QLabel("Auto Cleanup Intensity:", cleanup_card)
-        cc_lbl.setStyleSheet("font-weight: 600; min-width: 160px;")
-        cc_row.addWidget(cc_lbl)
+        auto_desc = QLabel(
+            "In Auto mode, Gemini Flow adapts cleanup to your active app. Choose Verbatim / None for 100% word-for-word speech extraction without filler removal or rewriting.",
+            cleanup_card,
+        )
+        auto_desc.setObjectName("descLabel")
+        auto_desc.setWordWrap(True)
+        cc_layout.addWidget(auto_desc)
+
+        clean_row = QHBoxLayout()
+        clean_row.setSpacing(12)
+        clean_lbl = QLabel("Cleanup Mode:", cleanup_card)
+        clean_lbl.setObjectName("controlLabel")
+        clean_lbl.setMinimumWidth(140)
+        clean_row.addWidget(clean_lbl)
 
         self.cleanup_level_combo = SafeComboBox(cleanup_card)
-        self.cleanup_level_combo.addItem("None (100% Verbatim Raw Speech — Bypass AI Rewriting)", "none")
-        self.cleanup_level_combo.addItem("Light (Recommended — Fix Fillers, Backtracks & 12 Tenses)", "light")
-        self.cleanup_level_combo.addItem("Medium (Executive Polish — Clean, Crisp & Concise)", "medium")
-        cc_row.addWidget(self.cleanup_level_combo, stretch=2)
-        cc_layout.addLayout(cc_row)
+        self.cleanup_level_combo.addItem("Auto (App-Aware Routing — Recommended)", "auto")
+        self.cleanup_level_combo.addItem("Verbatim / None (100% Exact Spoken Words)", "none")
+        self.cleanup_level_combo.addItem("Light (Remove Fillers & Fix Grammar)", "light")
+        self.cleanup_level_combo.addItem("Medium (Concise Executive Polish)", "medium")
+        self.cleanup_level_combo.setToolTip(
+            "Select 'Verbatim / None' to preserve every spoken word exactly without filler stripping or LLM rewriting."
+        )
+        clean_row.addWidget(self.cleanup_level_combo, 1)
+        cc_layout.addLayout(clean_row)
 
-        # Row 2: Writing Style
-        ws_row = QHBoxLayout()
-        ws_lbl = QLabel("App-Aware Writing Style:", cleanup_card)
-        ws_lbl.setStyleSheet("font-weight: 600; min-width: 160px;")
-        ws_row.addWidget(ws_lbl)
+        style_row = QHBoxLayout()
+        style_row.setSpacing(12)
+        style_lbl = QLabel("Writing Style:", cleanup_card)
+        style_lbl.setObjectName("controlLabel")
+        style_lbl.setMinimumWidth(140)
+        style_row.addWidget(style_lbl)
 
         self.writing_style_combo = SafeComboBox(cleanup_card)
-        self.writing_style_combo.addItem("Auto (Adaptive: Casual in Slack/WhatsApp, Formal in Docs/Email)", "auto")
-        self.writing_style_combo.addItem("Formal (Always keep terminal period and strict capitalization)", "formal")
-        self.writing_style_combo.addItem("Casual (Strip trailing period on short messages)", "casual")
-        self.writing_style_combo.addItem("Developer / Code (Bypass prose rewrites in VS Code & Terminals)", "code")
-        ws_row.addWidget(self.writing_style_combo, stretch=2)
-        cc_layout.addLayout(ws_row)
+        self.writing_style_combo.addItem("Auto (Match Active App)", "auto")
+        self.writing_style_combo.addItem("Formal (Standard Punctuation & Capitalization)", "formal")
+        self.writing_style_combo.addItem("Casual (Natural Chat Flow)", "casual")
+        self.writing_style_combo.addItem("Very Casual (Minimal Trailing Punctuation)", "very_casual")
+        self.writing_style_combo.addItem("Excited (Preserve Exclamations)", "excited")
+        style_row.addWidget(self.writing_style_combo, 1)
+        cc_layout.addLayout(style_row)
 
         layout.addWidget(cleanup_card)
 
@@ -4490,258 +5570,74 @@ class SettingsDialog(QDialog):
         cx_layout.setSpacing(10)
 
         cx_header = QHBoxLayout()
-        cx_title = QLabel("👁️ Vision-Guided Voice & Context Intelligence:", context_card)
+        cx_title = QLabel("Vision-Guided Voice & Context Intelligence", context_card)
         cx_title.setObjectName("blueSectionHeader")
         cx_header.addWidget(cx_title)
         cx_header.addStretch()
         cx_badge = QLabel("Multimodal & Screen Aware", context_card)
-        cx_badge.setStyleSheet("font-size: 11px; font-weight: 600; color: #10B981; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 6px; padding: 3px 8px;")
+        cx_badge.setObjectName("activePromptBadge")
         cx_header.addWidget(cx_badge)
         cx_layout.addLayout(cx_header)
 
-        # 1. Vision-Guided Voice Checkbox
-        self.cb_vision_guided = QCheckBox("👁️ Enable Vision-Guided Voice (Multimodal Active Window Context)", context_card)
-        self.cb_vision_guided.setStyleSheet("font-weight: 600; font-size: 13px; color: #38BDF8;")
+        # 1. Vision-Guided Voice Toggle
+        self.cb_vision_guided = ToggleSwitch("Enable Vision-Guided Voice (Multimodal Active Window Context)", context_card)
         cx_layout.addWidget(self.cb_vision_guided)
 
-        vg_desc = QLabel("   Captures a lightweight active window screenshot at dictation start so Gemini 2.5 Flash can visually inspect open code, charts, emails, and forms to write context-aware replies.", context_card)
+        vg_desc = QLabel("Captures a lightweight screenshot of ONLY the active foreground window at dictation start so Gemini can read open code, emails, or forms. Privacy Guard skips password managers, Incognito/InPrivate windows, and banking/login pages.", context_card)
         vg_desc.setObjectName("descLabel")
-        vg_desc.setStyleSheet("font-size: 11px; margin-bottom: 4px;")
+        vg_desc.setStyleSheet("font-size: 11.5px; margin-left: 50px; border: none; background: transparent;")
         vg_desc.setWordWrap(True)
         cx_layout.addWidget(vg_desc)
 
-        # 2. Caret Context & Password Guard Checkbox
-        self.cb_caret_context = QCheckBox("🎯 Windows Caret Context & Password Field Guard", context_card)
-        self.cb_caret_context.setStyleSheet("font-weight: 600; font-size: 13px; color: #F59E0B;")
+        self.vision_privacy_notice = QLabel(
+            "Privacy Notice: When enabled, a single-window JPEG screenshot of your active foreground app is sent to Google Gemini (stateless store=False, never saved to disk) during dictation. Privacy Guard blocks password managers, Incognito/InPrivate tabs, and banking/login windows.",
+            context_card,
+        )
+        self.vision_privacy_notice.setWordWrap(True)
+        self.vision_privacy_notice.setStyleSheet(
+            "font-family: 'Comic Sans MS', 'Century', sans-serif; font-size: 11px; color: #FDE68A; background: rgba(245, 158, 11, 0.10); "
+            "border: 1px solid rgba(245, 158, 11, 0.30); border-radius: 8px; padding: 8px 12px; margin-left: 50px;"
+        )
+        self.vision_privacy_notice.setVisible(False)
+        cx_layout.addWidget(self.vision_privacy_notice)
+        self.cb_vision_guided.toggled.connect(self.vision_privacy_notice.setVisible)
+
+        bl_row = QHBoxLayout()
+        bl_row.setContentsMargins(50, 2, 0, 4)
+        bl_lbl = QLabel("Extra Privacy Blocklist (apps/titles):", context_card)
+        bl_lbl.setObjectName("controlLabel")
+        bl_row.addWidget(bl_lbl)
+        self.vision_blocklist_input = QLineEdit(context_card)
+        self.vision_blocklist_input.setPlaceholderText("Comma-separated keywords, e.g.: chase, fidelity, secret-doc, slack-dm")
+        self.vision_blocklist_input.setToolTip("Any active window whose process name or title contains one of these keywords will skip screen capture (audio-only).")
+        bl_row.addWidget(self.vision_blocklist_input, 1)
+        cx_layout.addLayout(bl_row)
+
+        # 2. Caret Context & Password Guard Toggle
+        self.cb_caret_context = ToggleSwitch("Windows Caret Context & Password Field Guard", context_card)
         cx_layout.addWidget(self.cb_caret_context)
 
-        caret_desc = QLabel("   Inspects active cursor context to intelligently format leading spaces and quotation capitalization, while blocking dictation over password fields.", context_card)
+        caret_desc = QLabel("Inspects active cursor context to intelligently format leading spaces and quotation capitalization, while blocking dictation over password fields.", context_card)
         caret_desc.setObjectName("descLabel")
-        caret_desc.setStyleSheet("font-size: 11px; margin-bottom: 4px;")
+        caret_desc.setStyleSheet("font-size: 11.5px; margin-left: 50px; border: none; background: transparent;")
         caret_desc.setWordWrap(True)
         cx_layout.addWidget(caret_desc)
 
-        # 3. Auto-Learning Dictionary Checkbox
-        self.cb_auto_learner = QCheckBox("💡 Passive Auto-Learning Dictionary (Smart Correction Monitor)", context_card)
-        self.cb_auto_learner.setStyleSheet("font-weight: 600; font-size: 13px; color: #A855F7;")
+        # 3. Auto-Learning Dictionary Toggle
+        self.cb_auto_learner = ToggleSwitch("Passive Auto-Learning Dictionary (Smart Correction Monitor)", context_card)
         cx_layout.addWidget(self.cb_auto_learner)
 
-        al_desc = QLabel("   Passively detects manual word corrections (backspaces, selection overwrites, or edits) immediately after pasting and registers them into your Custom Dictionary & Vocabulary Engine.", context_card)
+        al_desc = QLabel("Passively detects manual word corrections immediately after pasting and registers them into your Custom Dictionary & Vocabulary Engine.", context_card)
         al_desc.setObjectName("descLabel")
-        al_desc.setStyleSheet("font-size: 11px; margin-bottom: 4px;")
+        al_desc.setStyleSheet("font-size: 11.5px; margin-left: 50px; border: none; background: transparent;")
         al_desc.setWordWrap(True)
         cx_layout.addWidget(al_desc)
 
         layout.addWidget(context_card)
 
-        # 1. Unified Dictation Styles & Prompts Card
-        prompt_card = QFrame(self)
-        prompt_card.setObjectName("promptCard")
-        pc_layout = QVBoxLayout(prompt_card)
-        pc_layout.setSpacing(10)
-
-        # Header with active badge
-        pc_header = QHBoxLayout()
-        pc_title = QLabel("📚 Active Dictation Style & System Prompt", prompt_card)
-        pc_title.setObjectName("blueSectionHeader")
-        pc_header.addWidget(pc_title)
-        pc_header.addStretch()
-
-        self.active_prompt_badge = QLabel("Active: Clean Speech & Grammar Enhancement", prompt_card)
-        self.active_prompt_badge.setObjectName("activePromptBadge")
-        pc_header.addWidget(self.active_prompt_badge)
-        pc_layout.addLayout(pc_header)
-
-        # Selector Row
-        sel_row = QHBoxLayout()
-        sel_lbl = QLabel("Choose Dictation Style / Prompt:", prompt_card)
-        sel_lbl.setStyleSheet("font-weight: 600;")
-        sel_row.addWidget(sel_lbl)
-        self.saved_prompts_combo = SafeComboBox(prompt_card)
-        # self.saved_prompts_combo uses native view
-        self.saved_prompts_combo.currentIndexChanged.connect(self._on_saved_prompt_selected)
-        sel_row.addWidget(self.saved_prompts_combo, stretch=2)
-        pc_layout.addLayout(sel_row)
-
-        # Action Buttons Row
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
-
-        self.btn_new_prompt = QPushButton("➕ New Prompt", prompt_card)
-        self.btn_new_prompt.setObjectName("secondaryBtn")
-        self.btn_new_prompt.clicked.connect(self._on_new_saved_prompt)
-        btn_row.addWidget(self.btn_new_prompt)
-
-        self.btn_save_prompt = QPushButton("💾 Save / Update Prompt", prompt_card)
-        self.btn_save_prompt.clicked.connect(self._on_save_custom_prompt)
-        btn_row.addWidget(self.btn_save_prompt)
-
-        self.btn_apply_prompt = QPushButton("⚡ Set as Active Prompt", prompt_card)
-        self.btn_apply_prompt.setObjectName("secondaryBtn")
-        self.btn_apply_prompt.clicked.connect(self._on_activate_saved_prompt)
-        btn_row.addWidget(self.btn_apply_prompt)
-
-        self.btn_delete_prompt = QPushButton("🗑️ Delete", prompt_card)
-        self.btn_delete_prompt.setObjectName("dangerBtn")
-        self.btn_delete_prompt.clicked.connect(self._on_delete_saved_prompt)
-        btn_row.addWidget(self.btn_delete_prompt)
-
-        btn_row.addStretch()
-        pc_layout.addLayout(btn_row)
-
-        # Prompt Title Input
-        pc_layout.addWidget(QLabel("Prompt Title / Name:", prompt_card))
-        self.prompt_title_input = QLineEdit(prompt_card)
-        self.prompt_title_input.setPlaceholderText("e.g. Executive Email Polish, Technical Architecture, Python Docstrings...")
-        self.prompt_title_input.setStyleSheet("font-size: 13px; font-weight: 600; padding: 6px 10px;")
-        pc_layout.addWidget(self.prompt_title_input)
-
-        # Prompt Text Instructions
-        pc_layout.addWidget(QLabel("Prompt System Instructions (Passed to Gemini AI):", prompt_card))
-        self.custom_prompt_edit = QTextEdit(prompt_card)
-        self.custom_prompt_edit.setPlaceholderText("Enter detailed system instructions for Gemini Flow...")
-        self.custom_prompt_edit.setMinimumHeight(100)
-        self.custom_prompt_edit.setMaximumHeight(140)
-        pc_layout.addWidget(self.custom_prompt_edit)
-
-        # Status feedback label
-        self.prompt_status_label = QLabel("", prompt_card)
-        self.prompt_status_label.setStyleSheet("color: #38BDF8; font-size: 12px; font-weight: 600; border: none;")
-        pc_layout.addWidget(self.prompt_status_label)
-
-        layout.addWidget(prompt_card)
-
-        # 2. Hidden legacy input for backwards compatibility
+        # Hidden legacy input for backwards compatibility
         self.vocab_input = QLineEdit(self)
         self.vocab_input.setVisible(False)
-
-        # 3. Interactive Profile & Dictation Style Combination Showcase
-        showcase_card = QFrame(self)
-        showcase_card.setObjectName("showcaseCard")
-        sc_layout = QVBoxLayout(showcase_card)
-        sc_layout.setSpacing(12)
-
-        # Header
-        sc_header = QHBoxLayout()
-        sc_title = QLabel("💡 Profile & Dictation Style Combination Showcase", showcase_card)
-        sc_title.setObjectName("blueSectionHeader")
-        sc_header.addWidget(sc_title)
-        sc_header.addStretch()
-
-        sc_badge = QLabel("Interactive Output Guide", showcase_card)
-        sc_badge.setObjectName("showcaseBadge")
-        sc_header.addWidget(sc_badge)
-        sc_layout.addLayout(sc_header)
-
-        sc_desc = QLabel(
-            "See how different Developer Productivity Profiles and Dictation Styles transform the exact same spoken words "
-            "into specialized, structured outputs (bullet points, numbered lists, spacing, code syntax, or clean conversational text). "
-            "Select any combination below to preview its formatted output and apply it with one click.",
-            showcase_card
-        )
-        sc_desc.setObjectName("descLabel")
-        sc_desc.setWordWrap(True)
-        sc_layout.addWidget(sc_desc)
-
-        # Raw Spoken Input Box
-        spoken_box = QFrame(showcase_card)
-        spoken_box.setObjectName("spokenBox")
-        sb_layout = QVBoxLayout(spoken_box)
-        sb_layout.setSpacing(4)
-        sb_layout.setContentsMargins(10, 10, 10, 10)
-
-        sb_lbl = QLabel("🎙️ Raw Spoken Input (What you dictate into the microphone):", spoken_box)
-        sb_lbl.setObjectName("blueSectionHeader")
-        sb_layout.addWidget(sb_lbl)
-
-        self.showcase_spoken_text = QLabel(
-            "\"Uh hey basically we need to refactor the user authentication flow in our system means first we have to add JWT token verification with refresh token rotation semicolon second we need to implement Redis caching to check if the session is revoked semicolon third please update the database schema for user table and add two fields created_at and last_login and finally send an email notification to the security team on suspicious login attempts.\"",
-            spoken_box
-        )
-        self.showcase_spoken_text.setObjectName("showcaseSpokenText")
-        self.showcase_spoken_text.setWordWrap(True)
-        sb_layout.addWidget(self.showcase_spoken_text)
-        sc_layout.addWidget(spoken_box)
-
-        # Combination Selector Row
-        sel_combo_row = QHBoxLayout()
-        sel_combo_lbl = QLabel("Choose Combination to Preview:", showcase_card)
-        sel_combo_lbl.setStyleSheet("font-weight: 600; font-size: 13px; border: none;")
-        sel_combo_row.addWidget(sel_combo_lbl)
-
-        self.showcase_combo = SafeComboBox(showcase_card)
-        # self.showcase_combo uses native view
-        for idx, item in enumerate(COMBINATION_SHOWCASE_DATA):
-            self.showcase_combo.addItem(item["title"], idx)
-        self.showcase_combo.currentIndexChanged.connect(self._on_showcase_combo_changed)
-        sel_combo_row.addWidget(self.showcase_combo, stretch=2)
-        sc_layout.addLayout(sel_combo_row)
-
-        # Metadata Badges Row (Profile, Prompt, Recommended Model)
-        meta_row = QHBoxLayout()
-        meta_row.setSpacing(8)
-
-        self.showcase_profile_badge = QLabel("", showcase_card)
-        self.showcase_profile_badge.setStyleSheet("color: #FBBF24; font-weight: 600; font-size: 11px; background: #78350F; border-radius: 4px; padding: 4px 8px; border: none;")
-        meta_row.addWidget(self.showcase_profile_badge)
-
-        self.showcase_prompt_badge = QLabel("", showcase_card)
-        self.showcase_prompt_badge.setStyleSheet("color: #34D399; font-weight: 600; font-size: 11px; background: #064E3B; border-radius: 4px; padding: 4px 8px; border: none;")
-        meta_row.addWidget(self.showcase_prompt_badge)
-
-        self.showcase_model_badge = QLabel("", showcase_card)
-        self.showcase_model_badge.setStyleSheet("color: #38BDF8; font-weight: 600; font-size: 11px; background: #0C4A6E; border-radius: 4px; padding: 4px 8px; border: none;")
-        meta_row.addWidget(self.showcase_model_badge)
-
-        meta_row.addStretch()
-        sc_layout.addLayout(meta_row)
-
-        # Purpose Description Box
-        self.showcase_purpose_label = QLabel("", showcase_card)
-        self.showcase_purpose_label.setObjectName("showcasePurposeLabel")
-        self.showcase_purpose_label.setWordWrap(True)
-        sc_layout.addWidget(self.showcase_purpose_label)
-
-        # Output Preview Header & Text Area
-        out_lbl = QLabel("📋 Resulting Formatted Output (What appears on screen & pastes automatically):", showcase_card)
-        out_lbl.setObjectName("blueSectionHeader")
-        sc_layout.addWidget(out_lbl)
-
-        self.showcase_output_edit = QTextEdit(showcase_card)
-        self.showcase_output_edit.setObjectName("showcaseOutputEdit")
-        self.showcase_output_edit.setReadOnly(True)
-        self.showcase_output_edit.setMinimumHeight(130)
-        self.showcase_output_edit.setMaximumHeight(160)
-        sc_layout.addWidget(self.showcase_output_edit)
-
-        # Apply Button & Feedback Row
-        action_row = QHBoxLayout()
-        self.btn_apply_showcase = QPushButton("⚡ Apply This Combination Now", showcase_card)
-        self.btn_apply_showcase.setStyleSheet("background-color: #0284C7; color: white; font-weight: bold; padding: 8px 16px; border-radius: 6px; font-size: 12px;")
-        self.btn_apply_showcase.clicked.connect(self._on_apply_showcase_combination)
-        action_row.addWidget(self.btn_apply_showcase)
-
-        self.showcase_status_label = QLabel("", showcase_card)
-        self.showcase_status_label.setStyleSheet("color: #10B981; font-size: 12px; font-weight: 600; border: none;")
-        action_row.addWidget(self.showcase_status_label)
-        action_row.addStretch()
-        sc_layout.addLayout(action_row)
-
-        layout.addWidget(showcase_card)
-
-        # Determine initial showcase index matching current config
-        init_idx = 0
-        curr_prof = self.config.get("active_profile", "")
-        curr_p = self.config.get_active_saved_prompt()
-        curr_pid = curr_p.get("id", "") if curr_p else ""
-        for idx, item in enumerate(COMBINATION_SHOWCASE_DATA):
-            if item["profile_id"] == curr_prof and item["prompt_id"] == curr_pid:
-                init_idx = idx
-                break
-        self.showcase_combo.blockSignals(True)
-        self.showcase_combo.setCurrentIndex(init_idx)
-        self.showcase_combo.blockSignals(False)
-        self._update_showcase_preview_display(init_idx)
 
         layout.addStretch()
 
@@ -4751,136 +5647,260 @@ class SettingsDialog(QDialog):
     def _create_dictionary_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(10)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
 
-
-        desc = QLabel("📖 Custom Phonetic Dictionary: Teach Gemini Flow how you want specific names, jargon, or misheard words to be spelled.")
+        hdr_row = QHBoxLayout()
+        hdr_col = QVBoxLayout()
+        hdr_col.setSpacing(2)
+        d_title = QLabel("Custom Phonetic Dictionary", self)
+        d_title.setObjectName("heroBannerTitle")
+        hdr_col.addWidget(d_title)
+        desc = QLabel("Exact regex word-boundary substitutions for names, acronyms, and jargon", self)
         desc.setObjectName("descLabel")
-        desc.setStyleSheet("font-size: 13px;")
-        layout.addWidget(desc)
+        desc.setWordWrap(True)
+        hdr_col.addWidget(desc)
+        hdr_row.addLayout(hdr_col, 1)
+
+        guard_pill = QLabel("● Regex Boundary Guard: ON", self)
+        guard_pill.setObjectName("milestoneBadge")
+        hdr_row.addWidget(guard_pill)
+        layout.addLayout(hdr_row)
 
         top_box = QHBoxLayout()
+        top_box.setSpacing(8)
         self.dict_search = QLineEdit(self)
-        self.dict_search.setPlaceholderText("🔍 Filter dictionary words...")
+        self.dict_search.setPlaceholderText("Filter phonetic rules (e.g. FastAPI, Wispr, TypeScript)...")
+        self.dict_search.setMinimumWidth(180)
+        self.dict_search.addAction(svg_icon("search", "#64748B", 14), QLineEdit.ActionPosition.LeadingPosition)
         self.dict_search.textChanged.connect(self._filter_dictionary)
-        top_box.addWidget(self.dict_search)
+        top_box.addWidget(self.dict_search, 1)
 
-        self.btn_add_dict = QPushButton("➕ Add Word Pair", self)
+        self.btn_undo_auto_learn = QPushButton("Undo Learned", self)
+        self.btn_undo_auto_learn.setObjectName("secondaryBtn")
+        self.btn_undo_auto_learn.setIcon(svg_icon("undo", "#CBD5E1", 13))
+        self.btn_undo_auto_learn.setMinimumHeight(34)
+        self.btn_undo_auto_learn.setToolTip("Revert the most recent word automatically learned after dictation")
+        self.btn_undo_auto_learn.clicked.connect(self._undo_last_auto_learned)
+        top_box.addWidget(self.btn_undo_auto_learn)
+
+        self.btn_add_dict = QPushButton("Add Word Pair", self)
+        self.btn_add_dict.setIcon(svg_icon("plus", "#FFFFFF", 13))
+        self.btn_add_dict.setMinimumHeight(34)
+        self.btn_add_dict.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_add_dict.clicked.connect(self._add_dict_entry)
         top_box.addWidget(self.btn_add_dict)
         layout.addLayout(top_box)
 
-        # Dictionary Table with natural width and high letter readability
+        # Borderless Phonetic Rule Mapper Table (Spoken -> Target Pill + Inline Edit/Remove)
         self.dict_table = QTableWidget(self)
-        self.dict_table.setColumnCount(2)
-        self.dict_table.setHorizontalHeaderLabels(["🗣️ Spoken / Heard Phrase", "✍️ Target Replacement Spelling"])
-        self.dict_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.dict_table.horizontalHeader().setFixedHeight(36)
-        self.dict_table.verticalHeader().setDefaultSectionSize(46)
+        self.dict_table.setColumnCount(4)
+        self.dict_table.setHorizontalHeaderLabels(["SPOKEN / HEARD PHRASE", "", "TARGET REPLACEMENT SPELLING", "ACTIONS"])
+        dh = self.dict_table.horizontalHeader()
+        dh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        dh.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        dh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        dh.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.dict_table.setColumnWidth(1, 34)
+        self.dict_table.setColumnWidth(3, 198)
+        dh.setFixedHeight(38)
+        self.dict_table.verticalHeader().setDefaultSectionSize(48)
         self.dict_table.verticalHeader().setVisible(False)
-        self.dict_table.setShowGrid(True)
+        self.dict_table.setShowGrid(False)
+        self.dict_table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.dict_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.dict_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.dict_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.dict_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.dict_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.dict_table.itemSelectionChanged.connect(self._on_dict_row_selected)
         self.dict_table.itemClicked.connect(self._on_dict_row_selected)
         self.dict_table.itemDoubleClicked.connect(self._edit_dict_entry)
-        layout.addWidget(self.dict_table)
+        layout.addWidget(self.dict_table, 1)
 
-        # Bottom action buttons (Previous layout: Edit Selected, Delete Selected, and status)
-        action_box = QHBoxLayout()
-        self.btn_edit_dict = QPushButton("✏️ Edit Selected", self)
-        self.btn_edit_dict.setObjectName("secondaryBtn")
-        self.btn_edit_dict.clicked.connect(self._edit_dict_entry)
-        action_box.addWidget(self.btn_edit_dict)
+        # Live Quick Test Bar (Matches Phonetic Rule Mapper Card without horizontal overflow)
+        qt_bar = QFrame(self)
+        qt_bar.setObjectName("quickTestBar")
+        qt_lay = QHBoxLayout(qt_bar)
+        qt_lay.setContentsMargins(14, 10, 14, 10)
+        qt_lay.setSpacing(10)
 
-        self.btn_delete_dict = QPushButton("🗑️ Delete Selected", self)
-        self.btn_delete_dict.setObjectName("dangerBtn")
-        self.btn_delete_dict.clicked.connect(self._delete_dict_entry)
-        action_box.addWidget(self.btn_delete_dict)
+        qt_lbl = QLabel("QUICK TEST:", qt_bar)
+        qt_lbl.setStyleSheet("color: #818CF8; font-family: 'Century', 'Bell MT', serif; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; border: none; background: transparent;")
+        qt_lay.addWidget(qt_lbl)
 
-        self.btn_undo_auto_learn = QPushButton("↩️ Undo Last Learned", self)
-        self.btn_undo_auto_learn.setObjectName("secondaryBtn")
-        self.btn_undo_auto_learn.setToolTip("Revert the most recent word automatically learned after dictation")
-        self.btn_undo_auto_learn.clicked.connect(self._undo_last_auto_learned)
-        action_box.addWidget(self.btn_undo_auto_learn)
+        self.dict_quick_test_input = QLineEdit("running pie torch on local host", qt_bar)
+        self.dict_quick_test_input.setPlaceholderText("Test phonetic rule substitution live...")
+        self.dict_quick_test_input.setMinimumWidth(160)
+        self.dict_quick_test_input.setStyleSheet("font-family: 'Century', 'Times New Roman', serif; font-size: 12.5px;")
+        self.dict_quick_test_input.textChanged.connect(self._on_dict_quick_test_changed)
+        qt_lay.addWidget(self.dict_quick_test_input, 1)
+
+        qt_arrow = QLabel("->", qt_bar)
+        qt_arrow.setStyleSheet("color: #64748B; font-size: 12px; font-weight: 700; border: none; background: transparent;")
+        qt_lay.addWidget(qt_arrow)
+
+        self.dict_quick_test_output = QLineEdit("", qt_bar)
+        self.dict_quick_test_output.setPlaceholderText("Live rule output...")
+        self.dict_quick_test_output.setReadOnly(True)
+        self.dict_quick_test_output.setObjectName("vocabTestOutput")
+        self.dict_quick_test_output.setMinimumWidth(160)
+        self.dict_quick_test_output.setStyleSheet(
+            "color: #6EE7B7; background: rgba(16, 185, 129, 0.12); "
+            "border: 1px solid rgba(52, 211, 153, 0.35); border-radius: 10px; "
+            "padding: 5px 12px; font-family: 'Century', 'Times New Roman', serif; font-size: 12px; font-weight: 600;"
+        )
+        qt_lay.addWidget(self.dict_quick_test_output, 1)
+        layout.addWidget(qt_bar)
 
         self.dict_selection_info = QLabel("", self)
-        self.dict_selection_info.setStyleSheet("color: #38BDF8; font-weight: 600; font-size: 13px; padding-left: 8px;")
-        action_box.addWidget(self.dict_selection_info)
-
-        action_box.addStretch()
-        layout.addLayout(action_box)
-
+        self.dict_selection_info.setVisible(False)
         return tab
 
     def _create_snippets_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(10)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
 
-
-        desc = QLabel("⚡ Quick Text: Speak a trigger phrase (e.g. 'Hey I am Srinivas LinkedIn GitHub Instagram') to paste multi-line templates or links.")
+        hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(12)
+        hdr_col = QVBoxLayout()
+        hdr_col.setSpacing(3)
+        s_title = QLabel("Quick Text · Voice Macro Snippets", self)
+        s_title.setObjectName("heroBannerTitle")
+        hdr_col.addWidget(s_title)
+        desc = QLabel("Speak a trigger phrase to paste multi-line templates, links, or intros with zero LLM latency.", self)
         desc.setObjectName("descLabel")
-        desc.setStyleSheet("font-size: 13px;")
-        layout.addWidget(desc)
+        desc.setWordWrap(True)
+        hdr_col.addWidget(desc)
+        hdr_row.addLayout(hdr_col, 1)
+
+        self.btn_add_snippet = QPushButton("Add Quick Text", self)
+        self.btn_add_snippet.setIcon(svg_icon("plus", "#FFFFFF", 13))
+        self.btn_add_snippet.setMinimumHeight(34)
+        self.btn_add_snippet.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_add_snippet.clicked.connect(self._add_snippet_entry)
+        hdr_row.addWidget(self.btn_add_snippet, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(hdr_row)
 
         top_box = QHBoxLayout()
         self.snippet_search = QLineEdit(self)
-        self.snippet_search.setPlaceholderText("🔍 Filter quick text...")
+        self.snippet_search.setPlaceholderText("Search voice trigger phrases or expanded snippet content...")
+        self.snippet_search.addAction(svg_icon("search", "#64748B", 14), QLineEdit.ActionPosition.LeadingPosition)
         self.snippet_search.textChanged.connect(self._filter_snippets)
-        top_box.addWidget(self.snippet_search)
-
-        self.btn_add_snippet = QPushButton("➕ Add Quick Text", self)
-        self.btn_add_snippet.clicked.connect(self._add_snippet_entry)
-        top_box.addWidget(self.btn_add_snippet)
+        top_box.addWidget(self.snippet_search, 1)
         layout.addLayout(top_box)
 
-        # Quick Text Table
+        # Master-Detail Split Studio (eliminates empty table void & shows full multi-line template)
+        splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        splitter.setHandleWidth(6)
+
         self.snippet_table = QTableWidget(self)
         self.snippet_table.setColumnCount(2)
-        self.snippet_table.setHorizontalHeaderLabels(["🗣️ Voice Trigger Phrase", "📄 Expanded Text Content"])
-        self.snippet_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.snippet_table.horizontalHeader().setFixedHeight(36)
-        self.snippet_table.verticalHeader().setDefaultSectionSize(46)
+        self.snippet_table.setHorizontalHeaderLabels(["VOICE TRIGGER PHRASE", "PREVIEW"])
+        sh = self.snippet_table.horizontalHeader()
+        sh.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        sh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.snippet_table.setColumnWidth(0, 215)
+        sh.setFixedHeight(36)
+        self.snippet_table.verticalHeader().setDefaultSectionSize(44)
         self.snippet_table.verticalHeader().setVisible(False)
-        self.snippet_table.setShowGrid(True)
+        self.snippet_table.setShowGrid(False)
+        self.snippet_table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.snippet_table.setWordWrap(False)
+        self.snippet_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.snippet_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.snippet_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.snippet_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.snippet_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.snippet_table.itemSelectionChanged.connect(self._on_snippet_selected)
         self.snippet_table.doubleClicked.connect(self._edit_snippet_entry)
-        layout.addWidget(self.snippet_table)
+        splitter.addWidget(self.snippet_table)
 
-        # Bottom table buttons
-        action_box = QHBoxLayout()
-        self.btn_edit_snippet = QPushButton("✏️ Edit Selected", self)
+        preview_card = QFrame(self)
+        preview_card.setObjectName("historyCard")
+        pv_lay = QVBoxLayout(preview_card)
+        pv_lay.setContentsMargins(16, 14, 16, 14)
+        pv_lay.setSpacing(10)
+
+        pv_hdr = QHBoxLayout()
+        self.snippet_preview_title = QLabel("Select a Voice Trigger", preview_card)
+        self.snippet_preview_title.setObjectName("blueSectionHeader")
+        self.snippet_preview_title.setWordWrap(True)
+        pv_hdr.addWidget(self.snippet_preview_title, 1)
+        shield_pill = QLabel("Token-Shielded Expansion", preview_card)
+        shield_pill.setObjectName("activePromptBadge")
+        pv_hdr.addWidget(shield_pill)
+        pv_lay.addLayout(pv_hdr)
+
+        self.snippet_triggers_wrap = QWidget(preview_card)
+        self.snippet_triggers_wrap.setObjectName("snippetTriggersWrap")
+        self.snippet_triggers_wrap.setStyleSheet("QWidget#snippetTriggersWrap { background: transparent; border: none; }")
+        self.snippet_triggers_flow = FlowLayout(self.snippet_triggers_wrap, margin=0, h_spacing=6, v_spacing=6)
+        self.snippet_triggers_wrap.setVisible(False)
+        pv_lay.addWidget(self.snippet_triggers_wrap)
+
+        self.snippet_preview_text = QTextEdit(preview_card)
+        self.snippet_preview_text.setObjectName("snippetPreviewText")
+        self.snippet_preview_text.setReadOnly(True)
+        self.snippet_preview_text.setPlaceholderText("Select any trigger on the left to inspect its full multi-line template...")
+        pv_lay.addWidget(self.snippet_preview_text, 1)
+
+        pv_actions = QHBoxLayout()
+        pv_actions.setSpacing(8)
+        self.btn_copy_snippet = QPushButton("Copy Expansion", preview_card)
+        self.btn_copy_snippet.setObjectName("saveBtn")
+        self.btn_copy_snippet.setStyleSheet("padding: 6px 14px; font-size: 12px;")
+        self.btn_copy_snippet.setIcon(svg_icon("copy", "#FFFFFF", 13))
+        self.btn_copy_snippet.clicked.connect(self._copy_selected_snippet)
+        pv_actions.addWidget(self.btn_copy_snippet)
+
+        self.btn_add_trigger_snippet = QPushButton("+ Add Trigger", preview_card)
+        self.btn_add_trigger_snippet.setObjectName("secondaryBtn")
+        self.btn_add_trigger_snippet.setStyleSheet("padding: 6px 12px; font-size: 12px;")
+        self.btn_add_trigger_snippet.setIcon(svg_icon("plus", "#CBD5E1", 13))
+        self.btn_add_trigger_snippet.setToolTip("Add another voice trigger phrase while retaining this same text preview")
+        self.btn_add_trigger_snippet.clicked.connect(self._add_trigger_to_selected)
+        pv_actions.addWidget(self.btn_add_trigger_snippet)
+
+        self.btn_edit_snippet = QPushButton("Edit Selected", preview_card)
         self.btn_edit_snippet.setObjectName("secondaryBtn")
+        self.btn_edit_snippet.setStyleSheet("padding: 6px 12px; font-size: 12px;")
+        self.btn_edit_snippet.setIcon(svg_icon("edit", "#CBD5E1", 13))
         self.btn_edit_snippet.clicked.connect(self._edit_snippet_entry)
-        action_box.addWidget(self.btn_edit_snippet)
+        pv_actions.addWidget(self.btn_edit_snippet)
 
-        self.btn_delete_snippet = QPushButton("🗑️ Delete Selected", self)
+        pv_actions.addStretch()
+
+        self.btn_delete_snippet = QPushButton("Delete", preview_card)
         self.btn_delete_snippet.setObjectName("dangerBtn")
+        self.btn_delete_snippet.setStyleSheet("padding: 6px 12px; font-size: 12px;")
+        self.btn_delete_snippet.setIcon(svg_icon("trash", "#FCA5A5", 13))
         self.btn_delete_snippet.clicked.connect(self._delete_snippet_entry)
-        action_box.addWidget(self.btn_delete_snippet)
+        pv_actions.addWidget(self.btn_delete_snippet)
+        pv_lay.addLayout(pv_actions)
 
-        action_box.addStretch()
-        layout.addLayout(action_box)
+        splitter.addWidget(preview_card)
+        splitter.setSizes([470, 500])
+        layout.addWidget(splitter, 1)
 
         return tab
 
     def _create_audio_tab(self) -> QWidget:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setStyleSheet("QScrollArea { background: transparent; border: none; } QWidget#audioScrollChild { background: transparent; }")
 
         tab = QWidget()
         tab.setObjectName("audioScrollChild")
         layout = QVBoxLayout(tab)
-        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(14)
 
-
-        # 1. Microphone Hardware Input Card
+        # 1. Smart Auto-Detected Microphone Input Card
         mic_card = QFrame(tab)
         mic_card.setObjectName("micCard")
         mic_card_layout = QVBoxLayout(mic_card)
@@ -4888,65 +5908,95 @@ class SettingsDialog(QDialog):
         mic_card_layout.setSpacing(12)
 
         mic_header_box = QHBoxLayout()
-        mic_header_label = QLabel("🎙️ Primary Audio Input Microphone:", mic_card)
+        mic_header_label = QLabel("Primary Audio Input Microphone", mic_card)
         mic_header_label.setObjectName("blueSectionHeader")
         mic_header_box.addWidget(mic_header_label)
         mic_header_box.addStretch()
 
-        mic_badge = QLabel("Wired 3.5mm Headset • USB • Array Mic Supported", mic_card)
-        mic_badge.setStyleSheet("font-size: 11px; font-weight: 600; color: #10B981; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 6px; padding: 3px 8px;")
-        mic_header_box.addWidget(mic_badge)
+        self.mic_status_badge = QLabel("Scanning audio devices...", mic_card)
+        self.mic_status_badge.setObjectName("activePromptBadge")
+        mic_header_box.addWidget(self.mic_status_badge)
         mic_card_layout.addLayout(mic_header_box)
 
-        mic_desc = QLabel(
-            "Select your active voice input device below. When using a wired microphone or headset wire, connect it to your PC's 3.5mm audio jack or USB port. "
-            "Windows will recognize it as 'Headset Microphone (Realtek(R) Audio)' or 'Default System Microphone'. Click 'Test Microphone' to verify real-time voice capture on the live audio meter.",
+        self.mic_desc = QLabel(
+            "Automatically detects wireless earbuds, USB-C/3.5mm wired headsets, or built-in array microphones.",
             mic_card
         )
-        mic_desc.setWordWrap(True)
-        mic_desc.setObjectName("descLabel")
-        mic_desc.setStyleSheet("font-size: 12px; line-height: 1.4;")
-        mic_card_layout.addWidget(mic_desc)
+        self.mic_desc.setWordWrap(True)
+        self.mic_desc.setObjectName("descLabel")
+        mic_card_layout.addWidget(self.mic_desc)
 
-        # Device selector row with refresh button
+        # Auto-Detected Hardware Specifications Panel
+        self.mic_specs_frame = QFrame(mic_card)
+        self.mic_specs_frame.setObjectName("spokenBox")
+        specs_layout = QVBoxLayout(self.mic_specs_frame)
+        specs_layout.setContentsMargins(12, 10, 12, 10)
+        specs_layout.setSpacing(6)
+
+        row1 = QHBoxLayout()
+        row1.setSpacing(16)
+        self.lbl_spec_status = QLabel("Connection Status: Checking...", self.mic_specs_frame)
+        self.lbl_spec_status.setObjectName("controlLabel")
+        self.lbl_spec_conn_type = QLabel("Connection Type: Checking...", self.mic_specs_frame)
+        self.lbl_spec_conn_type.setObjectName("controlLabel")
+        row1.addWidget(self.lbl_spec_status, 1)
+        row1.addWidget(self.lbl_spec_conn_type, 1)
+        specs_layout.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        row2.setSpacing(16)
+        self.lbl_spec_category = QLabel("Device Category / Connector: Checking...", self.mic_specs_frame)
+        self.lbl_spec_category.setStyleSheet("font-size: 12px; font-weight: 600; color: #38BDF8; border: none; background: transparent;")
+        self.lbl_spec_device = QLabel("Active Microphone: Auto-Selecting...", self.mic_specs_frame)
+        self.lbl_spec_device.setStyleSheet("font-size: 12px; font-weight: 600; color: #10B981; border: none; background: transparent;")
+        row2.addWidget(self.lbl_spec_category, 1)
+        row2.addWidget(self.lbl_spec_device, 1)
+        specs_layout.addLayout(row2)
+        mic_card_layout.addWidget(self.mic_specs_frame)
+
+        # Device Selector Row
         mic_row = QHBoxLayout()
         mic_row.setSpacing(10)
         self.mic_combo = SafeComboBox(mic_card)
-        # self.mic_combo uses native view
+        self.mic_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.mic_combo.setMinimumContentsLength(24)
+        self._last_mic_signature = None
         self._populate_mics()
+        self.mic_combo.currentIndexChanged.connect(self._on_mic_selection_changed)
         mic_row.addWidget(self.mic_combo, stretch=4)
 
-        self.btn_refresh_mics = QPushButton("🔄 Refresh Devices", mic_card)
+        self.btn_refresh_mics = QPushButton("Rescan Devices", mic_card)
         self.btn_refresh_mics.setObjectName("refreshBtn")
-        self.btn_refresh_mics.setToolTip("Rescan connected audio devices (e.g. after plugging in a wired headset)")
-        self.btn_refresh_mics.clicked.connect(self._populate_mics)
+        self.btn_refresh_mics.setIcon(svg_icon("refresh", "#7DD3FC", 13))
+        self.btn_refresh_mics.setToolTip("Rescan connected wired or wireless audio devices")
+        self.btn_refresh_mics.clicked.connect(self._on_rescan_mics_clicked)
         mic_row.addWidget(self.btn_refresh_mics, stretch=1)
         mic_card_layout.addLayout(mic_row)
 
-        # Live Test VU Meter Row
+        # Precision Segmented LED VU Meter Row
         test_box = QHBoxLayout()
         test_box.setSpacing(10)
-        self.btn_test_mic = QPushButton("🎙️ Test Microphone", mic_card)
+        self.btn_test_mic = QPushButton("Test Microphone", mic_card)
         self.btn_test_mic.setObjectName("secondaryBtn")
+        self.btn_test_mic.setIcon(svg_icon("mic", "#CBD5E1", 13))
         self.btn_test_mic.setToolTip("Click and speak into your microphone to verify audio signal capture")
         self.btn_test_mic.clicked.connect(self._toggle_mic_test)
         test_box.addWidget(self.btn_test_mic)
 
-        self.mic_level_bar = QProgressBar(mic_card)
+        self.mic_level_bar = SegmentedVUMeter(mic_card)
         self.mic_level_bar.setRange(0, 100)
         self.mic_level_bar.setValue(0)
         self.mic_level_bar.setTextVisible(False)
-        self.mic_level_bar.setFixedHeight(22)
         test_box.addWidget(self.mic_level_bar, stretch=1)
 
         self.mic_level_label = QLabel("0%", mic_card)
-        self.mic_level_label.setStyleSheet("color: #94A3B8; font-size: 12px; font-weight: bold; min-width: 36px;")
+        self.mic_level_label.setStyleSheet("color: #8E96AB; font-size: 12px; font-weight: 700; min-width: 42px; font-family: 'Century', 'Times New Roman', serif; border: none; background: transparent;")
         test_box.addWidget(self.mic_level_label)
         mic_card_layout.addLayout(test_box)
 
         layout.addWidget(mic_card)
 
-        # 2. DSP Noise Gate & Fan Rumble Suppression Card
+        # 2. DSP Noise Gate & Fan Rumble Suppression Card (Apple Pill Toggles)
         dsp_card = QFrame(tab)
         dsp_card.setObjectName("dspCard")
         dsp_card_layout = QVBoxLayout(dsp_card)
@@ -4954,40 +6004,37 @@ class SettingsDialog(QDialog):
         dsp_card_layout.setSpacing(10)
 
         dsp_header_box = QHBoxLayout()
-        dsp_header = QLabel("🌀 Acoustic DSP Noise Suppression & Motor Rumble Filters:", dsp_card)
+        dsp_header = QLabel("Acoustic DSP Noise Suppression & Motor Rumble Filters", dsp_card)
         dsp_header.setObjectName("blueSectionHeader")
         dsp_header_box.addWidget(dsp_header)
         dsp_header_box.addStretch()
-        dsp_pill = QLabel("Sub-5ms Real-Time Filtering", dsp_card)
-        dsp_pill.setStyleSheet("font-size: 11px; font-weight: 600; color: #818CF8; background: rgba(99, 102, 241, 0.15); border: 1px solid rgba(99, 102, 241, 0.35); border-radius: 6px; padding: 3px 8px;")
+        dsp_pill = QLabel("Sub-5ms Real-Time DSP", dsp_card)
+        dsp_pill.setObjectName("milestoneBadge")
         dsp_header_box.addWidget(dsp_pill)
         dsp_card_layout.addLayout(dsp_header_box)
 
-        self.cb_dsp_fan_filter = QCheckBox("🌀 Real-Time Ceiling Fan & AC Motor Rumble Filter (85 Hz Butterworth High-Pass)", dsp_card)
-        self.cb_dsp_fan_filter.setStyleSheet("font-weight: 600; font-size: 13px;")
+        self.cb_dsp_fan_filter = ToggleSwitch("Real-Time Ceiling Fan && AC Motor Rumble Filter (85 Hz Butterworth High-Pass)", dsp_card)
         dsp_card_layout.addWidget(self.cb_dsp_fan_filter)
 
-        fan_desc = QLabel("   Attenuates 50/60 Hz electrical hums and 20–75 Hz ceiling fan blade motor rumble without voice distortion.", dsp_card)
+        fan_desc = QLabel("Attenuates 50/60 Hz electrical hums and 20-75 Hz ceiling fan blade motor rumble without voice distortion.", dsp_card)
         fan_desc.setObjectName("descLabel")
-        fan_desc.setStyleSheet("font-size: 11px; margin-bottom: 4px;")
+        fan_desc.setStyleSheet("font-size: 11.5px; margin-left: 50px; border: none; background: transparent;")
         dsp_card_layout.addWidget(fan_desc)
 
-        self.cb_dsp_noise_gate = QCheckBox("🔇 Dynamic RMS Audio Noise Gate (Mutes background hiss, breath & room noise)", dsp_card)
-        self.cb_dsp_noise_gate.setStyleSheet("font-weight: 600; font-size: 13px;")
+        self.cb_dsp_noise_gate = ToggleSwitch("Dynamic RMS Audio Noise Gate (Mutes background hiss, breath && room noise)", dsp_card)
         dsp_card_layout.addWidget(self.cb_dsp_noise_gate)
 
-        gate_desc = QLabel("   Automatically suppresses background room echo, air hiss, and quiet breaths during speech pauses with sub-5ms silence interception.", dsp_card)
+        gate_desc = QLabel("Automatically suppresses background room echo, air hiss, and quiet breaths during speech pauses.", dsp_card)
         gate_desc.setObjectName("descLabel")
-        gate_desc.setStyleSheet("font-size: 11px; margin-bottom: 4px;")
+        gate_desc.setStyleSheet("font-size: 11.5px; margin-left: 50px; border: none; background: transparent;")
         dsp_card_layout.addWidget(gate_desc)
 
-        self.cb_whisper_mode = QCheckBox("🤫 Whisper Mode (Boost Quiet & Subvocalized Speech +12dB with Soft Limiter)", dsp_card)
-        self.cb_whisper_mode.setStyleSheet("font-weight: 600; font-size: 13px; color: #38BDF8;")
+        self.cb_whisper_mode = ToggleSwitch("Whisper Mode (Boost Quiet && Subvocalized Speech +12dB with Soft Limiter)", dsp_card)
         dsp_card_layout.addWidget(self.cb_whisper_mode)
 
-        whisper_desc = QLabel("   Applies a +9dB to +12dB soft-saturating tanh limiter gain. Perfect for quiet/whispered dictation in offices, libraries, or late at night.", dsp_card)
+        whisper_desc = QLabel("Applies a +9dB to +12dB soft-saturating tanh limiter gain for quiet late-night dictation.", dsp_card)
         whisper_desc.setObjectName("descLabel")
-        whisper_desc.setStyleSheet("font-size: 11px; margin-bottom: 4px;")
+        whisper_desc.setStyleSheet("font-size: 11.5px; margin-left: 50px; border: none; background: transparent;")
         dsp_card_layout.addWidget(whisper_desc)
 
         layout.addWidget(dsp_card)
@@ -4997,95 +6044,84 @@ class SettingsDialog(QDialog):
         offline_card.setObjectName("offlineCard")
         offline_card_layout = QVBoxLayout(offline_card)
         offline_card_layout.setContentsMargins(16, 16, 16, 16)
-        offline_card_layout.setSpacing(10)
+        offline_card_layout.setSpacing(8)
 
         offline_header_box = QHBoxLayout()
-        offline_header = QLabel("📡 Local On-Device Offline Speech Fallback:", offline_card)
+        offline_header = QLabel("Local On-Device Offline Speech Fallback", offline_card)
         offline_header.setObjectName("blueSectionHeader")
         offline_header_box.addWidget(offline_header)
         offline_header_box.addStretch()
-        offline_pill = QLabel("100% On-Device • Zero Internet Required", offline_card)
-        offline_pill.setStyleSheet("font-size: 11px; font-weight: 600; color: #F59E0B; background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 6px; padding: 3px 8px;")
+        offline_pill = QLabel("100% On-Device · Zero Internet Required", offline_card)
+        offline_pill.setObjectName("activePromptBadge")
         offline_header_box.addWidget(offline_pill)
         offline_card_layout.addLayout(offline_header_box)
 
-        self.cb_offline_fallback = QCheckBox("🎙️ Embedded Local Faster-Whisper AI Fallback (100% Private Offline Speech)", offline_card)
-        self.cb_offline_fallback.setStyleSheet("font-weight: 600; font-size: 13px;")
+        self.cb_offline_fallback = ToggleSwitch("Embedded Local Faster-Whisper AI Fallback (100% Private Offline Speech)", offline_card)
         offline_card_layout.addWidget(self.cb_offline_fallback)
 
-        offline_desc = QLabel("   Seamlessly transcribes speech locally on CPU cores with OpenAI Faster-Whisper when Wi-Fi disconnects, internet drops, or API quotas expire.", offline_card)
+        offline_desc = QLabel("Seamlessly transcribes locally on CPU cores with Faster-Whisper when internet drops or API quotas expire.", offline_card)
         offline_desc.setObjectName("descLabel")
-        offline_desc.setStyleSheet("font-size: 11px;")
+        offline_desc.setStyleSheet("font-size: 11.5px; margin-left: 50px; border: none; background: transparent;")
         offline_card_layout.addWidget(offline_desc)
 
         layout.addWidget(offline_card)
 
-        # =========================================================================
-        # Language Selection & Multilingual Recognition Section (200+ Global Languages)
-        # =========================================================================
-        sep_lang = QFrame()
-        sep_lang.setFrameShape(QFrame.Shape.HLine)
-        sep_lang.setFrameShadow(QFrame.Shadow.Sunken)
-        sep_lang.setStyleSheet("background-color: #334155; max-height: 1px; margin: 10px 0;")
-        layout.addWidget(sep_lang)
-
-        lang_header = QLabel("🌐 Spoken Language Selection & Multilingual Recognition (200+ Languages):")
-        lang_header.setObjectName("blueSectionHeader")
-        layout.addWidget(lang_header)
-
-        lang_desc = QLabel(
-            "   Filter and select your preferred spoken languages. When specific languages are selected (e.g., select only 5 languages, "
-            "or English only by default), Gemini Flow strictly conditions recognition to those languages, guaranteeing authentic "
-            "native script and preventing language confusion."
-        )
-        lang_desc.setWordWrap(True)
-        lang_desc.setObjectName("descLabel")
-        lang_desc.setStyleSheet("font-size: 11px; margin-bottom: 6px;")
-        layout.addWidget(lang_desc)
-
-        # Language Control Card
+        # 4. Spoken Language Selection Card
         lang_card = QFrame()
         lang_card.setObjectName("langCard")
         lang_card_layout = QVBoxLayout(lang_card)
         lang_card_layout.setSpacing(10)
-        lang_card_layout.setContentsMargins(10, 10, 10, 10)
+        lang_card_layout.setContentsMargins(16, 14, 16, 14)
 
-        # 1. Active Selection Status Banner & Action Buttons
+        lang_hdr_top = QHBoxLayout()
+        lang_header = QLabel("Spoken Language Selection (200+ Languages)", lang_card)
+        lang_header.setObjectName("blueSectionHeader")
+        lang_hdr_top.addWidget(lang_header)
+        lang_hdr_top.addStretch()
+        lang_card_layout.addLayout(lang_hdr_top)
+
+        lang_desc = QLabel(
+            "Filter and select your preferred spoken languages to condition recognition and guarantee authentic native script.",
+            lang_card
+        )
+        lang_desc.setWordWrap(True)
+        lang_desc.setObjectName("descLabel")
+        lang_card_layout.addWidget(lang_desc)
+
         top_lang_bar = QHBoxLayout()
-        self.lang_status_badge = QLabel("🎯 Active: English Only (Default)")
+        top_lang_bar.setSpacing(8)
+        self.lang_status_badge = QLabel("Active: English Only (Default)")
         self.lang_status_badge.setObjectName("langStatusBadge")
         top_lang_bar.addWidget(self.lang_status_badge, stretch=1)
 
-        self.btn_lang_default_en = QPushButton("⚡ English Only (Default)")
+        self.btn_lang_default_en = QPushButton("English Only")
         self.btn_lang_default_en.setObjectName("secondaryBtn")
         self.btn_lang_default_en.setToolTip("Reset to English only (0 other languages selected)")
         self.btn_lang_default_en.clicked.connect(self._select_english_only)
         top_lang_bar.addWidget(self.btn_lang_default_en)
 
-        self.btn_lang_select_all = QPushButton("🌐 Select All (200+)")
+        self.btn_lang_select_all = QPushButton("Select All")
         self.btn_lang_select_all.setObjectName("secondaryBtn")
-        self.btn_lang_select_all.setToolTip("Select all 200+ languages for universal auto-detection")
+        self.btn_lang_select_all.setToolTip("Select all supported languages for universal auto-detection")
         self.btn_lang_select_all.clicked.connect(self._select_all_languages)
         top_lang_bar.addWidget(self.btn_lang_select_all)
 
-        self.btn_lang_clear = QPushButton("🧹 Clear All")
+        self.btn_lang_clear = QPushButton("Clear All")
         self.btn_lang_clear.setObjectName("secondaryBtn")
         self.btn_lang_clear.setToolTip("Clear all selections (reverting to English default)")
         self.btn_lang_clear.clicked.connect(self._clear_all_languages)
         top_lang_bar.addWidget(self.btn_lang_clear)
-
         lang_card_layout.addLayout(top_lang_bar)
 
-        # 2. Live Search Bar
         search_box = QHBoxLayout()
         self.lang_search = QLineEdit()
-        self.lang_search.setPlaceholderText("🔍 Search 200+ languages by name, native script, country, code (e.g. Marathi, हिन्दी, Español, mr, fr)...")
-        self.lang_search.setStyleSheet("font-size: 13px; padding: 7px 12px;")
+        self.lang_search.setMinimumHeight(36)
+        self.lang_search.addAction(svg_icon("search", "#64748B", 14), QLineEdit.ActionPosition.LeadingPosition)
+        self.lang_search.setPlaceholderText("Search 200+ languages by name, native script, country, or code (e.g. Marathi, हिन्दी, mr, es, fr)...")
         self.lang_search.textChanged.connect(self._filter_languages_table)
         search_box.addWidget(self.lang_search)
         lang_card_layout.addLayout(search_box)
 
-        # 2b. Smart Typo-Tolerant Suggestion Chips ("Did you mean: ...")
         self.lang_suggestion_widget = QWidget()
         self.lang_suggestion_layout = QHBoxLayout(self.lang_suggestion_widget)
         self.lang_suggestion_layout.setContentsMargins(2, 2, 2, 4)
@@ -5093,11 +6129,15 @@ class SettingsDialog(QDialog):
         self.lang_suggestion_widget.setVisible(False)
         lang_card_layout.addWidget(self.lang_suggestion_widget)
 
-        # 3. Category Filter Pills
-        category_box = QHBoxLayout()
-        category_box.setSpacing(6)
+        cat_outer = QVBoxLayout()
+        cat_outer.setSpacing(6)
+        cat_row1 = QHBoxLayout()
+        cat_row1.setSpacing(6)
+        cat_row2 = QHBoxLayout()
+        cat_row2.setSpacing(6)
         self.lang_region_buttons = {}
-        for r_name in REGIONS:
+        all_region_labels = list(REGIONS) + ["Selected Only"]
+        for i, r_name in enumerate(all_region_labels):
             btn = QPushButton(r_name)
             btn.setCheckable(True)
             btn.setObjectName("langRegionBtn")
@@ -5105,40 +6145,33 @@ class SettingsDialog(QDialog):
                 btn.setChecked(True)
             btn.clicked.connect(lambda checked, r=r_name: self._on_lang_region_clicked(r))
             self.lang_region_buttons[r_name] = btn
-            category_box.addWidget(btn)
+            (cat_row1 if i < 4 else cat_row2).addWidget(btn)
+        cat_row1.addStretch()
+        cat_row2.addStretch()
+        cat_outer.addLayout(cat_row1)
+        cat_outer.addLayout(cat_row2)
+        lang_card_layout.addLayout(cat_outer)
 
-        # Add "⭐ Selected Only" pill
-        btn_sel = QPushButton("⭐ Selected Only")
-        btn_sel.setCheckable(True)
-        btn_sel.setObjectName("langRegionBtn")
-        btn_sel.clicked.connect(lambda checked: self._on_lang_region_clicked("Selected Only"))
-        self.lang_region_buttons["Selected Only"] = btn_sel
-        category_box.addWidget(btn_sel)
-
-        category_box.addStretch()
-        lang_card_layout.addLayout(category_box)
-
-        # 4. Languages Table (211 Languages)
         self.lang_table = QTableWidget()
         self.lang_table.setObjectName("langTable")
         self.lang_table.setColumnCount(4)
-        self.lang_table.setHorizontalHeaderLabels(["Select", "🌐 Language (English)", "✍️ Native Script", "🏷️ Region & Code"])
+        self.lang_table.setHorizontalHeaderLabels(["Select", "Language (English)", "Native Script", "Region & Code"])
         self.lang_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.lang_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.lang_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.lang_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self.lang_table.horizontalHeader().setFixedHeight(32)
         self.lang_table.verticalHeader().setVisible(False)
-        self.lang_table.setShowGrid(True)
+        self.lang_table.setShowGrid(False)
         self.lang_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.lang_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.lang_table.setMinimumHeight(280)
-        self.lang_table.setMaximumHeight(360)
+        self.lang_table.setMinimumHeight(260)
+        self.lang_table.setMaximumHeight(340)
         self.lang_table.cellClicked.connect(self._on_lang_cell_clicked)
+        self.lang_table.itemChanged.connect(self._on_lang_item_changed)
         lang_card_layout.addWidget(self.lang_table)
 
         layout.addWidget(lang_card)
-
         layout.addStretch()
         scroll.setWidget(tab)
         return scroll
@@ -5146,51 +6179,64 @@ class SettingsDialog(QDialog):
     def _create_history_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(10)
 
-
-        # 1. Top Toolbar (Search, Favorites Toggle, Filter By Menu, Clear History)
+        # 1. Clean Top Toolbar
         top_box = QHBoxLayout()
         top_box.setSpacing(8)
 
         self.history_search = QLineEdit(self)
-        self.history_search.setPlaceholderText("🔍 Search transcripts, custom titles, apps, models...")
+        self.history_search.setPlaceholderText("Search transcripts, titles, apps, models...")
+        self.history_search.addAction(svg_icon("search", "#64748B", 13), QLineEdit.ActionPosition.LeadingPosition)
+        self.history_search.setMinimumWidth(120)
         self.history_search.textChanged.connect(self._on_search_text_changed)
-        top_box.addWidget(self.history_search, stretch=3)
+        top_box.addWidget(self.history_search, stretch=1)
 
-        self.btn_filter_favorites = QPushButton("⭐ Favorites", self)
+        _hist_btn_ss = "padding: 5px 10px; font-size: 11.5px;"
+
+        self.btn_filter_favorites = QPushButton("Favorites", self)
         self.btn_filter_favorites.setCheckable(True)
         self.btn_filter_favorites.setObjectName("secondaryBtn")
-        self.btn_filter_favorites.setMinimumHeight(36)
+        self.btn_filter_favorites.setStyleSheet(_hist_btn_ss)
+        self.btn_filter_favorites.setIcon(svg_icon("star", "#FBBF24", 13))
+        self.btn_filter_favorites.setMinimumHeight(34)
         self.btn_filter_favorites.setToolTip("Show only favorited transcripts")
         self.btn_filter_favorites.clicked.connect(self._toggle_favorite_filter)
         top_box.addWidget(self.btn_filter_favorites)
 
-        self.btn_filter_by = QPushButton("🔽 Filter By", self)
+        self.btn_filter_by = QPushButton("Filter By", self)
         self.btn_filter_by.setObjectName("secondaryBtn")
-        self.btn_filter_by.setMinimumHeight(36)
+        self.btn_filter_by.setStyleSheet(_hist_btn_ss)
+        self.btn_filter_by.setIcon(svg_icon("filter", "#CBD5E1", 13))
+        self.btn_filter_by.setMinimumHeight(34)
         self.btn_filter_by.clicked.connect(self._show_filter_menu)
         top_box.addWidget(self.btn_filter_by)
 
-        self.btn_history_retention = QPushButton("🔒 Retention & Purge", self)
+        self.btn_history_retention = QPushButton("Retention", self)
         self.btn_history_retention.setObjectName("secondaryBtn")
-        self.btn_history_retention.setMinimumHeight(36)
+        self.btn_history_retention.setStyleSheet(_hist_btn_ss)
+        self.btn_history_retention.setIcon(svg_icon("lock", "#CBD5E1", 13))
+        self.btn_history_retention.setMinimumHeight(34)
         self.btn_history_retention.setToolTip("Configure auto-retention days and purge expired history records")
         self.btn_history_retention.clicked.connect(self._show_retention_dialog)
         top_box.addWidget(self.btn_history_retention)
 
-        self.btn_retranscribe_last = QPushButton("🎙️ Re-transcribe Last", self)
+        self.btn_retranscribe_last = QPushButton("Re-transcribe Last", self)
         self.btn_retranscribe_last.setObjectName("secondaryBtn")
-        self.btn_retranscribe_last.setMinimumHeight(36)
+        self.btn_retranscribe_last.setStyleSheet(_hist_btn_ss)
+        self.btn_retranscribe_last.setIcon(svg_icon("mic", "#CBD5E1", 13))
+        self.btn_retranscribe_last.setMinimumHeight(34)
         self.btn_retranscribe_last.setToolTip("Re-transcribe the most recently recorded WAV audio with the active engine")
         self.btn_retranscribe_last.clicked.connect(self._retranscribe_last_recording)
         top_box.addWidget(self.btn_retranscribe_last)
 
-        self.btn_clear_history = QPushButton("🗑️ Clear History", self)
+        self.btn_clear_history = QPushButton("Clear History", self)
         self.btn_clear_history.setObjectName("dangerBtn")
-        self.btn_clear_history.setMinimumHeight(36)
-        self.btn_clear_history.setToolTip("Clear unpinned history (📌 pinned items are strictly preserved)")
+        self.btn_clear_history.setStyleSheet(_hist_btn_ss)
+        self.btn_clear_history.setIcon(svg_icon("trash", "#FCA5A5", 13))
+        self.btn_clear_history.setMinimumHeight(34)
+        self.btn_clear_history.setToolTip("Clear unpinned history (pinned items are strictly preserved)")
         self.btn_clear_history.clicked.connect(self._clear_all_history)
         top_box.addWidget(self.btn_clear_history)
 
@@ -5204,11 +6250,11 @@ class SettingsDialog(QDialog):
         tag_layout.setSpacing(8)
 
         self.filter_tag_label = QLabel("Active Filter:", self.filter_tag_bar)
-        self.filter_tag_label.setStyleSheet("color: #38BDF8; font-weight: 600; font-size: 12px;")
+        self.filter_tag_label.setStyleSheet("color: #818CF8; font-weight: 600; font-size: 12px; border: none; background: transparent;")
         tag_layout.addWidget(self.filter_tag_label)
         tag_layout.addStretch()
 
-        self.btn_clear_filter = QPushButton("✖ Reset Filter", self.filter_tag_bar)
+        self.btn_clear_filter = QPushButton("Reset Filter", self.filter_tag_bar)
         self.btn_clear_filter.setObjectName("secondaryBtn")
         self.btn_clear_filter.setStyleSheet("padding: 2px 10px; font-size: 11px; height: 24px;")
         self.btn_clear_filter.clicked.connect(self._reset_all_filters)
@@ -5217,176 +6263,270 @@ class SettingsDialog(QDialog):
         self.filter_tag_bar.setVisible(False)
         layout.addWidget(self.filter_tag_bar)
 
-        # 3. Main Hierarchical Tree Widget (QTreeWidget)
-        self.history_tree = QTreeWidget(self)
-        self.history_tree.setHeaderLabels(["Transcript / Title", "Application", "Model", "Time"])
-        self.history_tree.setWordWrap(True)
-        self.history_tree.setItemDelegateForColumn(0, HistoryTranscriptDelegate(self.history_tree))
+        # 3. Master-Detail Split Pane (Feed on Left + Safeguard Inspector on Right)
+        history_splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        history_splitter.setHandleWidth(6)
 
-        # Excel-like interactive column resizing
+        self.history_tree = HistoryTreeWidget(self)
+        self.history_tree.setHeaderLabels(["Transcript / Title", "Application", "Model", "Time"])
+        self.history_tree.setWordWrap(False)
+        self.history_tree.setUniformRowHeights(False)
+        self.history_tree.setIndentation(14)
+        self.history_tree.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.history_tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.history_tree.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        pal = self.history_tree.palette()
+        pal.setColor(pal.ColorRole.Highlight, QColor(99, 102, 241, 42))
+        self.history_tree.setPalette(pal)
+        self.history_tree.setItemDelegate(HistoryTranscriptDelegate(self.history_tree))
+
         header = self.history_tree.header()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setStretchLastSection(True)
+        header.setStretchLastSection(False)
+        header.setMinimumSectionSize(70)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        self.history_tree.setColumnWidth(1, 100)
+        self.history_tree.setColumnWidth(2, 148)
+        self.history_tree.setColumnWidth(3, 96)
         header.sectionHandleDoubleClicked.connect(self.history_tree.resizeColumnToContents)
         header.sectionResized.connect(lambda idx, o, n: self.history_tree.scheduleDelayedItemsLayout())
 
-        self.history_tree.setColumnWidth(0, 460)
-        self.history_tree.setColumnWidth(1, 130)
-        self.history_tree.setColumnWidth(2, 140)
-        self.history_tree.setColumnWidth(3, 110)
+        self.history_tree.setMinimumWidth(480)
         self.history_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.history_tree.customContextMenuRequested.connect(self._show_history_context_menu)
         self.history_tree.itemSelectionChanged.connect(self._on_history_tree_selection_changed)
         self.history_tree.itemDoubleClicked.connect(lambda item, col: self._copy_selected_history())
-        layout.addWidget(self.history_tree, stretch=3)
+        history_splitter.addWidget(self.history_tree)
 
-        # 4. Dedicated Selected Transcription Detail Card (Dual AI Prompt & Spoken Safeguard Inspector)
+        # 4. Right Inspector Drawer
         self.history_card = QFrame(self)
         self.history_card.setObjectName("historyCard")
+        self.history_card.setMinimumWidth(385)
         card_layout = QVBoxLayout(self.history_card)
-        card_layout.setContentsMargins(10, 10, 10, 10)
-        card_layout.setSpacing(8)
+        card_layout.setContentsMargins(16, 14, 16, 14)
+        card_layout.setSpacing(10)
 
-        # Detail Header & Badges
-        card_header = QHBoxLayout()
-        self.history_detail_title = QLabel("📄 Full Transcription Details:", self.history_card)
+        self.history_detail_title = QLabel("Select a transcript to inspect", self.history_card)
         self.history_detail_title.setObjectName("blueSectionHeader")
-        card_header.addWidget(self.history_detail_title)
-        card_header.addStretch()
+        self.history_detail_title.setWordWrap(True)
+        card_layout.addWidget(self.history_detail_title)
 
-        self.history_badge_app = QLabel("", self.history_card)
+        badge_host = QWidget(self.history_card)
+        badge_host.setObjectName("historyBadgeHost")
+        badge_host.setStyleSheet("QWidget#historyBadgeHost { background: transparent; border: none; }")
+        badge_row = FlowLayout(badge_host, margin=0, h_spacing=6, v_spacing=6)
+        self.history_badge_app = QLabel("", badge_host)
         self.history_badge_app.setObjectName("historyBadge")
-        card_header.addWidget(self.history_badge_app)
+        self.history_badge_app.setVisible(False)
+        badge_row.addWidget(self.history_badge_app)
 
-        self.history_badge_model = QLabel("", self.history_card)
+        self.history_badge_model = QLabel("", badge_host)
         self.history_badge_model.setObjectName("historyBadge")
-        card_header.addWidget(self.history_badge_model)
+        self.history_badge_model.setVisible(False)
+        badge_row.addWidget(self.history_badge_model)
 
-        self.history_badge_safeguard = QLabel("", self.history_card)
+        self.history_badge_time = QLabel("", badge_host)
+        self.history_badge_time.setObjectName("historyBadge")
+        self.history_badge_time.setVisible(False)
+        badge_row.addWidget(self.history_badge_time)
+
+        self.history_badge_safeguard = QLabel("", badge_host)
         self.history_badge_safeguard.setObjectName("historyBadgeSafeguard")
         self.history_badge_safeguard.setVisible(False)
-        card_header.addWidget(self.history_badge_safeguard)
+        badge_row.addWidget(self.history_badge_safeguard)
+        card_layout.addWidget(badge_host)
 
-        card_layout.addLayout(card_header)
-
-        # Multi-tab wrapped text preview for dual inspection (AI Prompt vs Normal Speech Safeguard)
+        # Dual Inspector Tabs (AI Prompt vs Normal Speech Safeguard)
         self.history_detail_tabs = QTabWidget(self.history_card)
         self.history_detail_tabs.setObjectName("historyDetailTabs")
+        self.history_detail_tabs.tabBar().setUsesScrollButtons(False)
+        self.history_detail_tabs.tabBar().setExpanding(False)
 
-        # Tab 1: AI Prompt / Primary Text
         tab_prompt = QWidget()
         p_lay = QVBoxLayout(tab_prompt)
-        p_lay.setContentsMargins(4, 4, 4, 4)
+        p_lay.setContentsMargins(6, 6, 6, 6)
         self.history_detail_text = QTextEdit(tab_prompt)
         self.history_detail_text.setObjectName("historyDetailText")
         self.history_detail_text.setReadOnly(True)
-        self.history_detail_text.setPlaceholderText("Select any transcript in the tree above to inspect and manage...")
+        self.history_detail_text.setPlaceholderText("Select any transcript on the left to inspect and manage...")
         p_lay.addWidget(self.history_detail_text)
-        self.history_detail_tabs.addTab(tab_prompt, "✨ Converted AI Prompt")
+        self.history_detail_tabs.addTab(tab_prompt, "Converted AI Prompt")
 
-        # Tab 2: Normal Spoken Dictation (Safeguard Backup)
         tab_raw = QWidget()
         r_lay = QVBoxLayout(tab_raw)
-        r_lay.setContentsMargins(4, 4, 4, 4)
+        r_lay.setContentsMargins(6, 6, 6, 6)
         self.history_raw_detail_text = QTextEdit(tab_raw)
         self.history_raw_detail_text.setObjectName("historyRawDetailText")
         self.history_raw_detail_text.setReadOnly(True)
         self.history_raw_detail_text.setPlaceholderText("Exact normal spoken speech (safeguard recovery)...")
         r_lay.addWidget(self.history_raw_detail_text)
-        self.history_detail_tabs.addTab(tab_raw, "🗣️ Normal Spoken Speech (Safeguard Backup)")
+        self.history_detail_tabs.addTab(tab_raw, "Raw Speech Safeguard")
 
-        self.history_detail_tabs.setMaximumHeight(130)
-        card_layout.addWidget(self.history_detail_tabs)
+        card_layout.addWidget(self.history_detail_tabs, 1)
 
-        # Action Buttons Row (Pin, Favorite, Rename, Copy Prompt, Copy Speech, Reinsert Prompt, Reinsert Speech, Delete)
+        # Metadata quick actions row (Pin, Favorite, Rename, Delete)
+        _insp_btn_ss = "padding: 5px 9px; font-size: 11.5px;"
+        meta_actions = QHBoxLayout()
+        meta_actions.setSpacing(6)
+        self.btn_pin_selected = QPushButton("Pin", self.history_card)
+        self.btn_pin_selected.setObjectName("secondaryBtn")
+        self.btn_pin_selected.setStyleSheet(_insp_btn_ss)
+        self.btn_pin_selected.setIcon(svg_icon("pin", "#CBD5E1", 12))
+        self.btn_pin_selected.clicked.connect(self._toggle_pin_selected)
+        self.btn_pin_selected.setEnabled(False)
+        meta_actions.addWidget(self.btn_pin_selected)
+
+        self.btn_fav_selected = QPushButton("Favorite", self.history_card)
+        self.btn_fav_selected.setObjectName("secondaryBtn")
+        self.btn_fav_selected.setStyleSheet(_insp_btn_ss)
+        self.btn_fav_selected.setIcon(svg_icon("star", "#FBBF24", 12))
+        self.btn_fav_selected.clicked.connect(self._toggle_fav_selected)
+        self.btn_fav_selected.setEnabled(False)
+        meta_actions.addWidget(self.btn_fav_selected)
+
+        self.btn_rename_selected = QPushButton("Rename", self.history_card)
+        self.btn_rename_selected.setObjectName("secondaryBtn")
+        self.btn_rename_selected.setStyleSheet(_insp_btn_ss)
+        self.btn_rename_selected.setIcon(svg_icon("edit", "#CBD5E1", 12))
+        self.btn_rename_selected.clicked.connect(self._rename_selected_history)
+        self.btn_rename_selected.setEnabled(False)
+        meta_actions.addWidget(self.btn_rename_selected)
+
+        meta_actions.addStretch()
+
+        self.btn_delete_selected = QPushButton("Delete", self.history_card)
+        self.btn_delete_selected.setObjectName("dangerBtn")
+        self.btn_delete_selected.setStyleSheet(_insp_btn_ss)
+        self.btn_delete_selected.setIcon(svg_icon("trash", "#FCA5A5", 12))
+        self.btn_delete_selected.clicked.connect(self._delete_selected_history)
+        self.btn_delete_selected.setEnabled(False)
+        meta_actions.addWidget(self.btn_delete_selected)
+        card_layout.addLayout(meta_actions)
+
+        # Primary Delivery Actions Row
         action_row = QHBoxLayout()
         action_row.setSpacing(6)
 
-        self.btn_pin_selected = QPushButton("📌 Pin", self.history_card)
-        self.btn_pin_selected.setObjectName("secondaryBtn")
-        self.btn_pin_selected.clicked.connect(self._toggle_pin_selected)
-        self.btn_pin_selected.setEnabled(False)
-        action_row.addWidget(self.btn_pin_selected)
+        self.btn_reinsert_selected = QPushButton("Paste AI Prompt", self.history_card)
+        self.btn_reinsert_selected.setObjectName("saveBtn")
+        self.btn_reinsert_selected.setStyleSheet("padding: 5px 10px; font-size: 11.5px;")
+        self.btn_reinsert_selected.setIcon(svg_icon("send", "#FFFFFF", 12))
+        self.btn_reinsert_selected.clicked.connect(self._reinsert_selected_history)
+        self.btn_reinsert_selected.setEnabled(False)
+        action_row.addWidget(self.btn_reinsert_selected)
 
-        self.btn_fav_selected = QPushButton("⭐ Favorite", self.history_card)
-        self.btn_fav_selected.setObjectName("secondaryBtn")
-        self.btn_fav_selected.clicked.connect(self._toggle_fav_selected)
-        self.btn_fav_selected.setEnabled(False)
-        action_row.addWidget(self.btn_fav_selected)
-
-        self.btn_rename_selected = QPushButton("✏️ Rename", self.history_card)
-        self.btn_rename_selected.setObjectName("secondaryBtn")
-        self.btn_rename_selected.clicked.connect(self._rename_selected_history)
-        self.btn_rename_selected.setEnabled(False)
-        action_row.addWidget(self.btn_rename_selected)
-
-        self.btn_copy_selected = QPushButton("✨ Copy AI Prompt", self.history_card)
+        self.btn_copy_selected = QPushButton("Copy AI Prompt", self.history_card)
         self.btn_copy_selected.setObjectName("secondaryBtn")
+        self.btn_copy_selected.setStyleSheet(_insp_btn_ss)
+        self.btn_copy_selected.setIcon(svg_icon("copy", "#CBD5E1", 12))
         self.btn_copy_selected.clicked.connect(self._copy_selected_history)
         self.btn_copy_selected.setEnabled(False)
         action_row.addWidget(self.btn_copy_selected)
 
-        self.btn_copy_raw_selected = QPushButton("🗣️ Copy Normal Speech", self.history_card)
+        self.btn_copy_raw_selected = QPushButton("Copy Raw", self.history_card)
         self.btn_copy_raw_selected.setObjectName("secondaryBtn")
-        self.btn_copy_raw_selected.setObjectName("secondaryBtn")
+        self.btn_copy_raw_selected.setStyleSheet(_insp_btn_ss)
+        self.btn_copy_raw_selected.setIcon(svg_icon("copy", "#94A3B8", 12))
         self.btn_copy_raw_selected.clicked.connect(self._copy_raw_selected_history)
         self.btn_copy_raw_selected.setVisible(False)
         self.btn_copy_raw_selected.setEnabled(False)
         action_row.addWidget(self.btn_copy_raw_selected)
 
-        self.btn_reinsert_selected = QPushButton("🚀 Paste AI Prompt", self.history_card)
-        self.btn_reinsert_selected.setStyleSheet("background-color: #0284C7; color: white; font-weight: 600; padding: 6px 14px;")
-        self.btn_reinsert_selected.clicked.connect(self._reinsert_selected_history)
-        self.btn_reinsert_selected.setEnabled(False)
-        action_row.addWidget(self.btn_reinsert_selected)
-
-        self.btn_reinsert_raw_selected = QPushButton("🗣️ Paste Normal Speech", self.history_card)
+        self.btn_reinsert_raw_selected = QPushButton("Paste Raw", self.history_card)
         self.btn_reinsert_raw_selected.setObjectName("secondaryBtn")
+        self.btn_reinsert_raw_selected.setStyleSheet(_insp_btn_ss)
         self.btn_reinsert_raw_selected.clicked.connect(self._reinsert_raw_selected_history)
         self.btn_reinsert_raw_selected.setVisible(False)
         self.btn_reinsert_raw_selected.setEnabled(False)
         action_row.addWidget(self.btn_reinsert_raw_selected)
 
         action_row.addStretch()
-
-        self.btn_delete_selected = QPushButton("🗑️ Delete", self.history_card)
-        self.btn_delete_selected.setObjectName("dangerBtn")
-        self.btn_delete_selected.clicked.connect(self._delete_selected_history)
-        self.btn_delete_selected.setEnabled(False)
-        action_row.addWidget(self.btn_delete_selected)
-
         card_layout.addLayout(action_row)
 
-        layout.addWidget(self.history_card, stretch=2)
+        history_splitter.addWidget(self.history_card)
+        history_splitter.setSizes([595, 425])
+        layout.addWidget(history_splitter, 1)
         return tab
 
     def _create_cost_tab(self) -> QWidget:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setStyleSheet("QScrollArea { background: transparent; border: none; } QWidget#costScrollChild { background: transparent; }")
 
         tab = QWidget()
         tab.setObjectName("costScrollChild")
         layout = QVBoxLayout(tab)
-        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(14)
 
+        # Top Page Header + Segmented Time Switcher
+        hdr_row = QHBoxLayout()
+        hdr_col = QVBoxLayout()
+        hdr_col.setSpacing(2)
+        c_title = QLabel("Cost & Productivity", tab)
+        c_title.setObjectName("heroBannerTitle")
+        hdr_col.addWidget(c_title)
+        c_sub = QLabel("Real-time token economics, time savings, and writing velocity across 29 milestone tiers.", tab)
+        c_sub.setObjectName("descLabel")
+        c_sub.setWordWrap(True)
+        hdr_col.addWidget(c_sub)
+        hdr_row.addLayout(hdr_col, 1)
 
-        # 1. Top Hero Card: 🏆 Writing Publication Milestones & Total Words (Clean & Clutter-Free)
+        self.cost_period_seg = SegmentedControl(["Today", "This Week", "All-Time"], tab)
+        self.cost_period_seg.set_current_index(1, emit_signal=False)
+        self.cost_period_seg.segment_changed.connect(self._on_cost_period_changed)
+        hdr_row.addWidget(self.cost_period_seg)
+        layout.addLayout(hdr_row)
+
+        # 1. Unified 4-Tile Hero KPI Row (Updates dynamically with selected Segmented Tab)
+        kpi_row = QHBoxLayout()
+        kpi_row.setSpacing(12)
+        self._cost_kpi_widgets: Dict[str, Tuple[QLabel, QLabel]] = {}
+        kpi_defs = [
+            ("time_saved", "TIME SAVED", "+0s", "0.0x faster than typing"),
+            ("volume", "SPOKEN VOLUME", "0 words", "0 dictations · 0 prompts"),
+            ("tokens", "TOKEN USAGE", "0", "1,000,000 / day Free Quota"),
+            ("cost", "EST. API COST", "$0.0000", "Smart Economizer active"),
+        ]
+        for k_key, k_title, k_def, k_sub in kpi_defs:
+            tile = QFrame(tab)
+            tile.setObjectName("kpiTile")
+            t_lay = QVBoxLayout(tile)
+            t_lay.setContentsMargins(16, 14, 16, 14)
+            t_lay.setSpacing(4)
+            lbl_t = QLabel(k_title, tile)
+            lbl_t.setObjectName("kpiTitle")
+            lbl_v = QLabel(k_def, tile)
+            lbl_v.setObjectName("kpiValue")
+            if k_key == "cost":
+                lbl_v.setStyleSheet("color: #34D399; font-family: 'Bell MT', 'Century', 'Times New Roman', serif; font-size: 23px; font-weight: 700; border: none; background: transparent;")
+            lbl_s = QLabel(k_sub, tile)
+            lbl_s.setObjectName("kpiSub")
+            t_lay.addWidget(lbl_t)
+            t_lay.addWidget(lbl_v)
+            t_lay.addWidget(lbl_s)
+            self._cost_kpi_widgets[k_key] = (lbl_v, lbl_s)
+            kpi_row.addWidget(tile, 1)
+        layout.addLayout(kpi_row)
+
+        # 2. Writing Milestone Progress Card
         milestone_card = QFrame(self)
         milestone_card.setObjectName("milestoneCard")
         m_layout = QVBoxLayout(milestone_card)
         m_layout.setContentsMargins(16, 14, 16, 14)
-        m_layout.setSpacing(10)
+        m_layout.setSpacing(8)
 
         m_top = QHBoxLayout()
-        m_title = QLabel("🏆 Total Spoken Words & Writing Publication Milestone", milestone_card)
+        m_title = QLabel("Writing Publication Milestone", milestone_card)
         m_title.setObjectName("blueSectionHeader")
         m_top.addWidget(m_title)
         m_top.addStretch()
 
-        self.lbl_milestone_badge = QLabel("🎙️ Voice Novice", milestone_card)
+        self.lbl_milestone_badge = QLabel("Voice Novice", milestone_card)
         self.lbl_milestone_badge.setObjectName("milestoneBadge")
         m_top.addWidget(self.lbl_milestone_badge)
         m_layout.addLayout(m_top)
@@ -5396,131 +6536,28 @@ class SettingsDialog(QDialog):
         self.lbl_milestone_desc.setObjectName("milestoneDesc")
         m_layout.addWidget(self.lbl_milestone_desc)
 
-        # Progress bar to next milestone
         self.milestone_progress_bar = QProgressBar(milestone_card)
         self.milestone_progress_bar.setRange(0, 100)
         self.milestone_progress_bar.setValue(0)
         self.milestone_progress_bar.setTextVisible(True)
+        self.milestone_progress_bar.setMinimumHeight(16)
         m_layout.addWidget(self.milestone_progress_bar)
-
         layout.addWidget(milestone_card)
 
-        # 2. Temporal Usage & Productivity Cards (Today, This Week, All-Time)
-        temporal_title = QLabel("📊 Temporal Usage & Time Saved Summary")
-        temporal_title.setStyleSheet("font-size: 15px; font-weight: bold; margin-top: 4px;")
-        layout.addWidget(temporal_title)
-
-        cards_layout = QHBoxLayout()
-        cards_layout.setSpacing(12)
-
-        def create_stat_card(card_title: str, title_color: str, border_color: str = "#334155"):
-            card = QFrame(self)
-            card.setObjectName("temporalStatCard")
-            c_layout = QVBoxLayout(card)
-            c_layout.setContentsMargins(14, 12, 14, 12)
-            c_layout.setSpacing(10)
-
-            labels: Dict[str, QLabel] = {}
-
-            # Header row
-            header_row = QHBoxLayout()
-            t_lbl = QLabel(card_title, card)
-            t_lbl.setObjectName("blueSectionHeader")
-            header_row.addWidget(t_lbl)
-            header_row.addStretch()
-
-            # Scope Badge
-            m_badge = QLabel("🎙️ Voice Initiate", card)
-            m_badge.setObjectName("statScopeBadge")
-            header_row.addWidget(m_badge)
-            labels["milestone_scope"] = m_badge
-            c_layout.addLayout(header_row)
-
-            # Hero Stat Highlight Box (Net Time Saved)
-            hero_box = QFrame(card)
-            hero_box.setObjectName("statHeroBox")
-            hb_layout = QVBoxLayout(hero_box)
-            hb_layout.setContentsMargins(10, 8, 10, 8)
-            hb_layout.setSpacing(4)
-
-            hb_top = QHBoxLayout()
-            time_saved_lbl = QLabel("⚡ +0s Saved", hero_box)
-            time_saved_lbl.setObjectName("statTimeSavedHero")
-            hb_top.addWidget(time_saved_lbl)
-            hb_top.addStretch()
-
-            speedup_lbl = QLabel("🚀 0.0x Faster", hero_box)
-            speedup_lbl.setObjectName("statSpeedupBadge")
-            hb_top.addWidget(speedup_lbl)
-            hb_layout.addLayout(hb_top)
-
-            comparison_lbl = QLabel("⏱️ 0s speaking vs 0s typing", hero_box)
-            comparison_lbl.setObjectName("statComparisonLabel")
-            hb_layout.addWidget(comparison_lbl)
-
-            c_layout.addWidget(hero_box)
-
-            labels["time_saved_hero"] = time_saved_lbl
-            labels["speedup_badge"] = speedup_lbl
-            labels["time_comparison"] = comparison_lbl
-            labels["time_saved"] = time_saved_lbl
-            labels["speaking_time"] = comparison_lbl
-
-            # Metric Details Grid
-            grid_frame = QFrame(card)
-            grid_frame.setStyleSheet("background: transparent; border: none;")
-            grid_layout = QVBoxLayout(grid_frame)
-            grid_layout.setContentsMargins(0, 0, 0, 0)
-            grid_layout.setSpacing(6)
-
-            metric_rows = [
-                ("words", "📝 Spoken Words:", "0 words", "statValWhite", True),
-                ("dictations", "🎙️ Dictations:", "0 dictations", "statValMuted", False),
-                ("transforms", "✨ AI Prompts:", "0 transforms", "statValMuted", False),
-                ("tokens_used", "📊 Tokens Used:", "0 tokens", "statValBlue", False),
-                ("tokens_left", "🟢 Tokens Remaining:", "1,000,000 (100% Left)", "statValGreen", True),
-                ("cost", "💲 Est. API Cost:", "$0.0000 USD", "statValGold", True),
-            ]
-
-            for key, prompt_txt, def_val, obj_name, is_bold in metric_rows:
-                r_box = QHBoxLayout()
-                p_lbl = QLabel(prompt_txt, grid_frame)
-                p_lbl.setObjectName("statPromptLabel")
-                r_box.addWidget(p_lbl)
-                r_box.addStretch()
-
-                v_lbl = QLabel(def_val, grid_frame)
-                v_lbl.setObjectName(obj_name)
-                r_box.addWidget(v_lbl)
-                grid_layout.addLayout(r_box)
-                labels[key] = v_lbl
-
-            c_layout.addWidget(grid_frame)
-            return card, labels
-
-        self.today_card, self.today_labels = create_stat_card("📅 Today", "#38BDF8", "#0284C7")
-        self.week_card, self.week_labels = create_stat_card("🗓️ This Week", "#A78BFA", "#6366F1")
-        self.all_card, self.all_labels = create_stat_card("🏆 All-Time", "#F59E0B", "#D97706")
-
-        cards_layout.addWidget(self.today_card)
-        cards_layout.addWidget(self.week_card)
-        cards_layout.addWidget(self.all_card)
-        layout.addLayout(cards_layout)
-
-        # 3. Auto Cost Mode Economizer Card
+        # 3. Auto Cost Mode Economizer Card (with Apple ToggleSwitch)
         auto_cost_card = QFrame(self)
         auto_cost_card.setObjectName("autoCostCard")
         ac_layout = QVBoxLayout(auto_cost_card)
-        ac_layout.setContentsMargins(12, 12, 12, 12)
+        ac_layout.setContentsMargins(16, 14, 16, 14)
         ac_layout.setSpacing(8)
 
         ac_header = QHBoxLayout()
-        ac_title = QLabel("⚡ Auto Cost Mode (Smart Economizer)", auto_cost_card)
+        ac_title = QLabel("Auto Cost Mode (Smart Economizer)", auto_cost_card)
         ac_title.setObjectName("blueSectionHeader")
         ac_header.addWidget(ac_title)
         ac_header.addStretch()
 
-        self.auto_cost_badge = QLabel("🟢 Auto Cost Optimization: ACTIVE", auto_cost_card)
+        self.auto_cost_badge = QLabel("ACTIVE · ~85% CHEAPER", auto_cost_card)
         self.auto_cost_badge.setObjectName("autoCostBadge")
         ac_header.addWidget(self.auto_cost_badge)
         ac_layout.addLayout(ac_header)
@@ -5534,15 +6571,39 @@ class SettingsDialog(QDialog):
         ac_desc.setObjectName("descLabel")
         ac_layout.addWidget(ac_desc)
 
-        self.cb_auto_cost_mode = QCheckBox("Enable Auto Cost Mode (Recommended for maximum speed and lowest API costs)", auto_cost_card)
+        self.cb_auto_cost_mode = ToggleSwitch("Enable Auto Cost Mode (Recommended for maximum speed and lowest API costs)", auto_cost_card)
         self.cb_auto_cost_mode.setChecked(True)
         self.cb_auto_cost_mode.toggled.connect(self._on_auto_cost_toggled)
         ac_layout.addWidget(self.cb_auto_cost_mode)
-
         layout.addWidget(auto_cost_card)
+
         layout.addStretch()
         scroll.setWidget(tab)
         return scroll
+
+    def _on_cost_period_changed(self, idx: int, _label: str):
+        self._update_cost_hero_kpis(idx)
+
+    def _update_cost_hero_kpis(self, idx: int):
+        stats = getattr(self, "_last_cost_stats", None)
+        if not stats or not hasattr(self, "_cost_kpi_widgets"):
+            return
+        keys = ["today", "this_week", "all_time"]
+        d = stats.get(keys[max(0, min(2, idx))], stats.get("this_week", {}))
+        if not d:
+            return
+        self._cost_kpi_widgets["time_saved"][0].setText(f"+{d.get('time_saved_str', '0s')}")
+        self._cost_kpi_widgets["time_saved"][1].setText(
+            f"{d.get('speedup_multiplier', '0.0x')} faster · vs ~{d.get('typing_time_str', '0s')}"
+        )
+        self._cost_kpi_widgets["volume"][0].setText(f"{d.get('total_words', 0):,} words")
+        self._cost_kpi_widgets["volume"][1].setText(
+            f"{d.get('dictations', 0)} dictations · {d.get('transformations', 0)} transforms"
+        )
+        self._cost_kpi_widgets["tokens"][0].setText(str(d.get("tokens_used_str", "0")).replace(" tokens", ""))
+        self._cost_kpi_widgets["tokens"][1].setText(str(d.get("tokens_left_str", "1,000,000 Free Quota")))
+        self._cost_kpi_widgets["cost"][0].setText(d.get("cost_formatted", "$0.0000"))
+        self._cost_kpi_widgets["cost"][1].setText("Smart Economizer active" if self.cb_auto_cost_mode.isChecked() else "Standard routing")
 
     def _update_cost_prediction(self, *args):
         """No-op stub (interactive voice cost predictor and pricing matrix cards removed)."""
@@ -5552,60 +6613,37 @@ class SettingsDialog(QDialog):
         if hasattr(self, 'auto_cost_badge') and self.auto_cost_badge:
             is_light = (self.theme_mode == "light")
             if checked:
-                self.auto_cost_badge.setText("🟢 Auto Cost Optimization: ACTIVE")
+                self.auto_cost_badge.setText("ACTIVE · ~85% CHEAPER")
                 if is_light:
-                    self.auto_cost_badge.setStyleSheet("color: #065F46; font-weight: bold; font-size: 11px; background: #D1FAE5; border: 1px solid #10B981; border-radius: 4px; padding: 3px 8px;")
+                    self.auto_cost_badge.setStyleSheet("color: #065F46; font-weight: 600; font-size: 11px; background: #ECFDF5; border: 1px solid #6EE7B7; border-radius: 10px; padding: 3px 10px;")
                 else:
-                    self.auto_cost_badge.setStyleSheet("color: #10B981; font-weight: bold; font-size: 11px; background: #064E3B; border-radius: 4px; padding: 3px 8px; border: none;")
+                    self.auto_cost_badge.setStyleSheet("color: #6EE7B7; font-weight: 600; font-size: 11px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.28); border-radius: 10px; padding: 3px 10px;")
             else:
-                self.auto_cost_badge.setText("⚪ Auto Cost Optimization: OFF")
+                self.auto_cost_badge.setText("OFF · STANDARD")
                 if is_light:
-                    self.auto_cost_badge.setStyleSheet("color: #64748B; font-weight: 500; font-size: 11px; background: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 4px; padding: 3px 8px;")
+                    self.auto_cost_badge.setStyleSheet("color: #64748B; font-weight: 500; font-size: 11px; background: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 10px; padding: 3px 10px;")
                 else:
-                    self.auto_cost_badge.setStyleSheet("color: #94A3B8; font-weight: 500; font-size: 11px; background: #1E293B; border-radius: 4px; padding: 3px 8px; border: none;")
+                    self.auto_cost_badge.setStyleSheet("color: #94A3B8; font-weight: 500; font-size: 11px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 10px; padding: 3px 10px;")
         self.config.set("auto_cost_mode", checked)
+        if hasattr(self, "cost_period_seg"):
+            self._update_cost_hero_kpis(self.cost_period_seg.current_index())
 
     def _refresh_cost_stats(self):
         """Calculates and refreshes the live Cost & Productivity metrics across Today, This Week, and All-Time."""
-        if not hasattr(self, 'today_labels') or not self.today_labels:
+        if not hasattr(self, '_cost_kpi_widgets') or not self._cost_kpi_widgets:
             return
         try:
             history = self.config.get_history()
             stats = CostAwarenessTracker.get_aggregated_stats(history, current_api_key=self.config.get_api_key())
+            self._last_cost_stats = stats
 
-            def _update_card_labels(labels: Dict[str, QLabel], data: Dict[str, Any]):
-                if "milestone_scope" in labels:
-                    m_title = data.get("milestone_title", "Voice Initiate")
-                    short_title = m_title.split("(")[0].strip()
-                    labels["milestone_scope"].setText(short_title)
-                if "time_saved_hero" in labels:
-                    labels["time_saved_hero"].setText(f"⚡ +{data['time_saved_str']} Saved")
-                if "speedup_badge" in labels:
-                    labels["speedup_badge"].setText(f"🚀 {data['speedup_multiplier']} Faster")
-                if "time_comparison" in labels:
-                    labels["time_comparison"].setText(f"⏱️ {data['speaking_time_str']} speaking vs ~{data['typing_time_str']} typing")
-                if "words" in labels:
-                    labels["words"].setText(f"{data['total_words']:,} words")
-                if "dictations" in labels:
-                    labels["dictations"].setText(f"{data['dictations']} dictation{'s' if data['dictations'] != 1 else ''}")
-                if "transforms" in labels:
-                    labels["transforms"].setText(f"{data['transformations']} transform{'s' if data['transformations'] != 1 else ''}")
-                if "tokens_used" in labels:
-                    labels["tokens_used"].setText(data.get("tokens_used_str", "0 tokens"))
-                if "tokens_left" in labels:
-                    labels["tokens_left"].setText(data.get("tokens_left_str", "1,000,000 (100% Left)"))
-                if "cost" in labels:
-                    labels["cost"].setText(data["cost_formatted"])
+            if hasattr(self, "cost_period_seg"):
+                self._update_cost_hero_kpis(self.cost_period_seg.current_index())
 
-            _update_card_labels(self.today_labels, stats["today"])
-            _update_card_labels(self.week_labels, stats["this_week"])
-            _update_card_labels(self.all_labels, stats["all_time"])
-
-            # Update Gamified Milestones Hero Card (Clean & Clutter-Free)
             milestone: MilestoneInfo = stats["milestone"]
             self.lbl_milestone_badge.setText(milestone.rank_title)
             self.lbl_milestone_desc.setText(
-                f"🎉 You have dictated {milestone.current_words:,} total words so far! {milestone.description}"
+                f"You have dictated {milestone.current_words:,} total words so far! {milestone.description}"
             )
             self.milestone_progress_bar.setValue(int(milestone.progress_pct))
             next_short = milestone.next_milestone_title.split('(')[0].strip()
@@ -5686,13 +6724,20 @@ class SettingsDialog(QDialog):
         self._update_lang_status_badge()
 
     def _on_lang_cell_clicked(self, row: int, col: int):
+        # Column 0 checkbox toggles natively via ItemIsUserCheckable + itemChanged;
+        # clicking columns 1..3 toggles column 0's checkbox cleanly without double-toggling.
+        if col == 0:
+            return
         chk_item = self.lang_table.item(row, 0)
         if not chk_item:
             return
         curr_state = chk_item.checkState()
         new_state = Qt.CheckState.Unchecked if curr_state == Qt.CheckState.Checked else Qt.CheckState.Checked
         chk_item.setCheckState(new_state)
-        self._on_lang_checkbox_toggled()
+
+    def _on_lang_item_changed(self, item: QTableWidgetItem):
+        if item and item.column() == 0:
+            self._on_lang_checkbox_toggled()
 
     def _on_lang_checkbox_toggled(self):
         checked_langs = []
@@ -5780,17 +6825,27 @@ class SettingsDialog(QDialog):
                     child.widget().deleteLater()
 
             if query and suggestions:
+                is_light = (self.theme_mode == "light")
                 lbl = QLabel("💡 Did you mean / Suggested:")
-                lbl.setStyleSheet("font-size: 11px; font-weight: 700; color: #38BDF8; margin-right: 4px;")
+                lbl.setStyleSheet(f"font-size: 11px; font-weight: 700; color: {'#0369A1' if is_light else '#38BDF8'}; margin-right: 4px;")
                 self.lang_suggestion_layout.addWidget(lbl)
 
-                for s_name in suggestions[:4]:
-                    s_obj = get_language_by_name(s_name)
-                    s_flag = s_obj.flag if s_obj else "🌐"
-                    btn = QPushButton(f"{s_flag} {s_name}")
-                    btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                    btn.setToolTip(f"Click to search and select {s_name}")
-                    btn.setStyleSheet("""
+                chip_ss = """
+                        QPushButton {
+                            font-size: 11px;
+                            font-weight: 600;
+                            padding: 3px 8px;
+                            border-radius: 4px;
+                            background-color: #EFF6FF;
+                            color: #0369A1;
+                            border: 1px solid #BAE6FD;
+                        }
+                        QPushButton:hover {
+                            background-color: #0284C7;
+                            border: 1px solid #0284C7;
+                            color: #FFFFFF;
+                        }
+                    """ if is_light else """
                         QPushButton {
                             font-size: 11px;
                             font-weight: 600;
@@ -5805,7 +6860,14 @@ class SettingsDialog(QDialog):
                             border: 1px solid #38BDF8;
                             color: #FFFFFF;
                         }
-                    """)
+                    """
+                for s_name in suggestions[:4]:
+                    s_obj = get_language_by_name(s_name)
+                    s_flag = s_obj.flag if s_obj else "🌐"
+                    btn = QPushButton(f"{s_flag} {s_name}")
+                    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                    btn.setToolTip(f"Click to search and select {s_name}")
+                    btn.setStyleSheet(chip_ss)
                     btn.clicked.connect(lambda checked, n=s_name: self._apply_language_suggestion(n))
                     self.lang_suggestion_layout.addWidget(btn)
 
@@ -5923,25 +6985,204 @@ class SettingsDialog(QDialog):
         self._update_lang_status_badge([])
         self._filter_languages_table()
 
-    def _populate_mics(self):
+    def _format_clean_mic_label(self, dev: Dict[str, Any]) -> str:
+        conn_type = dev.get("connection_type", "Built-in")
+        category = dev.get("device_category", "Microphone")
+        friendly = dev.get("friendly_name") or dev.get("name", "Microphone")
+        if conn_type == "Wireless":
+            return f"🎧 {friendly}  •  Wireless ({category})"
+        if conn_type == "Wired":
+            return f"🎧 {friendly}  •  Wired ({category})"
+        return f"🎙️ {friendly}  •  Built-in"
+
+    def _update_mic_specs_display(self, env: Optional[Dict[str, Any]] = None):
+        if not hasattr(self, "mic_status_badge"):
+            return
+        if env is None:
+            env = getattr(self, "_last_audio_env", None) or AudioRecorder.get_audio_environment_status()
+
+        conn_status = env.get("connection_status", "no_device")
+        rec_dev = env.get("recommended_device")
+        devices = env.get("devices") or []
+
+        # If user manually chose a specific mic in the dropdown, show specs for that mic
+        chosen_dev = rec_dev
+        if hasattr(self, "mic_combo") and self.mic_combo.currentData() is not None:
+            sel_idx = self.mic_combo.currentData()
+            for d in devices:
+                if d.get("index") == sel_idx:
+                    chosen_dev = d
+                    break
+
+        is_light = (getattr(self, "theme_mode", "dark") == "light")
+        if conn_status == "wireless_connected" and chosen_dev:
+            badge_text = f"🟢 Wireless Connected • {chosen_dev.get('device_category', 'Audio')}"
+            badge_style = (
+                "font-size: 11px; font-weight: 700; color: #065F46; background: #ECFDF5; "
+                "border: 1px solid #A7F3D0; border-radius: 6px; padding: 3px 10px;"
+                if is_light else
+                "font-size: 11px; font-weight: 700; color: #10B981; background: rgba(16, 185, 129, 0.14); "
+                "border: 1px solid rgba(16, 185, 129, 0.38); border-radius: 6px; padding: 3px 10px;"
+            )
+            status_str = "Wireless Device Connected"
+        elif conn_status == "wired_connected" and chosen_dev:
+            badge_text = f"🟢 Wired Connected • {chosen_dev.get('device_category', 'Audio')}"
+            badge_style = (
+                "font-size: 11px; font-weight: 700; color: #065F46; background: #ECFDF5; "
+                "border: 1px solid #A7F3D0; border-radius: 6px; padding: 3px 10px;"
+                if is_light else
+                "font-size: 11px; font-weight: 700; color: #10B981; background: rgba(16, 185, 129, 0.14); "
+                "border: 1px solid rgba(16, 185, 129, 0.38); border-radius: 6px; padding: 3px 10px;"
+            )
+            status_str = "Wired Device Connected"
+        elif conn_status == "internal_only" and chosen_dev:
+            badge_text = "🔵 No External Device • Built-in Mic Active"
+            badge_style = (
+                "font-size: 11px; font-weight: 700; color: #0369A1; background: #F0F9FF; "
+                "border: 1px solid #BAE6FD; border-radius: 6px; padding: 3px 10px;"
+                if is_light else
+                "font-size: 11px; font-weight: 700; color: #38BDF8; background: rgba(56, 189, 248, 0.14); "
+                "border: 1px solid rgba(56, 189, 248, 0.38); border-radius: 6px; padding: 3px 10px;"
+            )
+            status_str = "No External Device Connected (Using Built-in Mic)"
+        else:
+            badge_text = "🔴 No Microphone Connected"
+            badge_style = (
+                "font-size: 11px; font-weight: 700; color: #B91C1C; background: #FEF2F2; "
+                "border: 1px solid #FECACA; border-radius: 6px; padding: 3px 10px;"
+                if is_light else
+                "font-size: 11px; font-weight: 700; color: #F87171; background: rgba(239, 68, 68, 0.14); "
+                "border: 1px solid rgba(239, 68, 68, 0.38); border-radius: 6px; padding: 3px 10px;"
+            )
+            status_str = "No Device Connected"
+
+        self.mic_status_badge.setText(badge_text)
+        self.mic_status_badge.setStyleSheet(badge_style)
+        if hasattr(self, "lbl_spec_category"):
+            self.lbl_spec_category.setStyleSheet(
+                f"font-size: 12px; font-weight: 600; color: {'#0369A1' if is_light else '#38BDF8'}; border: none; background: transparent;"
+            )
+        if hasattr(self, "lbl_spec_device"):
+            self.lbl_spec_device.setStyleSheet(
+                f"font-size: 12px; font-weight: 600; color: {'#047857' if is_light else '#10B981'}; border: none; background: transparent;"
+            )
+        self.mic_desc.setText(env.get("status_detail", ""))
+
+        if chosen_dev:
+            c_type = chosen_dev.get("connection_type", "Unknown")
+            c_type_disp = "Wireless (Bluetooth)" if c_type == "Wireless" else ("Wired" if c_type == "Wired" else "Built-in (Internal)")
+            cat_disp = chosen_dev.get("connector_detail") or chosen_dev.get("device_category", "Microphone")
+            dev_disp = chosen_dev.get("friendly_name") or chosen_dev.get("name", "Default")
+        else:
+            c_type_disp = "None"
+            cat_disp = "None Detected"
+            dev_disp = "No Active Microphone"
+
+        self.lbl_spec_status.setText(f"Connection Status: {status_str}")
+        self.lbl_spec_conn_type.setText(f"Connection Type: {c_type_disp}")
+        self.lbl_spec_category.setText(f"Category / Connector: {cat_disp}")
+        self.lbl_spec_device.setText(f"Active Microphone: {dev_disp}")
+
+    def _on_mic_selection_changed(self):
+        if getattr(self, "_mic_test_active", False) or getattr(self, "_mic_test_starting", False):
+            self._stop_mic_test()
+        self._update_mic_specs_display()
+
+    @staticmethod
+    def _compute_mic_signature(env: Dict[str, Any]):
+        devices = env.get("devices") or []
+        return (
+            env.get("connection_status"),
+            tuple((d.get("index"), d.get("name"), d.get("connection_type"), d.get("device_category")) for d in devices),
+        )
+
+    def _apply_audio_env(self, env: Dict[str, Any], force_rebuild: bool = False):
+        self._last_audio_env = env
+        devices = env.get("devices") or []
+        sig = self._compute_mic_signature(env)
+        sig_changed = (sig != getattr(self, "_last_mic_signature", None))
+        self._last_mic_signature = sig
+
+        if not force_rebuild and not sig_changed and self.mic_combo.count() > 0:
+            return
+
+        # Never clobber an open dropdown popup during background polling
+        if not force_rebuild and self.mic_combo.view() is not None and self.mic_combo.view().isVisible():
+            return
+
         curr_data = self.mic_combo.currentData() if hasattr(self, 'mic_combo') and self.mic_combo.count() > 0 else None
+        self.mic_combo.blockSignals(True)
         self.mic_combo.clear()
-        self.mic_combo.addItem("Default System Microphone", None)
-        devices = AudioRecorder.get_input_devices()
+        self.mic_combo.addItem("✨ Auto-Detect Best Microphone (Recommended)", None)
         selected_idx = 0
         for i, dev in enumerate(devices):
-            self.mic_combo.addItem(f"{dev['name']} (ID: {dev['index']})", dev['index'])
+            self.mic_combo.addItem(self._format_clean_mic_label(dev), dev['index'])
             if curr_data is not None and dev['index'] == curr_data:
                 selected_idx = i + 1
         self.mic_combo.setCurrentIndex(selected_idx)
+        self.mic_combo.blockSignals(False)
+        self._update_mic_specs_display(env)
+
+    def _populate_mics(self):
+        env = AudioRecorder.get_audio_environment_status(force_refresh=False)
+        self._apply_audio_env(env, force_rebuild=True)
+
+    def _on_rescan_mics_clicked(self):
+        self._start_async_mic_scan(force_refresh=True, user_triggered=True)
+
+    def _start_async_mic_scan(self, force_refresh: bool = True, user_triggered: bool = False):
+        if getattr(self, "_mic_scan_in_flight", False):
+            return
+        self._mic_scan_in_flight = True
+        if user_triggered and hasattr(self, "btn_refresh_mics") and self.btn_refresh_mics:
+            self.btn_refresh_mics.setEnabled(False)
+            self.btn_refresh_mics.setText("Scanning...")
+
+        def _worker():
+            env = None
+            try:
+                env = AudioRecorder.get_audio_environment_status(force_refresh=force_refresh)
+            except Exception as e:
+                logger.debug(f"Async audio device scan note: {e}")
+            finally:
+                try:
+                    self.audio_env_updated.emit(env, user_triggered)
+                except Exception:
+                    self._mic_scan_in_flight = False
+
+        threading.Thread(target=_worker, daemon=True, name="SettingsAudioScan").start()
+
+    def _on_audio_env_updated(self, env: object, user_triggered: bool):
+        self._mic_scan_in_flight = False
+        if hasattr(self, "btn_refresh_mics") and self.btn_refresh_mics:
+            self.btn_refresh_mics.setEnabled(True)
+            self.btn_refresh_mics.setText("Rescan Devices")
+        if isinstance(env, dict):
+            self._apply_audio_env(env, force_rebuild=user_triggered)
 
     def _load_values(self):
         # API Key
         current_k = self.config.get_api_key()
         self.api_key_input.setText(current_k)
+        gemini_is_invalid = False
+        try:
+            from ..transcription.engine import UnifiedTranscriptionEngine
+            from ..transformation.gemini_transform_service import GeminiTransformService
+            gemini_is_invalid = bool(
+                current_k
+                and (
+                    current_k in UnifiedTranscriptionEngine._gemini_invalid_keys
+                    or current_k in GeminiTransformService._gemini_invalid_keys
+                )
+            )
+        except Exception:
+            pass
         if not current_k:
             self.api_status_label.setText("⚠️ Gemini API key not configured. Click '📋 Paste & Test' or paste your key above.")
             self.api_status_label.setStyleSheet("color: #F59E0B; border: none;")
+        elif gemini_is_invalid:
+            self.api_status_label.setText("❌ Invalid API key: Current Gemini API key is not recognized. Please paste a valid key.")
+            self.api_status_label.setStyleSheet("color: #EF4444; font-weight: 600; border: none;")
         else:
             self.api_status_label.setText("🔑 Key loaded. Click '⚡ Test & Save' or press Enter to verify connection anytime.")
             self.api_status_label.setStyleSheet("color: #94A3B8; border: none;")
@@ -5950,15 +7191,33 @@ class SettingsDialog(QDialog):
         if hasattr(self, 'groq_key_input'):
             groq_k = self.config.get("groq_api_key", "") or os.environ.get("GROQ_API_KEY", "")
             self.groq_key_input.setText(groq_k)
-            if groq_k:
-                self.groq_status_label.setText("⚡ Groq API key loaded. Ultra-low latency LPU ready.")
+            groq_is_invalid = False
+            try:
+                from ..transcription.engine import UnifiedTranscriptionEngine
+                from ..transformation.gemini_transform_service import GeminiTransformService
+                groq_is_invalid = bool(
+                    groq_k
+                    and (
+                        groq_k in UnifiedTranscriptionEngine._groq_invalid_keys
+                        or groq_k in GeminiTransformService._groq_invalid_keys
+                    )
+                )
+            except Exception:
+                pass
+            if groq_is_invalid:
+                self.groq_status_label.setText("❌ Invalid API key: Current Groq API key is not recognized (HTTP 401). Please paste a valid key.")
+                self.groq_status_label.setStyleSheet("color: #EF4444; font-weight: 600; border: none;")
+            elif groq_k:
+                self.groq_status_label.setText("⚡ Groq API key loaded. Click '⚡ Test & Save' to verify anytime.")
                 self.groq_status_label.setStyleSheet("color: #10B981; border: none;")
             else:
                 self.groq_status_label.setText("⚠️ Groq API key not configured. Click '📋 Paste & Test' or paste your key above.")
                 self.groq_status_label.setStyleSheet("color: #F59E0B; border: none;")
 
-        # Model Selection (4 Production Models)
+        # Model Selection (Production Models)
         model_name = self.config.get("model_name", "gemini-2.5-flash")
+        if model_name == "ollama-qwen2.5":
+            model_name = "ollama-qwen3"
         if not model_name or model_name == "auto":
             model_name = "gemini-2.5-flash"
         found = False
@@ -6013,11 +7272,12 @@ class SettingsDialog(QDialog):
             self.recover_hotkey_btn.set_hotkey(recover_disp, recover_inter)
 
         # Profiles
-        active_prof = self.config.get("active_profile", "coding")
-        idx = self.profile_combo.findData(active_prof)
-        if idx >= 0:
-            self.profile_combo.setCurrentIndex(idx)
-        self._on_profile_combo_changed()
+        if hasattr(self, "profile_combo") and self.profile_combo:
+            active_prof = self.config.get("active_profile", "coding")
+            idx = self.profile_combo.findData(active_prof)
+            if idx >= 0:
+                self.profile_combo.setCurrentIndex(idx)
+            self._on_profile_combo_changed()
 
         # Security & Retention (enforced automatically in background)
         sec_cfg = self.config.get("security", {})
@@ -6031,7 +7291,8 @@ class SettingsDialog(QDialog):
 
         self.cb_auto_paste.setChecked(self.config.get("auto_paste", True))
         self.cb_sounds.setChecked(self.config.get("play_sounds", True))
-        self.cb_auto_prompt.setChecked(self.config.get("auto_prompt_conversion", False))
+        if hasattr(self, "cb_auto_prompt") and self.cb_auto_prompt:
+            self.cb_auto_prompt.setChecked(self.config.get("auto_prompt_conversion", False))
         self.cb_start_with_windows.setChecked(self.config.get("start_with_windows", True))
 
         # Preset Mode
@@ -6043,27 +7304,41 @@ class SettingsDialog(QDialog):
         # Audio Device & DSP / Offline Options
         dev_idx = self.config.get("input_device_index")
         if dev_idx is not None:
+            matched_idx = 0
             for i in range(self.mic_combo.count()):
                 if self.mic_combo.itemData(i) == dev_idx:
-                    self.mic_combo.setCurrentIndex(i)
+                    matched_idx = i
                     break
+            self.mic_combo.setCurrentIndex(matched_idx)
+        else:
+            self.mic_combo.setCurrentIndex(0)
+        self._update_mic_specs_display()
 
         if hasattr(self, 'cb_dsp_fan_filter') and self.cb_dsp_fan_filter:
-            self.cb_dsp_fan_filter.setChecked(self.config.get("dsp_fan_filter_enabled", True))
+            self.cb_dsp_fan_filter.setChecked(self.config.get("dsp_fan_filter_enabled", False))
         if hasattr(self, 'cb_dsp_noise_gate') and self.cb_dsp_noise_gate:
             self.cb_dsp_noise_gate.setChecked(self.config.get("dsp_noise_gate_enabled", False))
         if hasattr(self, 'cb_offline_fallback') and self.cb_offline_fallback:
             self.cb_offline_fallback.setChecked(self.config.get("offline_fallback_enabled", True))
         if hasattr(self, 'cb_whisper_mode') and self.cb_whisper_mode:
-            self.cb_whisper_mode.setChecked(bool(self.config.get("whisper_mode", False)))
+            self.cb_whisper_mode.setChecked(bool(self.config.get("whisper_mode", False) or self.config.get("whisper_mode_enabled", False)))
         if hasattr(self, 'cb_vision_guided') and self.cb_vision_guided:
-            self.cb_vision_guided.setChecked(bool(self.config.get("vision_guided_enabled", False)))
+            vg_on = bool(self.config.get("vision_guided_enabled", False))
+            self.cb_vision_guided.setChecked(vg_on)
+            if hasattr(self, 'vision_privacy_notice') and self.vision_privacy_notice:
+                self.vision_privacy_notice.setVisible(vg_on)
+        if hasattr(self, 'vision_blocklist_input') and self.vision_blocklist_input:
+            bl = self.config.get("vision_privacy_blocklist", [])
+            if isinstance(bl, list):
+                self.vision_blocklist_input.setText(", ".join(str(x).strip() for x in bl if str(x).strip()))
+            elif isinstance(bl, str):
+                self.vision_blocklist_input.setText(bl)
         if hasattr(self, 'cb_caret_context') and self.cb_caret_context:
             self.cb_caret_context.setChecked(bool(self.config.get("caret_context_enabled", True)))
         if hasattr(self, 'cb_auto_learner') and self.cb_auto_learner:
             self.cb_auto_learner.setChecked(bool(self.config.get("auto_learn_enabled", True)))
         if hasattr(self, 'cleanup_level_combo') and self.cleanup_level_combo:
-            c_lvl = str(self.config.get("cleanup_level", "light")).lower()
+            c_lvl = str(self.config.get("cleanup_level", "auto")).lower()
             idx = self.cleanup_level_combo.findData(c_lvl)
             if idx >= 0:
                 self.cleanup_level_combo.setCurrentIndex(idx)
@@ -6341,13 +7616,14 @@ class SettingsDialog(QDialog):
         display_names = {
             "offline-whisper": "Offline Whisper AI (Faster-Whisper INT8 CPU — Default)",
             "groq-whisper-turbo": "Groq Whisper Large V3 Turbo (< 0.25s LPU — Ultra-Fast)",
+            "moonshine-onnx": "Moonshine ONNX (Useful-Sensors Edge Speech — Sub-100ms CPU)",
             "gemini-2.5-flash": "Gemini 2.5 Flash (Flagship Speech & AI Grammar Polish)",
             "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite (Lowest Latency Cloud Speech)",
-            "ollama-qwen2.5": "Ollama Qwen 2.5 3B (100% Local GPU Offline Brain)"
+            "ollama-qwen3": "Ollama Qwen 3 1.7B (100% Local GPU Offline Brain)"
         }
         name = display_names.get(model_code, model_code)
         if hasattr(self, "router_active_badge") and self.router_active_badge:
-            self.router_active_badge.setText(f"🟢 Active AI Model: {name}")
+            self.router_active_badge.setText(f"Active AI Model: {name}")
 
     def _on_general_model_combo_changed(self, index: int):
         if hasattr(self, 'router_model_combo') and self.router_model_combo.currentIndex() != index:
@@ -6361,6 +7637,8 @@ class SettingsDialog(QDialog):
         else:
             self.config.set("model_mode", model_code)
             self.config.set("model_name", model_code)
+            if model_code == "ollama-qwen3":
+                self.config.set("ollama_model", "qwen3:1.7b")
         if hasattr(self, 'gemini') and self.gemini:
             self.gemini.set_model(model_code)
         self._update_active_model_status_display(model_code)
@@ -6377,6 +7655,8 @@ class SettingsDialog(QDialog):
         else:
             self.config.set("model_mode", model_code)
             self.config.set("model_name", model_code)
+            if model_code == "ollama-qwen3":
+                self.config.set("ollama_model", "qwen3:1.7b")
         if hasattr(self, 'gemini') and self.gemini:
             self.gemini.set_model(model_code)
         self._update_active_model_status_display(model_code)
@@ -6422,6 +7702,20 @@ class SettingsDialog(QDialog):
                         self._refresh_history()
                         self._refresh_cost_stats()
 
+            # Live audio hardware hot-plug refresh off the GUI thread when Audio Device tab is visible
+            if (
+                self.isVisible()
+                and hasattr(self, "tabs")
+                and hasattr(self, "mic_combo")
+                and not getattr(self, "_mic_test_active", False)
+                and not getattr(self, "_mic_test_starting", False)
+                and not getattr(self, "_mic_scan_in_flight", False)
+                and not (self.mic_combo.view() is not None and self.mic_combo.view().isVisible())
+            ):
+                curr_tab_text = self.tabs.tabText(self.tabs.currentIndex()).lower()
+                if "audio" in curr_tab_text:
+                    self._start_async_mic_scan(force_refresh=True, user_triggered=False)
+
             # Intentionally do not overwrite in-memory state from disk while user is configuring settings
             pass
         except Exception as e:
@@ -6429,52 +7723,146 @@ class SettingsDialog(QDialog):
 
     # --- Dictionary Management ---
     def _on_dict_row_selected(self, item=None):
-        row = self.dict_table.currentRow()
-        if row >= 0:
-            spoken_item = self.dict_table.item(row, 0)
-            rep_item = self.dict_table.item(row, 1)
+        sel_row = self.dict_table.currentRow()
+        is_light = (self.theme_mode == "light")
+        for r in range(self.dict_table.rowCount()):
+            pill = getattr(self, "_dict_target_pills", {}).get(r)
+            if pill is not None:
+                if r == sel_row:
+                    pill.setStyleSheet(
+                        "background: #ECFDF5; color: #065F46; border: 1px solid #34D399; border-radius: 11px; padding: 3px 12px; font-size: 12px; font-weight: 600;"
+                        if is_light
+                        else "background: rgba(16, 185, 129, 0.16); color: #6EE7B7; border: 1px solid rgba(52, 211, 153, 0.45); border-radius: 11px; padding: 3px 12px; font-size: 12px; font-weight: 600;"
+                    )
+                else:
+                    pill.setStyleSheet(
+                        "background: #F1F5F9; color: #1E293B; border: 1px solid #CBD5E1; border-radius: 11px; padding: 3px 12px; font-size: 12px; font-weight: 500;"
+                        if is_light
+                        else "background: rgba(255, 255, 255, 0.055); color: #E2E8F0; border: 1px solid rgba(255, 255, 255, 0.11); border-radius: 11px; padding: 3px 12px; font-size: 12px; font-weight: 500;"
+                    )
+
+        if sel_row >= 0:
+            spoken_item = self.dict_table.item(sel_row, 0)
+            rep_pill = getattr(self, "_dict_target_pills", {}).get(sel_row)
             spoken = spoken_item.text() if spoken_item else ""
-            rep = rep_item.text() if rep_item else ""
-            self.dict_selection_info.setText(f"Selected: \"{spoken}\"  ➔  \"{rep}\"")
-            self.btn_edit_dict.setEnabled(True)
-            self.btn_delete_dict.setEnabled(True)
+            rep = rep_pill.text() if rep_pill else ""
+            self.dict_selection_info.setText(f"Selected: \"{spoken}\" -> \"{rep}\"")
         else:
             self.dict_selection_info.setText("")
-            self.btn_edit_dict.setEnabled(False)
-            self.btn_delete_dict.setEnabled(False)
 
     def _refresh_dictionary(self):
         self.dict_table.setRowCount(0)
+        self._dict_target_pills = {}
         dictionary = self.config.get_dictionary()
-        item_font = QFont("Segoe UI", 11)
-        item_font.setWeight(QFont.Weight.DemiBold)
+        item_font = QFont("Century", 10, QFont.Weight.Medium)
+        is_light = (self.theme_mode == "light")
 
         for row, entry in enumerate(dictionary):
             self.dict_table.insertRow(row)
-            self.dict_table.setRowHeight(row, 46)
+            self.dict_table.setRowHeight(row, 48)
+            scope_val = str(entry.get("app_scope", "global") or "global").strip().lower()
+            is_auto = bool(entry.get("auto_learned", False))
+            tip_parts = []
+            if scope_val != "global":
+                tip_parts.append(f"App Scope: {scope_val}")
+            if is_auto:
+                tip_parts.append("Auto-Learned")
+            tip_str = " | ".join(tip_parts)
+
             item_spoken = QTableWidgetItem(entry.get("spoken", ""))
             item_spoken.setData(Qt.ItemDataRole.UserRole, row)
             item_spoken.setFont(item_font)
-            item_spoken.setForeground(QColor("#FFFFFF"))
             item_spoken.setTextAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-            item_rep = QTableWidgetItem(entry.get("replacement", ""))
-            item_rep.setFont(item_font)
-            item_rep.setForeground(QColor("#FFFFFF"))
-            item_rep.setTextAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+            if tip_str:
+                item_spoken.setToolTip(tip_str)
             self.dict_table.setItem(row, 0, item_spoken)
-            self.dict_table.setItem(row, 1, item_rep)
+
+            # Column 1: Clean ASCII arrow '->'
+            arr_item = QTableWidgetItem("->")
+            arr_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            arr_item.setForeground(QColor("#64748B"))
+            arr_item.setData(Qt.ItemDataRole.UserRole, {"replacement": entry.get("replacement", ""), "app_scope": scope_val, "auto_learned": is_auto})
+            self.dict_table.setItem(row, 1, arr_item)
+
+            # Column 2: Target Replacement Pill
+            rep_host = QWidget(self.dict_table)
+            rep_host.setObjectName("dictRepHost")
+            rep_host.setStyleSheet("QWidget#dictRepHost { background: transparent; border: none; }")
+            rep_lay = QHBoxLayout(rep_host)
+            rep_lay.setContentsMargins(6, 4, 6, 4)
+            rep_pill = QLabel(entry.get("replacement", ""), rep_host)
+            if tip_str:
+                rep_pill.setToolTip(tip_str)
+            rep_lay.addWidget(rep_pill)
+            rep_lay.addStretch()
+            self._dict_target_pills[row] = rep_pill
+            self.dict_table.setCellWidget(row, 2, rep_host)
+
+            # Column 3: Inline Edit & Remove Buttons (spaced cleanly with scrollbar clearance)
+            act_host = QWidget(self.dict_table)
+            act_host.setObjectName("dictActHost")
+            act_host.setStyleSheet("QWidget#dictActHost { background: transparent; border: none; }")
+            act_lay = QHBoxLayout(act_host)
+            act_lay.setContentsMargins(6, 4, 12, 4)
+            act_lay.setSpacing(10)
+            act_lay.addStretch()
+
+            btn_ed = QPushButton("Edit", act_host)
+            btn_ed.setObjectName("inlineEditBtn")
+            btn_ed.setFixedSize(56, 28)
+            btn_ed.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_ed.clicked.connect(lambda _=False, idx=row: self._edit_dict_entry_at(idx))
+            act_lay.addWidget(btn_ed)
+
+            btn_rm = QPushButton("Remove", act_host)
+            btn_rm.setObjectName("inlineRemoveBtn")
+            btn_rm.setFixedSize(78, 28)
+            btn_rm.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_rm.clicked.connect(lambda _=False, idx=row: self._delete_dict_entry_at(idx))
+            act_lay.addWidget(btn_rm)
+            act_lay.addStretch()
+
+            self.dict_table.setCellWidget(row, 3, act_host)
 
         if self.dict_table.rowCount() > 0:
             self.dict_table.setCurrentCell(0, 0)
-            self._on_dict_row_selected()
-        else:
-            self._on_dict_row_selected()
+        self._on_dict_row_selected()
+        if hasattr(self, "dict_quick_test_input"):
+            self._on_dict_quick_test_changed(self.dict_quick_test_input.text())
+
+    def _on_dict_quick_test_changed(self, text: str):
+        if not hasattr(self, "dict_quick_test_output"):
+            return
+        res = text or ""
+        try:
+            import re
+            dictionary = self.config.get_dictionary() or []
+            # Apply longest spoken phrases first with word boundaries
+            sorted_rules = sorted(
+                [d for d in dictionary if isinstance(d, dict) and d.get("spoken") and d.get("replacement")],
+                key=lambda d: len(str(d.get("spoken", ""))),
+                reverse=True,
+            )
+            for d in sorted_rules:
+                sp = str(d.get("spoken", "")).strip()
+                rep = str(d.get("replacement", "")).strip()
+                if not sp:
+                    continue
+                # Support slash-separated variants if any, e.g. "Shriniwas / Shreenivas"
+                variants = [v.strip() for v in sp.split("/") if v.strip()] if "/" in sp else [sp]
+                for var in variants:
+                    pat = re.compile(r"(?<!\w)" + re.escape(var) + r"(?!\w)", re.IGNORECASE)
+                    res = pat.sub(rep, res)
+        except Exception as e:
+            logger.debug(f"Dictionary quick test note: {e}")
+        self.dict_quick_test_output.setText(f'"{res}"' if res else "")
 
     def _filter_dictionary(self, query: str):
-        query = query.lower()
+        query = (query or "").lower()
         for row in range(self.dict_table.rowCount()):
             spoken = (self.dict_table.item(row, 0).text() if self.dict_table.item(row, 0) else "").lower()
-            rep = (self.dict_table.item(row, 1).text() if self.dict_table.item(row, 1) else "").lower()
+            pill = getattr(self, "_dict_target_pills", {}).get(row)
+            rep = pill.text().lower() if pill else ""
             self.dict_table.setRowHidden(row, query not in spoken and query not in rep)
 
     def _add_dict_entry(self):
@@ -6510,8 +7898,11 @@ class SettingsDialog(QDialog):
         actual_idx = item.data(Qt.ItemDataRole.UserRole) if item else row
         if actual_idx is None:
             actual_idx = row
+        self._edit_dict_entry_at(actual_idx)
+
+    def _edit_dict_entry_at(self, actual_idx: int):
         dictionary = self.config.get_dictionary()
-        if actual_idx >= len(dictionary):
+        if actual_idx < 0 or actual_idx >= len(dictionary):
             return
         entry = dictionary[actual_idx]
         old_sp = (entry.get("spoken") or "").strip() if isinstance(entry, dict) else ""
@@ -6541,8 +7932,11 @@ class SettingsDialog(QDialog):
         actual_idx = item.data(Qt.ItemDataRole.UserRole) if item else row
         if actual_idx is None:
             actual_idx = row
+        self._delete_dict_entry_at(actual_idx)
+
+    def _delete_dict_entry_at(self, actual_idx: int):
         dictionary = self.config.get_dictionary()
-        if actual_idx < len(dictionary):
+        if 0 <= actual_idx < len(dictionary):
             removed_entry = dictionary.pop(actual_idx)
             self.config.set_dictionary(dictionary)
             if isinstance(removed_entry, dict):
@@ -6570,44 +7964,134 @@ class SettingsDialog(QDialog):
             logger.debug(f"Undo last auto-learned note: {e}")
 
     # --- Quick Text (Snippets) Management ---
-    def _refresh_snippets(self):
+    def _clear_snippet_trigger_chips(self):
+        if not hasattr(self, "snippet_triggers_flow"):
+            return
+        while self.snippet_triggers_flow.count():
+            item = self.snippet_triggers_flow.takeAt(0)
+            if item is not None:
+                w = item.widget()
+                if w is not None:
+                    w.deleteLater()
+
+    def _refresh_snippets(self, select_content: Optional[str] = None):
+        prev_row = self.snippet_table.currentRow()
         self.snippet_table.setRowCount(0)
         snippets = self.config.get_snippets()
-        item_font = QFont("Segoe UI", 10)
+        item_font = QFont("Century", 10)
         item_font.setWeight(QFont.Weight.DemiBold)
-        for row, snip in enumerate(snippets):
-            self.snippet_table.insertRow(row)
-            self.snippet_table.setRowHeight(row, 46)
-            item_trig = QTableWidgetItem(snip.get("trigger", ""))
-            item_trig.setData(Qt.ItemDataRole.UserRole, row)
+        target_row = 0
+        for idx, snip in enumerate(snippets):
+            triggers = extract_snippet_triggers(snip)
+            if not triggers:
+                continue
+            primary_trig = triggers[0]
+            display_trig = primary_trig if len(triggers) == 1 else f"{primary_trig}  (+{len(triggers) - 1})"
+            tbl_row = self.snippet_table.rowCount()
+            self.snippet_table.insertRow(tbl_row)
+            self.snippet_table.setRowHeight(tbl_row, 42)
+            item_trig = QTableWidgetItem(display_trig)
+            item_trig.setData(Qt.ItemDataRole.UserRole, idx)
+            item_trig.setData(Qt.ItemDataRole.UserRole + 1, triggers)
+            item_trig.setToolTip("\n".join(f"• {t}" for t in triggers))
             item_trig.setFont(item_font)
-            item_trig.setForeground(QColor("#FFFFFF"))
             item_trig.setTextAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-            content_preview = snip.get("content", "").replace("\n", "  ↵  ")
+            full_cnt = snip.get("content", "")
+            content_preview = full_cnt.replace("\n", "  |  ")
             item_content = QTableWidgetItem(content_preview)
+            item_content.setData(Qt.ItemDataRole.UserRole, full_cnt)
             item_content.setFont(item_font)
-            item_content.setForeground(QColor("#FFFFFF"))
             item_content.setTextAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-            self.snippet_table.setItem(row, 0, item_trig)
-            self.snippet_table.setItem(row, 1, item_content)
+            self.snippet_table.setItem(tbl_row, 0, item_trig)
+            self.snippet_table.setItem(tbl_row, 1, item_content)
+            if select_content is not None and full_cnt == select_content:
+                target_row = tbl_row
+        if select_content is None and 0 <= prev_row < self.snippet_table.rowCount():
+            target_row = prev_row
+        if self.snippet_table.rowCount() > 0:
+            self.snippet_table.setCurrentCell(target_row, 0)
+            self._on_snippet_selected()
+        elif hasattr(self, "snippet_preview_title"):
+            self.snippet_preview_title.setText("No Voice Triggers Configured")
+            self._clear_snippet_trigger_chips()
+            if hasattr(self, "snippet_triggers_wrap"):
+                self.snippet_triggers_wrap.setVisible(False)
+            self.snippet_preview_text.clear()
+        if hasattr(self, "snippet_search") and self.snippet_search.text():
+            self._filter_snippets(self.snippet_search.text())
+
+    def _on_snippet_selected(self):
+        if not hasattr(self, "snippet_preview_text"):
+            return
+        row = self.snippet_table.currentRow()
+        if row < 0:
+            return
+        trig_item = self.snippet_table.item(row, 0)
+        cont_item = self.snippet_table.item(row, 1)
+        triggers = (trig_item.data(Qt.ItemDataRole.UserRole + 1) if trig_item else None) or []
+        if not triggers and trig_item and trig_item.text():
+            triggers = [trig_item.text()]
+        full_content = (cont_item.data(Qt.ItemDataRole.UserRole) if cont_item else "") or ""
+
+        if len(triggers) <= 1:
+            trig = triggers[0] if triggers else ""
+            self.snippet_preview_title.setText(f'Trigger: "{trig}"')
+        else:
+            self.snippet_preview_title.setText(f"{len(triggers)} Voice Triggers → Same Preview")
+
+        self._clear_snippet_trigger_chips()
+        if hasattr(self, "snippet_triggers_wrap"):
+            is_light = (getattr(self, "theme_mode", "dark") == "light")
+            chip_css = (
+                "background: #EEF2FF; color: #3730A3; border: 1px solid #C7D2FE; "
+                "border-radius: 6px; padding: 3px 9px; font-size: 11px; font-weight: 600;"
+                if is_light
+                else "background: rgba(99, 102, 241, 0.16); color: #C7D2FE; border: 1px solid rgba(129, 140, 248, 0.35); "
+                "border-radius: 6px; padding: 3px 9px; font-size: 11px; font-weight: 600;"
+            )
+            for t in triggers:
+                chip = QLabel(t, self.snippet_triggers_wrap)
+                chip.setStyleSheet(chip_css)
+                self.snippet_triggers_flow.addWidget(chip)
+            self.snippet_triggers_wrap.setVisible(bool(triggers))
+
+        self.snippet_preview_text.setPlainText(full_content)
+
+    def _copy_selected_snippet(self):
+        if hasattr(self, "snippet_preview_text"):
+            txt = self.snippet_preview_text.toPlainText()
+            if txt:
+                QApplication.clipboard().setText(txt)
+                if hasattr(self, "save_status_label"):
+                    self.save_status_label.setText("Snippet copied to clipboard!")
+                    QTimer.singleShot(2500, lambda: self.save_status_label.setText("") if hasattr(self, "save_status_label") else None)
 
     def _filter_snippets(self, query: str):
         query = query.lower()
         for row in range(self.snippet_table.rowCount()):
-            trigger = (self.snippet_table.item(row, 0).text() if self.snippet_table.item(row, 0) else "").lower()
+            trig_item = self.snippet_table.item(row, 0)
+            triggers = (trig_item.data(Qt.ItemDataRole.UserRole + 1) if trig_item else None) or []
+            trig_haystack = " ".join(str(t) for t in triggers).lower() if triggers else (trig_item.text() if trig_item else "").lower()
             content = (self.snippet_table.item(row, 1).text() if self.snippet_table.item(row, 1) else "").lower()
-            self.snippet_table.setRowHidden(row, query not in trigger and query not in content)
+            self.snippet_table.setRowHidden(row, bool(query) and (query not in trig_haystack and query not in content))
 
     def _add_snippet_entry(self):
         dlg = SnippetEditDialog(parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             data = dlg.get_data()
             snippets = self.config.get_snippets()
+            matched_existing = any(
+                (s.get("content") or s.get("text") or "").strip() == data["content"]
+                for s in snippets
+            )
             snippets.append(data)
             self.config.set_snippets(snippets)
-            self._refresh_snippets()
+            self._refresh_snippets(select_content=data["content"])
+            if matched_existing and hasattr(self, "save_status_label"):
+                self.save_status_label.setText("Added voice trigger(s) to existing preview!")
+                QTimer.singleShot(3000, lambda: self.save_status_label.setText("") if hasattr(self, "save_status_label") else None)
 
-    def _edit_snippet_entry(self):
+    def _edit_snippet_entry(self, _index=None, focus_new_trigger: bool = False):
         row = self.snippet_table.currentRow()
         if row < 0:
             return
@@ -6619,11 +8103,22 @@ class SettingsDialog(QDialog):
         if actual_idx >= len(snippets):
             return
         entry = snippets[actual_idx]
-        dlg = SnippetEditDialog(trigger=entry.get("trigger", ""), content=entry.get("content", ""), parent=self)
+        existing_triggers = extract_snippet_triggers(entry)
+        dlg = SnippetEditDialog(
+            trigger=existing_triggers[0] if existing_triggers else "",
+            triggers=existing_triggers,
+            content=entry.get("content", ""),
+            focus_new_trigger=focus_new_trigger,
+            parent=self,
+        )
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            snippets[actual_idx] = dlg.get_data()
+            new_data = dlg.get_data()
+            snippets[actual_idx] = new_data
             self.config.set_snippets(snippets)
-            self._refresh_snippets()
+            self._refresh_snippets(select_content=new_data["content"])
+
+    def _add_trigger_to_selected(self):
+        self._edit_snippet_entry(focus_new_trigger=True)
 
     def _delete_snippet_entry(self):
         row = self.snippet_table.currentRow()
@@ -6657,7 +8152,7 @@ class SettingsDialog(QDialog):
 
     def _show_filter_menu(self):
         menu = QMenu(self)
-        menu.setStyleSheet(DARK_STYLE)
+        menu.setStyleSheet(_dialog_theme_style(self))
 
         act_all = menu.addAction("🔄 All Transcripts (Reset Filters)")
         act_all.triggered.connect(self._reset_all_filters)
@@ -6680,7 +8175,7 @@ class SettingsDialog(QDialog):
             "moonshine-onnx",
             "gemini-2.5-flash",
             "gemini-3.5-flash-lite",
-            "ollama-qwen2.5"
+            "ollama-qwen3"
         ]
         for m in valid_models:
             model_menu.addAction(m, lambda checked=False, val=m: self._set_filter("model", val, f"Model: {val}"))
@@ -6814,8 +8309,30 @@ class SettingsDialog(QDialog):
         return True
 
     def _refresh_history(self):
-        self.history_tree.clear()
+        from ..config import HISTORY_FILE
+        saved_id = self._selected_entry_id
+        saved_section = self._selected_entry_section
+
+        existing_root = self.history_tree.invisibleRootItem()
+        had_existing_nodes = existing_root.childCount() > 0
+        seen_sections = set()
+        expanded_sections = set()
+        for i in range(existing_root.childCount()):
+            top = existing_root.child(i)
+            sec_key = top.data(0, Qt.ItemDataRole.UserRole)
+            if sec_key is not None:
+                seen_sections.add(sec_key)
+                if top.isExpanded():
+                    expanded_sections.add(sec_key)
+
         history = self.config.get_history()
+        try:
+            if HISTORY_FILE.exists():
+                self._last_history_mtime = HISTORY_FILE.stat().st_mtime
+            self._last_history_len = len(history)
+            self._last_top_id = history[0].get("id", "") if history else ""
+        except Exception:
+            pass
 
         filtered_entries = [e for e in history if self._filter_matches_entry(e)]
 
@@ -6852,43 +8369,62 @@ class SettingsDialog(QDialog):
             except Exception:
                 buckets["Older"].append(entry)
 
-        # 1. Pinned Group (at top if any pinned entries match filter)
-        if pinned_entries:
-            pinned_root = QTreeWidgetItem(self.history_tree)
-            pinned_root.setText(0, f"📌 Pinned Transcripts ({len(pinned_entries)})")
-            pinned_root.setForeground(0, QColor("#F59E0B"))
-            pinned_font = pinned_root.font(0)
-            pinned_font.setBold(True)
-            pinned_root.setFont(0, pinned_font)
-            pinned_root.setExpanded(True)
-            for entry in pinned_entries:
-                self._add_tree_item(pinned_root, entry)
+        self.history_tree.blockSignals(True)
+        try:
+            self.history_tree.clear()
 
-        # 2. Date Groups
-        icons = {
-            "Today": "📅 Today",
-            "Yesterday": "📅 Yesterday",
-            "Earlier this Week": "🗓️ Earlier this Week",
-            "Earlier this Month": "🗓️ Earlier this Month",
-            "Older": "📁 Older Transcripts"
-        }
-        for b_name, b_list in buckets.items():
-            if not b_list:
-                continue
-            b_root = QTreeWidgetItem(self.history_tree)
-            b_root.setText(0, f"{icons.get(b_name, b_name)} ({len(b_list)})")
-            b_root.setForeground(0, QColor("#38BDF8"))
-            b_font = b_root.font(0)
-            b_font.setBold(True)
-            b_root.setFont(0, b_font)
-            if b_name in ("Today", "Yesterday", "Earlier this Week"):
-                b_root.setExpanded(True)
-            else:
-                b_root.setExpanded(False)
+            # 1. Pinned Group (at top if any pinned entries match filter)
+            if pinned_entries:
+                pinned_root = QTreeWidgetItem(self.history_tree)
+                pinned_root.setText(0, f"📌 Pinned Transcripts ({len(pinned_entries)})")
+                pinned_root.setData(0, Qt.ItemDataRole.UserRole, "__pinned__")
+                pinned_root.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                pinned_root.setFirstColumnSpanned(True)
+                pinned_root.setForeground(0, QColor("#F59E0B"))
+                pinned_font = pinned_root.font(0)
+                pinned_font.setBold(True)
+                pinned_root.setFont(0, pinned_font)
+                pinned_expanded = ("__pinned__" in expanded_sections) if (had_existing_nodes and "__pinned__" in seen_sections) else True
+                pinned_root.setExpanded(pinned_expanded)
+                for entry in pinned_entries:
+                    self._add_tree_item(pinned_root, entry)
 
-            for entry in b_list:
-                self._add_tree_item(b_root, entry)
+            # 2. Date Groups
+            icons = {
+                "Today": "📅 Today",
+                "Yesterday": "📅 Yesterday",
+                "Earlier this Week": "🗓️ Earlier this Week",
+                "Earlier this Month": "🗓️ Earlier this Month",
+                "Older": "📁 Older Transcripts"
+            }
+            for b_name, b_list in buckets.items():
+                if not b_list:
+                    continue
+                b_root = QTreeWidgetItem(self.history_tree)
+                b_root.setText(0, f"{icons.get(b_name, b_name)} ({len(b_list)})")
+                b_root.setData(0, Qt.ItemDataRole.UserRole, b_name)
+                b_root.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                b_root.setFirstColumnSpanned(True)
+                b_root.setForeground(0, QColor("#38BDF8"))
+                b_font = b_root.font(0)
+                b_font.setBold(True)
+                b_root.setFont(0, b_font)
+                if had_existing_nodes and b_name in seen_sections:
+                    b_root.setExpanded(b_name in expanded_sections)
+                elif b_name in ("Today", "Yesterday", "Earlier this Week"):
+                    b_root.setExpanded(True)
+                else:
+                    b_root.setExpanded(False)
 
+                for entry in b_list:
+                    self._add_tree_item(b_root, entry)
+
+            self.history_tree.doItemsLayout()
+        finally:
+            self.history_tree.blockSignals(False)
+
+        self._selected_entry_id = saved_id
+        self._selected_entry_section = saved_section
         self._restore_tree_selection()
 
     def _add_tree_item(self, parent_node: QTreeWidgetItem, entry: Dict[str, Any]):
@@ -6903,13 +8439,13 @@ class SettingsDialog(QDialog):
         is_prompt = (mode in ("prompt_generation", "prompt_enhancer") or (raw_text and raw_text != text) or bool(entry.get("prompt")))
 
         if is_prompt and raw_text and raw_text != text:
-            # Multi-line preview showing both AI Prompt and Spoken Dictation
+            # Multi-line preview showing both AI Prompt and Spoken Dictation cleanly aligned
             prompt_preview = format_history_preview(text, max_chars=140, max_lines=2)
             raw_preview = format_history_preview(raw_text, max_chars=100, max_lines=1)
             if custom_title:
                 col0_text = f"{pin_mark}{fav_mark}✨ {custom_title} — [Prompt: \"{prompt_preview}\" | 🗣️ Spoken: \"{raw_preview}\"]"
             else:
-                col0_text = f"{pin_mark}{fav_mark}✨ Prompt: \"{prompt_preview}\"\n   🗣️ Spoken: \"{raw_preview}\""
+                col0_text = f"{pin_mark}{fav_mark}✨ Prompt: \"{prompt_preview}\"\n🗣️ Spoken: \"{raw_preview}\""
         else:
             max_chars = max(120, 240 - len(custom_title)) if custom_title else 240
             text_preview = format_history_preview(text or raw_text, max_chars=max_chars, max_lines=3)
@@ -6924,7 +8460,7 @@ class SettingsDialog(QDialog):
 
         item.setText(0, col0_text)
 
-        # Column 1: Application
+        # Column 1: Application (single-line)
         app_name = entry.get("app_name", "General")
         app_icons = {
             "Antigravity": "🚀",
@@ -6950,47 +8486,74 @@ class SettingsDialog(QDialog):
             "General": "🖥️"
         }
         app_icon = app_icons.get(app_name, "💻" if "code" in app_name.lower() else "📱")
+        is_light = (self.theme_mode == "light")
         item.setText(1, f"{app_icon} {app_name}")
-        item.setForeground(1, QColor("#94A3B8"))
+        item.setTextAlignment(1, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        item.setForeground(1, QColor("#1E293B" if is_light else "#CBD5E1"))
 
-        # Column 2: Model
+        # Column 2: Model (single-line)
         model_name = entry.get("model", "gemini-3.5-flash")
         short_model = model_name.replace("gemini-", "")
         item.setText(2, f"🤖 {short_model}")
-        item.setForeground(2, QColor("#64748B"))
+        item.setTextAlignment(2, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        item.setForeground(2, QColor("#475569" if is_light else "#94A3B8"))
 
-        # Column 3: Time
+        # Column 3: Time (single-line)
         time_str = entry.get("time_str", "")
         if " " in time_str:
             time_only = time_str.split(" ", 1)[1]
         else:
             time_only = time_str
         item.setText(3, f"🕒 {time_only}")
-        item.setForeground(3, QColor("#64748B"))
+        item.setTextAlignment(3, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        item.setForeground(3, QColor("#475569" if is_light else "#94A3B8"))
 
         item.setData(0, Qt.ItemDataRole.UserRole, entry)
 
     def _restore_tree_selection(self):
+        root = self.history_tree.invisibleRootItem()
         if self._selected_entry_id:
-            root = self.history_tree.invisibleRootItem()
+            fallback_match = None
             for i in range(root.childCount()):
                 cat_node = root.child(i)
+                cat_sec = cat_node.data(0, Qt.ItemDataRole.UserRole)
                 for j in range(cat_node.childCount()):
                     leaf = cat_node.child(j)
                     entry = leaf.data(0, Qt.ItemDataRole.UserRole)
-                    if entry and entry.get("id") == self._selected_entry_id:
-                        self.history_tree.setCurrentItem(leaf)
-                        return
+                    if isinstance(entry, dict) and entry.get("id") == self._selected_entry_id:
+                        if self._selected_entry_section is None or cat_sec == self._selected_entry_section:
+                            if not cat_node.isExpanded():
+                                cat_node.setExpanded(True)
+                            self.history_tree.setCurrentItem(leaf)
+                            self.history_tree.scrollToItem(leaf, QAbstractItemView.ScrollHint.EnsureVisible)
+                            return
+                        if fallback_match is None:
+                            fallback_match = (cat_node, leaf)
+            if fallback_match is not None:
+                cat_node, leaf = fallback_match
+                if not cat_node.isExpanded():
+                    cat_node.setExpanded(True)
+                self.history_tree.setCurrentItem(leaf)
+                self.history_tree.scrollToItem(leaf, QAbstractItemView.ScrollHint.EnsureVisible)
+                return
 
-        root = self.history_tree.invisibleRootItem()
+        visible_leaves = self.history_tree.visible_entry_items() if hasattr(self.history_tree, "visible_entry_items") else []
+        if visible_leaves:
+            self.history_tree.setCurrentItem(visible_leaves[0])
+            self.history_tree.scrollToItem(visible_leaves[0], QAbstractItemView.ScrollHint.EnsureVisible)
+            return
+
         if root.childCount() > 0:
-            first_cat = root.child(0)
-            if first_cat.childCount() > 0:
-                self.history_tree.setCurrentItem(first_cat.child(0))
-            else:
-                self._set_detail_empty()
-        else:
-            self._set_detail_empty()
+            for i in range(root.childCount()):
+                cat_node = root.child(i)
+                if cat_node.childCount() > 0:
+                    cat_node.setExpanded(True)
+                    first_leaf = cat_node.child(0)
+                    self.history_tree.setCurrentItem(first_leaf)
+                    self.history_tree.scrollToItem(first_leaf, QAbstractItemView.ScrollHint.EnsureVisible)
+                    return
+
+        self._set_detail_empty()
 
     def _on_history_tree_selection_changed(self):
         items = self.history_tree.selectedItems()
@@ -6999,11 +8562,13 @@ class SettingsDialog(QDialog):
             return
         item = items[0]
         entry = item.data(0, Qt.ItemDataRole.UserRole)
-        if not entry:
+        if not isinstance(entry, dict):
             self._set_detail_empty()
             return
 
         self._selected_entry_id = entry.get("id")
+        parent = item.parent()
+        self._selected_entry_section = parent.data(0, Qt.ItemDataRole.UserRole) if parent is not None else None
         text = entry.get("text", "")
         raw_text = entry.get("raw_text", "")
         prompt = entry.get("prompt", "")
@@ -7020,50 +8585,89 @@ class SettingsDialog(QDialog):
         is_prompt_entry = (mode in ("prompt_generation", "prompt_enhancer") or bool(prompt) or (raw_text and raw_text.strip() != text.strip()))
 
         if is_prompt_entry:
-            header_str = f"✨ AI Prompt ({words} words, {chars} chars, ⏱️ {duration}s)"
+            header_str = f"AI Prompt ({words} words, {chars} chars, {duration}s)"
             if title:
-                header_str = f"✨ {title} — AI Prompt ({words} words, {chars} chars, ⏱️ {duration}s)"
+                header_str = f"{title} — AI Prompt ({words} words, {chars} chars, {duration}s)"
             self.history_detail_title.setText(header_str)
-            self.history_detail_tabs.setTabText(0, "✨ Converted AI Prompt")
-            self.history_detail_tabs.setTabText(1, "🗣️ Normal Spoken Speech (Safeguard Backup)")
+            self.history_detail_tabs.setTabText(0, "Converted AI Prompt")
+            self.history_detail_tabs.setTabText(1, "Raw Speech Safeguard")
             self.history_detail_tabs.setTabVisible(1, True)
 
-            self.btn_copy_selected.setText("✨ Copy AI Prompt")
+            self.btn_copy_selected.setText("Copy AI Prompt")
             self.btn_copy_raw_selected.setVisible(True)
             self.btn_copy_raw_selected.setEnabled(bool(raw_text))
-            self.btn_copy_raw_selected.setText("🗣️ Copy Normal Speech")
+            self.btn_copy_raw_selected.setText("Copy Raw")
 
-            self.btn_reinsert_selected.setText("🚀 Paste AI Prompt")
+            self.btn_reinsert_selected.setText("Paste AI Prompt")
             self.btn_reinsert_raw_selected.setVisible(True)
             self.btn_reinsert_raw_selected.setEnabled(bool(raw_text))
 
-            self.history_badge_safeguard.setText("🛡️ Speech Safeguard on Clipboard")
+            self.history_badge_safeguard.setText("Speech Safeguard Ready")
             self.history_badge_safeguard.setVisible(True)
         else:
-            header_str = f"📄 {title if title else 'Full Transcription'} ({words} words, {chars} chars, ⏱️ {duration}s)"
+            header_str = f"{title if title else 'Full Transcription'} ({words} words, {chars} chars, {duration}s)"
             self.history_detail_title.setText(header_str)
-            self.history_detail_tabs.setTabText(0, "📄 Full Transcription")
+            self.history_detail_tabs.setTabText(0, "Full Transcription")
             self.history_detail_tabs.setTabVisible(1, False)
 
-            self.btn_copy_selected.setText("📋 Copy Text")
+            self.btn_copy_selected.setText("Copy Text")
             self.btn_copy_raw_selected.setVisible(False)
             self.btn_copy_raw_selected.setEnabled(False)
 
-            self.btn_reinsert_selected.setText("🚀 Reinsert (Paste)")
+            self.btn_reinsert_selected.setText("Reinsert (Paste)")
             self.btn_reinsert_raw_selected.setVisible(False)
             self.btn_reinsert_raw_selected.setEnabled(False)
 
             self.history_badge_safeguard.setVisible(False)
 
         self.history_badge_app.setText(f"App: {app_name}")
+        self.history_badge_app.setVisible(True)
         self.history_badge_model.setText(f"Model: {model}")
+        self.history_badge_model.setVisible(True)
+        t_disp = entry.get("time_str", "").strip()
+        if t_disp:
+            self.history_badge_time.setText(f"Time: {t_disp}")
+            self.history_badge_time.setVisible(True)
+        else:
+            self.history_badge_time.setVisible(False)
         self.history_detail_text.setPlainText(text)
         self.history_raw_detail_text.setPlainText(raw_text or text)
 
+        # Highlight low-confidence / uncertain spans in amber inside history_detail_text
+        uncertain_spans = entry.get("uncertain_spans") or []
+        try:
+            self.history_detail_text.setExtraSelections([])
+            if uncertain_spans and text:
+                from PyQt6.QtWidgets import QTextEdit
+                from PyQt6.QtGui import QTextCharFormat, QColor, QTextCursor
+                extra_sels = []
+                fmt = QTextCharFormat()
+                fmt.setBackground(QColor(245, 158, 11, 55))
+                fmt.setUnderlineColor(QColor(245, 158, 11))
+                fmt.setUnderlineStyle(QTextCharFormat.UnderlineStyle.WaveUnderline)
+                doc = self.history_detail_text.document()
+                for span in uncertain_spans:
+                    if not span:
+                        continue
+                    cursor = doc.find(str(span))
+                    while not cursor.isNull():
+                        sel = QTextEdit.ExtraSelection()
+                        sel.cursor = cursor
+                        sel.format = fmt
+                        extra_sels.append(sel)
+                        cursor = doc.find(str(span), cursor)
+                if extra_sels:
+                    self.history_detail_text.setExtraSelections(extra_sels)
+                if mode not in ("prompt_generation", "prompt_enhancer") and not prompt:
+                    self.history_badge_safeguard.setText(f"⚠️ Uncertain: {', '.join(str(u) for u in uncertain_spans[:4])}")
+                    self.history_badge_safeguard.setVisible(True)
+        except Exception:
+            pass
+
         self.btn_pin_selected.setEnabled(True)
-        self.btn_pin_selected.setText("📍 Unpin" if is_pinned else "📌 Pin")
+        self.btn_pin_selected.setText("Unpin" if is_pinned else "Pin")
         self.btn_fav_selected.setEnabled(True)
-        self.btn_fav_selected.setText("★ Favorited" if is_fav else "⭐ Favorite")
+        self.btn_fav_selected.setText("Favorited" if is_fav else "Favorite")
         self.btn_rename_selected.setEnabled(True)
         self.btn_copy_selected.setEnabled(bool(text))
         self.btn_reinsert_selected.setEnabled(bool(text))
@@ -7071,20 +8675,30 @@ class SettingsDialog(QDialog):
 
     def _set_detail_empty(self):
         self._selected_entry_id = None
-        self.history_detail_title.setText("📄 Full Transcription Details (No selection)")
+        self._selected_entry_section = None
+        self.history_detail_title.setText("Select a transcript to inspect")
         self.history_badge_app.setText("")
+        self.history_badge_app.setVisible(False)
         self.history_badge_model.setText("")
+        self.history_badge_model.setVisible(False)
+        if hasattr(self, "history_badge_time"):
+            self.history_badge_time.setText("")
+            self.history_badge_time.setVisible(False)
         self.history_badge_safeguard.setVisible(False)
+        try:
+            self.history_detail_text.setExtraSelections([])
+        except Exception:
+            pass
         self.history_detail_text.clear()
         self.history_raw_detail_text.clear()
-        self.history_detail_tabs.setTabText(0, "✨ Converted AI Prompt")
+        self.history_detail_tabs.setTabText(0, "Converted AI Prompt")
         self.history_detail_tabs.setTabVisible(1, True)
         self.btn_pin_selected.setEnabled(False)
-        self.btn_pin_selected.setText("📌 Pin")
+        self.btn_pin_selected.setText("Pin")
         self.btn_fav_selected.setEnabled(False)
-        self.btn_fav_selected.setText("⭐ Favorite")
+        self.btn_fav_selected.setText("Favorite")
         self.btn_rename_selected.setEnabled(False)
-        self.btn_copy_selected.setText("📋 Copy Text")
+        self.btn_copy_selected.setText("Copy Text")
         self.btn_copy_selected.setEnabled(False)
         self.btn_copy_raw_selected.setVisible(False)
         self.btn_copy_raw_selected.setEnabled(False)
@@ -7112,7 +8726,7 @@ class SettingsDialog(QDialog):
         is_fav = entry.get("is_favorite", False)
 
         menu = QMenu(self)
-        menu.setStyleSheet(DARK_STYLE)
+        menu.setStyleSheet(_dialog_theme_style(self))
 
         act_pin = menu.addAction("📍 Unpin Transcript" if is_pinned else "📌 Pin Transcript")
         act_pin.triggered.connect(self._toggle_pin_selected)
@@ -7271,8 +8885,8 @@ class SettingsDialog(QDialog):
                 h["text"] = raw_val
                 h["raw_text"] = curr_text
                 break
-        self.config.set_history(history)
-        self._populate_history()
+        self.config._save_history(history)
+        self._refresh_history()
 
     def _delete_selected_history(self):
         entry = self._get_selected_history_entry()
@@ -7363,14 +8977,15 @@ class SettingsDialog(QDialog):
         dlg = QDialog(self)
         dlg.setWindowTitle("🔒 Privacy & History Retention Governance")
         dlg.setFixedSize(480, 260)
-        dlg.setStyleSheet(DARK_STYLE)
+        dlg.setStyleSheet(_dialog_theme_style(self))
 
         lay = QVBoxLayout(dlg)
         lay.setContentsMargins(20, 20, 20, 20)
         lay.setSpacing(14)
 
+        is_light = (self.theme_mode == "light")
         header = QLabel("🔒 Privacy & History Retention Governance", dlg)
-        header.setStyleSheet("font-size: 15px; font-weight: bold; color: #38BDF8;")
+        header.setStyleSheet(f"font-size: 15px; font-weight: bold; color: {'#0284C7' if is_light else '#38BDF8'};")
         lay.addWidget(header)
 
         sub = QLabel("Configure automatic history pruning and data privacy protection.", dlg)
@@ -7484,6 +9099,13 @@ class SettingsDialog(QDialog):
             self.config.set_api_key(key)
             self.gemini.set_api_key(key)
             self.gemini.warm_connection()
+            try:
+                from ..transformation.gemini_transform_service import GeminiTransformService
+                from ..transcription.engine import UnifiedTranscriptionEngine
+                GeminiTransformService.invalidate_auth_cache()
+                UnifiedTranscriptionEngine.invalidate_auth_cache()
+            except Exception:
+                pass
             self.api_status_label.setText(f"✅ {msg} — Key automatically saved & activated!")
             self.api_status_label.setStyleSheet("color: #10B981; font-weight: 600; border: none;")
             self.settings_applied.emit()
@@ -7492,39 +9114,183 @@ class SettingsDialog(QDialog):
             self.api_status_label.setStyleSheet("color: #EF4444; border: none;")
 
     def _toggle_mic_test(self):
-        if self.test_recorder and self.test_recorder.is_recording:
+        if getattr(self, "_mic_test_active", False) or getattr(self, "_mic_test_starting", False) or (self.test_recorder and self.test_recorder.is_recording):
             self._stop_mic_test()
         else:
             self._start_mic_test()
 
     def _start_mic_test(self):
+        if getattr(self, "_mic_test_starting", False) or getattr(self, "_mic_test_active", False):
+            return
+        # Avoid fighting with an active dictation stream
+        if getattr(self, "main_app", None) and getattr(getattr(self.main_app, "recorder", None), "is_recording", False):
+            QMessageBox.information(self, "Dictation Active", "Please stop active voice dictation before testing the microphone.")
+            return
+
+        self._mic_test_req_id += 1
+        req_id = self._mic_test_req_id
+        self._mic_test_starting = True
+        self._mic_test_active = False
+        self._mic_test_amp = 0.0
+        self._last_mic_test_val = -1
+        self._last_mic_test_hot = None
         dev_idx = self.mic_combo.currentData()
-        self.test_recorder = AudioRecorder(on_amplitude=self._on_test_amplitude)
-        self.test_recorder.set_device(dev_idx)
-        if self.test_recorder.start_recording():
+        self.btn_test_mic.setText("Starting...")
+
+        def _open_worker():
+            rec = None
+            ok = False
+            with self._mic_stream_op_lock:
+                if req_id != self._mic_test_req_id:
+                    return
+                try:
+                    rec = AudioRecorder(on_amplitude=self._capture_test_amplitude, monitor_only=True)
+                    rec.set_device(dev_idx)
+                    ok = rec.start_recording()
+                except Exception as e:
+                    logger.debug(f"Mic test start worker error: {e}")
+                    ok = False
+
+                if req_id != self._mic_test_req_id:
+                    # User stopped/closed while stream was opening; clean up immediately off GUI thread
+                    if rec is not None:
+                        try:
+                            rec.stop_recording(fast_streaming=True)
+                        except Exception:
+                            pass
+                    return
+
+                if ok:
+                    self._pending_test_recorder = rec
+                elif rec is not None:
+                    try:
+                        rec.stop_recording(fast_streaming=True)
+                    except Exception:
+                        pass
+
+            try:
+                self.mic_test_started.emit(ok, req_id)
+            except Exception:
+                pass
+
+        threading.Thread(target=_open_worker, daemon=True, name="MicTestStart").start()
+
+    def _on_mic_test_started(self, ok: bool, req_id: int):
+        if req_id != self._mic_test_req_id:
+            pending = getattr(self, "_pending_test_recorder", None)
+            if pending is not None:
+                self._pending_test_recorder = None
+                pending.is_recording = False
+                def _cleanup_stale():
+                    with self._mic_stream_op_lock:
+                        try:
+                            pending.stop_recording(fast_streaming=True)
+                        except Exception:
+                            pass
+                threading.Thread(target=_cleanup_stale, daemon=True, name="MicTestCleanup").start()
+            return
+
+        self._mic_test_starting = False
+        if ok and getattr(self, "_pending_test_recorder", None) is not None:
+            self.test_recorder = self._pending_test_recorder
+            self._pending_test_recorder = None
+            self._mic_test_active = True
+            self._last_mic_test_val = -1
+            self._last_mic_test_hot = None
             self.btn_test_mic.setText("Stop Test")
+            if hasattr(self, "mic_test_timer") and self.mic_test_timer:
+                self.mic_test_timer.start()
         else:
+            self._pending_test_recorder = None
+            self._mic_test_active = False
+            self.btn_test_mic.setText("Test Microphone")
+            self.mic_level_bar.setValue(0)
+            if hasattr(self, 'mic_level_label') and self.mic_level_label:
+                self.mic_level_label.setText("0%")
             QMessageBox.warning(self, "Mic Error", "Could not start microphone stream.")
 
+    def _capture_test_amplitude(self, amp: float):
+        # Invoked from PortAudio real-time callback thread: NEVER touch Qt widgets here.
+        try:
+            self._mic_test_amp = float(amp)
+        except Exception:
+            pass
+
     def _on_test_amplitude(self, amp: float):
-        val = int(amp * 100)
+        # Thread-safe fallback: only update widgets directly if called on the Qt GUI thread.
+        self._capture_test_amplitude(amp)
+        if QThread.currentThread() == self.thread():
+            self._apply_mic_level_to_widgets(amp)
+
+    def _update_mic_test_ui(self):
+        if not getattr(self, "_mic_test_active", False):
+            if hasattr(self, "mic_test_timer") and self.mic_test_timer:
+                self.mic_test_timer.stop()
+            return
+        rec = self.test_recorder
+        if rec is None or not rec.is_recording or rec.device_disconnected:
+            self._stop_mic_test()
+            return
+        self._apply_mic_level_to_widgets(self._mic_test_amp)
+
+    def _apply_mic_level_to_widgets(self, amp: float):
+        val = max(0, min(100, int(float(amp) * 100)))
+        if val == getattr(self, "_last_mic_test_val", -1):
+            return
+        self._last_mic_test_val = val
         self.mic_level_bar.setValue(val)
         if hasattr(self, 'mic_level_label') and self.mic_level_label:
             self.mic_level_label.setText(f"{val}%")
-            if val > 15:
-                self.mic_level_label.setStyleSheet("color: #10B981; font-weight: bold; font-size: 12px;")
-            else:
-                self.mic_level_label.setStyleSheet("color: #94A3B8; font-size: 12px;")
+            is_hot = val > 15
+            if is_hot != getattr(self, "_last_mic_test_hot", None):
+                self._last_mic_test_hot = is_hot
+                if is_hot:
+                    self.mic_level_label.setStyleSheet(
+                        "color: #10B981; font-weight: bold; font-size: 12px; border: none; background: transparent;"
+                    )
+                else:
+                    self.mic_level_label.setStyleSheet(
+                        "color: #94A3B8; font-size: 12px; border: none; background: transparent;"
+                    )
 
     def _stop_mic_test(self):
-        if self.test_recorder:
-            self.test_recorder.stop_recording()
-            self.test_recorder = None
-        self.btn_test_mic.setText("🎙️ Test Microphone")
-        self.mic_level_bar.setValue(0)
+        self._mic_test_req_id += 1
+        self._mic_test_starting = False
+        self._mic_test_active = False
+        self._mic_test_amp = 0.0
+        self._last_mic_test_val = -1
+        self._last_mic_test_hot = None
+        if hasattr(self, "mic_test_timer") and self.mic_test_timer and self.mic_test_timer.isActive():
+            self.mic_test_timer.stop()
+
+        rec = self.test_recorder
+        self.test_recorder = None
+        pending = getattr(self, "_pending_test_recorder", None)
+        self._pending_test_recorder = None
+        if rec is not None:
+            rec.is_recording = False
+        if pending is not None and pending is not rec:
+            pending.is_recording = False
+
+        if hasattr(self, 'btn_test_mic') and self.btn_test_mic:
+            self.btn_test_mic.setText("Test Microphone")
+        if hasattr(self, 'mic_level_bar') and self.mic_level_bar:
+            self.mic_level_bar.setValue(0)
         if hasattr(self, 'mic_level_label') and self.mic_level_label:
             self.mic_level_label.setText("0%")
-            self.mic_level_label.setStyleSheet("color: #94A3B8; font-size: 12px;")
+            self.mic_level_label.setStyleSheet("color: #8E96AB; font-size: 12px; font-weight: 700; min-width: 42px; font-family: 'Century', 'Times New Roman', serif; border: none; background: transparent;")
+
+        if rec is not None or pending is not None:
+            def _close_bg():
+                with self._mic_stream_op_lock:
+                    for r in (rec, pending):
+                        if r is not None:
+                            try:
+                                r.stop_recording(fast_streaming=True)
+                            except Exception as e:
+                                logger.debug(f"Mic test stop note: {e}")
+
+            threading.Thread(target=_close_bg, daemon=True, name="MicTestStop").start()
 
     def save_settings(self):
         """Public alias for _save_settings to support programmatic saves and automated testing."""
@@ -7582,7 +9348,7 @@ class SettingsDialog(QDialog):
             seen_hk[norm_hk] = label
 
         preset = self.config.get("mode_preset", "clean_dictation")
-        custom_prompt = self.custom_prompt_edit.toPlainText().strip()
+        custom_prompt = self.custom_prompt_edit.toPlainText().strip() if (hasattr(self, "custom_prompt_edit") and self.custom_prompt_edit) else self.config.get("custom_prompt", "")
 
         vocab_raw = self.vocab_input.text()
         vocab = [v.strip() for v in vocab_raw.split(",") if v.strip()]
@@ -7649,8 +9415,9 @@ class SettingsDialog(QDialog):
             updates[h_key] = cur_hist[:8]
 
         # Active Profile
-        active_prof = self.profile_combo.currentData()
-        updates["active_profile"] = active_prof
+        if hasattr(self, "profile_combo") and self.profile_combo:
+            active_prof = self.profile_combo.currentData()
+            updates["active_profile"] = active_prof
 
         # Security & Privacy Settings (runs seamlessly in background)
         sec_cfg = self.config.get("security", {})
@@ -7682,8 +9449,8 @@ class SettingsDialog(QDialog):
         else:
             preset = "clean_dictation"
 
-        p_title = self.prompt_title_input.text().strip()
-        custom_prompt = self.custom_prompt_edit.toPlainText().strip()
+        p_title = self.prompt_title_input.text().strip() if (hasattr(self, "prompt_title_input") and self.prompt_title_input) else ""
+        custom_prompt = self.custom_prompt_edit.toPlainText().strip() if (hasattr(self, "custom_prompt_edit") and self.custom_prompt_edit) else self.config.get("custom_prompt", "")
         if p_title and custom_prompt and getattr(self, '_editing_prompt_id', None):
             # Only save edits to the custom prompt being actively created/edited
             saved_id = self.config.save_custom_prompt(p_title, custom_prompt, prompt_id=self._editing_prompt_id, set_active=False)
@@ -7701,7 +9468,7 @@ class SettingsDialog(QDialog):
         updates["custom_vocabulary"] = vocab
         updates["auto_paste"] = self.cb_auto_paste.isChecked()
         updates["play_sounds"] = self.cb_sounds.isChecked()
-        updates["auto_prompt_conversion"] = self.cb_auto_prompt.isChecked()
+        updates["auto_prompt_conversion"] = self.cb_auto_prompt.isChecked() if (hasattr(self, "cb_auto_prompt") and self.cb_auto_prompt) else False
         start_win = self.cb_start_with_windows.isChecked()
         updates["start_with_windows"] = start_win
         try:
@@ -7713,16 +9480,27 @@ class SettingsDialog(QDialog):
         updates["input_device_name"] = dev_name
 
         if hasattr(self, 'cb_dsp_fan_filter') and self.cb_dsp_fan_filter:
-            updates["dsp_fan_filter_enabled"] = self.cb_dsp_fan_filter.isChecked()
+            fan_on = self.cb_dsp_fan_filter.isChecked()
+            updates["dsp_fan_filter_enabled"] = fan_on
+            if hasattr(self.main_app, 'recorder') and self.main_app.recorder:
+                self.main_app.recorder.enable_dsp = fan_on
         if hasattr(self, 'cb_dsp_noise_gate') and self.cb_dsp_noise_gate:
-            updates["dsp_noise_gate_enabled"] = self.cb_dsp_noise_gate.isChecked()
+            ng_on = self.cb_dsp_noise_gate.isChecked()
+            updates["dsp_noise_gate_enabled"] = ng_on
+            if hasattr(self.main_app, 'recorder') and self.main_app.recorder:
+                self.main_app.recorder.enable_noise_gate = ng_on
         if hasattr(self, 'cb_offline_fallback') and self.cb_offline_fallback:
             updates["offline_fallback_enabled"] = self.cb_offline_fallback.isChecked()
         if hasattr(self, 'cb_whisper_mode') and self.cb_whisper_mode:
             wm = self.cb_whisper_mode.isChecked()
             updates["whisper_mode"] = wm
+            updates["whisper_mode_enabled"] = wm
             if hasattr(self.main_app, 'recorder') and self.main_app.recorder:
                 self.main_app.recorder.whisper_mode = wm
+                if getattr(self.main_app.recorder, '_noise_suppressor', None) is not None:
+                    self.main_app.recorder._noise_suppressor.whisper_mode = wm
+            if hasattr(self.main_app, 'hud') and self.main_app.hud:
+                self.main_app.hud.update()
         if hasattr(self, 'cb_vision_guided') and self.cb_vision_guided:
             vg = self.cb_vision_guided.isChecked()
             updates["vision_guided_enabled"] = vg
@@ -7732,14 +9510,23 @@ class SettingsDialog(QDialog):
                 VisionEngine.set_vision_mode(vg)
             except Exception:
                 pass
+            if hasattr(self.main_app, 'hud') and self.main_app.hud:
+                self.main_app.hud.update()
+        if hasattr(self, 'vision_blocklist_input') and self.vision_blocklist_input:
+            raw_bl = self.vision_blocklist_input.text().strip()
+            updates["vision_privacy_blocklist"] = [x.strip() for x in raw_bl.split(",") if x.strip()] if raw_bl else []
         if hasattr(self, 'cb_caret_context') and self.cb_caret_context:
             updates["caret_context_enabled"] = self.cb_caret_context.isChecked()
         if hasattr(self, 'cb_auto_learner') and self.cb_auto_learner:
             updates["auto_learn_enabled"] = self.cb_auto_learner.isChecked()
         if hasattr(self, 'cleanup_level_combo') and self.cleanup_level_combo:
-            updates["cleanup_level"] = self.cleanup_level_combo.currentData() or "light"
+            updates["cleanup_level"] = self.cleanup_level_combo.currentData() or "auto"
+        else:
+            updates["cleanup_level"] = "auto"
         if hasattr(self, 'writing_style_combo') and self.writing_style_combo:
             updates["writing_style"] = self.writing_style_combo.currentData() or "auto"
+        else:
+            updates["writing_style"] = "auto"
 
         if hasattr(self, 'lang_table') and self.lang_table:
             checked_langs = []
@@ -7826,6 +9613,19 @@ class SettingsDialog(QDialog):
             self._load_values()
             self._initial_load_done = True
         super().showEvent(event)
+        self._apply_window_icon()
+
+    def hideEvent(self, event):
+        self._stop_mic_test()
+        if hasattr(self, 'live_sync_timer') and self.live_sync_timer and self.live_sync_timer.isActive():
+            self.live_sync_timer.stop()
+        super().hideEvent(event)
+
+    def reject(self):
+        self._stop_mic_test()
+        if hasattr(self, 'live_sync_timer') and self.live_sync_timer and self.live_sync_timer.isActive():
+            self.live_sync_timer.stop()
+        super().reject()
 
     def _restore_window_state(self):
         """Restores window geometry, dimensions, and maximized state with display bounds validation."""

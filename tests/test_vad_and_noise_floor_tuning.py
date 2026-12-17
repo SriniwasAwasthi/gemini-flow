@@ -2,9 +2,9 @@
 Tests for Phase 3 (Solution #2): VAD Padding & Acoustic/Noise-Floor Front-End Tuning.
 Verifies:
 1. NoiseSuppressor.apply_whisper_mode_gain caps gain at <=2.5x and skips amplification below SNR floor.
-2. UnifiedTranscriptionEngine passes threshold=0.18, min_silence_duration_ms=600, speech_pad_ms=350,
+5. UnifiedTranscriptionEngine passes threshold=0.18, min_silence_duration_ms=600, speech_pad_ms=450,
    with vad_filter=False for <3.5s and vad_filter=True for >=3.5s.
-3. AudioRecorder._check_speech_vad uses threshold=0.18, min_silence_duration_ms=600, speech_pad_ms=350.
+6. AudioRecorder._check_speech_vad uses threshold=0.18, min_silence_duration_ms=600, speech_pad_ms=450.
 """
 import io
 import sys
@@ -72,7 +72,7 @@ class TestVadAndNoiseFloorTuning(unittest.TestCase):
         for kw in captured_kwargs:
             self.assertAlmostEqual(kw["vad_parameters"]["threshold"], 0.18)
             self.assertEqual(kw["vad_parameters"]["min_silence_duration_ms"], 600)
-            self.assertEqual(kw["vad_parameters"]["speech_pad_ms"], 350)
+            self.assertEqual(kw["vad_parameters"]["speech_pad_ms"], 450)
 
     def test_audio_recorder_vad_threshold_and_padding(self):
         recorder = AudioRecorder()
@@ -92,7 +92,7 @@ class TestVadAndNoiseFloorTuning(unittest.TestCase):
         self.assertEqual(len(captured_opts), 1)
         self.assertAlmostEqual(captured_opts[0].threshold, 0.18)
         self.assertEqual(captured_opts[0].min_silence_duration_ms, 600)
-        self.assertEqual(captured_opts[0].speech_pad_ms, 350)
+        self.assertEqual(captured_opts[0].speech_pad_ms, 450)
 
 
 if __name__ == "__main__":

@@ -3,9 +3,11 @@ System Tray Manager for Gemini Flow (PyQt6)
 Provides background presence, quick status, settings access, and context menu.
 """
 import logging
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import QSystemTrayIcon, QMenu, QApplication
 from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QBrush, QAction
+
+from .luxury_theme import svg_icon
 
 logger = logging.getLogger("GeminiFlow.TrayIcon")
 
@@ -45,6 +47,8 @@ def create_mic_pixmap(color: QColor = QColor(99, 102, 241), size: int = 64) -> Q
 
 
 class SystemTrayManager(QSystemTrayIcon):
+    _status_signal = pyqtSignal(str, str)
+
     def __init__(self, main_app, parent=None):
         self.main_app = main_app
         self.icon_ready = QIcon(create_mic_pixmap(QColor(99, 102, 241)))      # Indigo
@@ -55,89 +59,106 @@ class SystemTrayManager(QSystemTrayIcon):
         self.setToolTip("Gemini Flow — AI Voice Dictation (Ready)")
 
         self._init_menu()
+        self._status_signal.connect(self._update_status_slot)
         self.activated.connect(self._on_tray_activated)
 
     def _init_menu(self):
         menu = QMenu()
         menu.setStyleSheet("""
             QMenu {
-                background-color: #1E293B;
-                color: #F8FAFC;
-                border: 1px solid #334155;
-                border-radius: 8px;
+                background-color: #0D111A;
+                color: #F4F5F8;
+                border: 1px solid rgba(255, 255, 255, 0.12);
+                border-radius: 10px;
                 padding: 6px;
-                font-family: 'Segoe UI', system-ui, sans-serif;
+                font-family: 'Century', 'Times New Roman', serif;
             }
             QMenu::item {
                 padding: 8px 24px 8px 12px;
-                border-radius: 4px;
+                border-radius: 6px;
             }
             QMenu::item:selected {
-                background-color: #334155;
-                color: #38BDF8;
+                background-color: rgba(99, 102, 241, 0.25);
+                color: #FFFFFF;
             }
             QMenu::separator {
                 height: 1px;
-                background: #334155;
+                background: rgba(255, 255, 255, 0.08);
                 margin: 4px 8px;
             }
         """)
 
         # Status Header Action (Disabled)
-        self.action_status = QAction("🟢 Gemini Flow: Ready", menu)
+        self.action_status = QAction(svg_icon("spark", "#34D399", 15), "Gemini Flow: Ready", menu)
         self.action_status.setEnabled(False)
         menu.addAction(self.action_status)
 
         menu.addSeparator()
 
         # Settings
-        action_settings = QAction("⚙️ Settings & Configuration", menu)
+        action_settings = QAction(svg_icon("settings", "#CBD5E1", 15), "Settings & Configuration", menu)
         action_settings.triggered.connect(self.main_app.open_settings)
         menu.addAction(action_settings)
 
         # History
-        action_history = QAction("📜 Transcription History", menu)
+        action_history = QAction(svg_icon("history", "#CBD5E1", 15), "Transcription History", menu)
         action_history.triggered.connect(self.main_app.open_history)
         menu.addAction(action_history)
 
         # Re-transcribe Last Recording
-        action_retranscribe = QAction("🎙️ Re-transcribe Last Recording", menu)
+        action_retranscribe = QAction(svg_icon("mic", "#CBD5E1", 15), "Re-transcribe Last Recording", menu)
         action_retranscribe.triggered.connect(self.main_app.retranscribe_last_recording)
         menu.addAction(action_retranscribe)
 
+        # Undo Last Auto-Learned Word / Rule
+        if hasattr(self.main_app, "undo_last_auto_learned"):
+            action_undo_learned = QAction(svg_icon("undo", "#CBD5E1", 15), "Undo Last Auto-Learned Rule", menu)
+            action_undo_learned.triggered.connect(self.main_app.undo_last_auto_learned)
+            menu.addAction(action_undo_learned)
+
         # Cost & Productivity
-        action_cost = QAction("💰 Cost & Productivity", menu)
+        action_cost = QAction(svg_icon("cost", "#CBD5E1", 15), "Cost & Productivity", menu)
         action_cost.triggered.connect(self.main_app.open_cost_dashboard)
         menu.addAction(action_cost)
 
         menu.addSeparator()
 
         # Mode quick switch
-        self.action_toggle_mode = QAction("Switch to Push-to-Talk", menu)
+        self.action_toggle_mode = QAction(svg_icon("hotkeys", "#A5B4FC", 15), "Switch to Push-to-Talk", menu)
         self.action_toggle_mode.triggered.connect(self._toggle_mode_quick)
         menu.addAction(self.action_toggle_mode)
 
         # AI Prompt Auto-Conversion quick switch
         is_prompt_on = self.main_app.config.get("auto_prompt_conversion", False)
-        self.action_toggle_prompt = QAction("✨ AI Prompt Mode (Active in IDEs)" if is_prompt_on else "🗣️ Pure Speech Mode (Active Everywhere)", menu)
+        self.action_toggle_prompt = QAction(
+            svg_icon("spark", "#818CF8", 15),
+            "AI Prompt Mode (Active in IDEs)" if is_prompt_on else "Pure Speech Mode (Active Everywhere)",
+            menu
+        )
         self.action_toggle_prompt.triggered.connect(self._toggle_prompt_mode_quick)
         menu.addAction(self.action_toggle_prompt)
 
         menu.addSeparator()
 
         # Restart
-        action_restart = QAction("🔄 Restart Gemini Flow", menu)
+        action_restart = QAction(svg_icon("refresh", "#94A3B8", 15), "Restart Gemini Flow", menu)
         action_restart.triggered.connect(self.main_app.restart_app)
         menu.addAction(action_restart)
 
         # Exit
-        action_exit = QAction("❌ Exit Gemini Flow", menu)
+        action_exit = QAction(svg_icon("close", "#FCA5A5", 15), "Exit Gemini Flow", menu)
         action_exit.triggered.connect(self.main_app.quit_app)
         menu.addAction(action_exit)
 
         self.setContextMenu(menu)
 
     def update_status(self, text: str, state: str = "ready"):
+        if QThread.currentThread() != self.thread():
+            self._status_signal.emit(text, state)
+            return
+        self._update_status_slot(text, state)
+
+    def _update_status_slot(self, text: str, state: str = "ready"):
         self.action_status.setText(f"● {text}")
         if state == "recording":
             self.setIcon(self.icon_recording)

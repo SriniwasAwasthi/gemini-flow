@@ -103,7 +103,7 @@ DEFAULT_PROMPTS = {
         "- Saying 'the budget is $500... actually $750' -> Output strictly: 'the budget is $750.' "
         "- Saying 'total budget was around â‚¹550. Oh wait, the total budget was â‚¹750.' -> Output strictly: 'the total budget was â‚¹750.' "
         "- Saying 'the budget is $500... actually $750' -> Output strictly: 'the budget is $750.' "
-        "- Saying 'the meeting is at 2 p.m. Sorry, the meeting is at 3 p.m.' -> Output strictly: 'the meeting is at 3 p.m.' "
+        "- Saying 'the meeting is at 2 p.m. Sorry, the meeting is at 3 p.m.' -> Output strictly: 'the meeting is at 3:00 PM.' "
         "- Saying 'convert this whole data under 4 seconds or no, sorry, under 3 seconds' -> Output strictly: 'convert this whole data under 3 seconds.' "
         "If a sentence or thought is repeated with additions or refinements (e.g. saying 'I just want 100% data. If I just want 100% accurate data.'), collapse the repetition into the single finalized refined thought ('I want 100% accurate data.'). Eliminate stray mic-check greetings ('hello', 'mic check') spoken during pauses.\n"
         "3. Adaptive AI Brain Structuring & Smart Point-Wise Bullet Formatting (Wispr Flow Intelligence): Intelligently detect whether the speaker is conveying continuous narrative or structured point-wise content:\n"
@@ -271,36 +271,96 @@ DEFAULT_DICTIONARY = [
 DEFAULT_SNIPPETS = [
     {
         "trigger": "my developer bio",
-        "content": "Srinivas Awasthi | AI Engineer & Systems Architect",
-        "text": "Srinivas Awasthi | AI Engineer & Systems Architect"
+        "triggers": ["my developer bio"],
+        "content": "AI Engineer & Systems Architect",
+        "text": "AI Engineer & Systems Architect"
     },
     {
         "trigger": "license header",
-        "content": "// Copyright 2026 Srinivas Awasthi. Licensed under the MIT License.",
-        "text": "// Copyright 2026 Srinivas Awasthi. Licensed under the MIT License."
+        "triggers": ["license header"],
+        "content": "// Licensed under the MIT License.",
+        "text": "// Licensed under the MIT License."
     },
     {
         "trigger": "meeting sync agenda",
+        "triggers": ["meeting sync agenda"],
         "content": "Meeting Agenda:\n1. Speech pipeline latency & streaming milestones\n2. Model benchmarks\n3. Action items",
         "text": "Meeting Agenda:\n1. Speech pipeline latency & streaming milestones\n2. Model benchmarks\n3. Action items"
     },
     {
-        "trigger": "Hey I am Sriniwas LinkedIn GitHub",
-        "content": "Hey, hello, I am Sri Srinivas Awasthi, and this is my LinkedIn: https://www.linkedin.com/in/srinivas-awasthi/, my GitHub: https://github.com/srinivas-awasthi"
-    },
-    {
-        "trigger": "Hey I am Srinivas LinkedIn GitHub Instagram",
-        "content": "Hey, hello, I am Sri Srinivas Awasthi, and this is my LinkedIn: https://www.linkedin.com/in/srinivas-awasthi/, my GitHub: https://github.com/srinivas-awasthi, and my Instagram: https://instagram.com/srinivas_awasthi"
-    },
-    {
-        "trigger": "my social links",
-        "content": "LinkedIn: https://www.linkedin.com/in/srinivas-awasthi/\nGitHub: https://github.com/srinivas-awasthi\nInstagram: https://instagram.com/srinivas_awasthi"
-    },
-    {
         "trigger": "meeting intro",
+        "triggers": ["meeting intro"],
         "content": "Hi everyone, thank you for joining today's session. Let's do a quick round of updates and discuss key milestones."
     }
 ]
+
+
+def extract_snippet_triggers(snippet: Any) -> List[str]:
+    """Extract all non-empty voice trigger phrases from a snippet entry, preserving order."""
+    if not isinstance(snippet, dict):
+        return []
+    triggers: List[str] = []
+    seen: set = set()
+
+    def _add(raw_val: Any) -> None:
+        t = str(raw_val or "").strip()
+        if t and t not in seen:
+            seen.add(t)
+            triggers.append(t)
+
+    single_trig = snippet.get("trigger")
+    if isinstance(single_trig, str):
+        _add(single_trig)
+
+    multi_trigs = snippet.get("triggers")
+    if isinstance(multi_trigs, (list, tuple)):
+        for item in multi_trigs:
+            _add(item)
+    elif isinstance(multi_trigs, str):
+        for line in multi_trigs.splitlines():
+            _add(line)
+
+    return triggers
+
+
+def merge_snippets_by_content(snippets_list: Any) -> List[Dict[str, Any]]:
+    """
+    Normalize snippet entries and consolidate any entries sharing identical expanded text
+    into a single multi-trigger snippet while retaining the exact text preview.
+    """
+    if not isinstance(snippets_list, list):
+        return []
+
+    grouped: List[Dict[str, Any]] = []
+    content_index: Dict[str, int] = {}
+
+    for raw in snippets_list:
+        if not isinstance(raw, dict):
+            continue
+        triggers = extract_snippet_triggers(raw)
+        cnt = (raw.get("content") or raw.get("text") or "").strip()
+        if not triggers or not cnt:
+            continue
+
+        if cnt in content_index:
+            existing = grouped[content_index[cnt]]
+            existing_trigs: List[str] = existing["triggers"]
+            seen = set(existing_trigs)
+            for t in triggers:
+                if t not in seen:
+                    seen.add(t)
+                    existing_trigs.append(t)
+            existing["trigger"] = existing_trigs[0]
+        else:
+            content_index[cnt] = len(grouped)
+            grouped.append({
+                "trigger": triggers[0],
+                "triggers": list(triggers),
+                "content": cnt,
+                "text": cnt,
+            })
+
+    return grouped
 
 DEFAULT_SAVED_PROMPTS = [
     {
@@ -335,7 +395,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "groq_api_key": os.environ.get("GROQ_API_KEY", ""),
     "model_name": "groq-whisper-turbo",
     "model_mode": "groq-whisper-turbo",
-    "whisper_model": "tiny.en",
+    "whisper_model": "small.en",
+    "offline_fast_cpu_profile": False,  # When True on CPU, prefer base.en over small.en for lower latency
+    "share_caret_context_with_llm": True,  # Share non-password caret text with Stage-2 verifier
+    "allow_cloud_confidence_escalation": True,  # Allow Gemini 2.5 Flash reconciliation on low-confidence online decodes
+    "ollama_model": "qwen3:1.7b",
     "active_profile": "casual",
     "hotkey": "<ctrl>+<space>",
     "hotkey_display": "Ctrl + Space",
@@ -394,7 +458,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "auto_prompt_conversion": False,  # If False, voice dictation outputs clean verbatim text everywhere
     "deepgram_api_key": os.environ.get("DEEPGRAM_API_KEY", ""),
     "asr_provider": "auto",  # "auto", "deepgram", "groq", "faster_whisper"
-    "cleanup_level": "light",  # "none", "light", "medium"
+    "cleanup_level": "auto",  # "auto", "none", "light", "medium"
     "writing_style": "auto",  # "auto", "formal", "casual", "very_casual", "excited"
     "whisper_mode": False,
     "whisper_mode_enabled": False,
@@ -416,6 +480,35 @@ DEFAULT_CONFIG: Dict[str, Any] = {
 }
 
 
+def _resolve_startup_command() -> Optional[str]:
+    """Builds the Windows Run command using the best available launcher or Python runtime."""
+    app_dir = Path(__file__).parent.parent.resolve()
+
+    # 1. Prefer compiled native launcher (.exe) if present
+    for exe_name in ("Gemini Flow.exe", "Gemini_Flow.exe"):
+        exe_path = app_dir / exe_name
+        if exe_path.exists():
+            return f'"{exe_path}" --startup'
+
+    # 2. Fall back to Python script entrypoint (.py) with silent pythonw.exe
+    script_path = next(
+        (p for p in (app_dir / "main_standalone.py", app_dir / "main.py") if p.exists()),
+        None,
+    )
+    if not script_path:
+        return None
+
+    py_candidates = [
+        app_dir / "runtime" / "pythonw.exe",
+        app_dir / ".venv" / "Scripts" / "pythonw.exe",
+        app_dir / "venv" / "Scripts" / "pythonw.exe",
+        Path(sys.executable).parent / "pythonw.exe",
+        Path(sys.executable),
+    ]
+    py_bin = next((p for p in py_candidates if p.exists()), Path(sys.executable))
+    return f'"{py_bin}" "{script_path}" --startup'
+
+
 def setup_windows_startup(enable: bool) -> bool:
     """
     Configures Gemini Flow to start automatically with Windows cleanly via HKCU Run.
@@ -423,23 +516,17 @@ def setup_windows_startup(enable: bool) -> bool:
     """
     import winreg
     key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
-    app_dir = Path(__file__).parent.parent.resolve()
-    script_path = app_dir / "main_standalone.py"
-    exe_path = app_dir / "Gemini Flow.exe"
-
-    pythonw_path = Path(sys.executable).parent / "pythonw.exe"
-    py_bin = pythonw_path if pythonw_path.exists() else sys.executable
-    
-    # Prefer executing Gemini Flow.exe launcher if present, or pythonw.exe
-    if exe_path.exists():
-        cmd = f'"{exe_path}" --startup'
-    else:
-        cmd = f'"{py_bin}" "{script_path}" --startup'
+    cmd = _resolve_startup_command()
 
     # 1. Windows Run Registry Key (HKCU) - The clean standard for Windows
+    reg_ok = False
+    perm_blocked = False
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
             if enable:
+                if not cmd:
+                    logger.error("Cannot enable Windows startup: no valid launcher or script found.")
+                    return False
                 winreg.SetValueEx(key, "GeminiFlow", 0, winreg.REG_SZ, cmd)
                 logger.info(f"Registered Windows startup registry: {cmd}")
             else:
@@ -448,10 +535,14 @@ def setup_windows_startup(enable: bool) -> bool:
                     logger.info("Removed Windows startup registry entry.")
                 except FileNotFoundError:
                     pass
+        reg_ok = True
+    except PermissionError as pe:
+        perm_blocked = True
+        logger.debug(f"Registry startup write restricted ({pe}); trying Startup folder fallback.")
     except Exception as e:
         logger.error(f"Failed to update Windows startup registry: {e}")
 
-    # 2. Windows Startup Folder (shell:startup) - Clean up any legacy VBS file to avoid duplicate launch race condition
+    # 2. Windows Startup Folder (shell:startup) - Clean up legacy VBS; use .lnk fallback only if Run key blocked
     try:
         startup_dir = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
         if startup_dir.exists():
@@ -459,10 +550,29 @@ def setup_windows_startup(enable: bool) -> bool:
             if vbs_file.exists():
                 vbs_file.unlink()
                 logger.info(f"Cleaned up duplicate legacy startup script: {vbs_file}")
+            lnk_file = startup_dir / "Gemini Flow.lnk"
+            if not enable or reg_ok:
+                if lnk_file.exists():
+                    lnk_file.unlink()
+            elif enable and perm_blocked:
+                try:
+                    import shlex
+                    import win32com.client
+                    parts = shlex.split(cmd or "", posix=False)
+                    if parts:
+                        shell = win32com.client.Dispatch("WScript.Shell")
+                        sc = shell.CreateShortcut(str(lnk_file))
+                        sc.TargetPath = parts[0].strip('"')
+                        sc.Arguments = " ".join(parts[1:])
+                        sc.WorkingDirectory = str(Path(__file__).parent.parent.resolve())
+                        sc.Save()
+                        reg_ok = True
+                except Exception:
+                    pass
     except Exception as e:
         logger.debug(f"Startup folder cleanup note: {e}")
 
-    return True
+    return reg_ok or perm_blocked
 
 
 def ensure_desktop_shortcuts() -> None:
@@ -526,12 +636,30 @@ def ensure_desktop_shortcuts() -> None:
 
 
 def is_windows_startup_enabled() -> bool:
-    """Checks if Gemini Flow is currently configured in Windows Run key."""
+    """Checks if Gemini Flow is configured in Windows Run key with an existing target executable/script."""
+    import shlex
     import winreg
     key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_READ) as key:
-            winreg.QueryValueEx(key, "GeminiFlow")
+            val, _ = winreg.QueryValueEx(key, "GeminiFlow")
+            val_str = str(val or "").strip()
+            if not val_str:
+                return False
+            try:
+                parts = shlex.split(val_str, posix=False)
+            except Exception:
+                parts = val_str.split()
+            if not parts:
+                return False
+            target_bin = parts[0].strip('"').strip("'")
+            if not Path(target_bin).exists():
+                return False
+            # If launching Python with a script argument, verify the script also exists
+            if len(parts) >= 2 and not parts[1].startswith("-"):
+                target_script = parts[1].strip('"').strip("'")
+                if target_script.lower().endswith(".py") and not Path(target_script).exists():
+                    return False
             return True
     except Exception:
         return False
@@ -622,6 +750,16 @@ class ConfigManager:
                     needs_save = True
                 if not self.config.get("model_mode") or self.config.get("model_mode") in ("auto", "gemini-3.5-transcribe"):
                     self.config["model_mode"] = "gemini-2.5-flash"
+                    needs_save = True
+                if self.config.get("model_name") == "ollama-qwen2.5":
+                    self.config["model_name"] = "ollama-qwen3"
+                    needs_save = True
+                if self.config.get("model_mode") == "ollama-qwen2.5":
+                    self.config["model_mode"] = "ollama-qwen3"
+                    needs_save = True
+                curr_ol_model = str(self.config.get("ollama_model", "") or "").strip()
+                if not curr_ol_model or "qwen2.5" in curr_ol_model.lower():
+                    self.config["ollama_model"] = "qwen3:1.7b"
                     needs_save = True
                 if "active_profile" not in self.config or not self.config.get("active_profile"):
                     self.config["active_profile"] = "coding"
@@ -827,10 +965,10 @@ class ConfigManager:
         self.save_config()
 
     def get_cleanup_level(self) -> str:
-        return self.config.get("cleanup_level", "light")
+        return self.config.get("cleanup_level", "auto")
 
     def set_cleanup_level(self, level: str) -> None:
-        if level in ("none", "light", "medium"):
+        if level in ("auto", "none", "light", "medium"):
             self.config["cleanup_level"] = level
             self.save_config()
 
@@ -862,6 +1000,7 @@ class ConfigManager:
 
     def set(self, key: str, value: Any, save: bool = True) -> None:
         with self._lock:
+            self._explicit_keys.add(key)
             self.config[key] = value
             if save:
                 self.save_config()
@@ -870,29 +1009,54 @@ class ConfigManager:
         """Applies multiple configuration updates in memory and saves atomically once to disk."""
         with self._lock:
             for k, v in updates.items():
+                self._explicit_keys.add(k)
                 self.config[k] = v
             self.save_config()
 
-    def get_dictionary(self) -> List[Dict[str, str]]:
+    def get_dictionary(self, app_scope: Optional[str] = None) -> List[Dict[str, str]]:
         with self._lock:
-            d1 = self.config.get("dictionary") or []
-            d2 = self.config.get("custom_dictionary") or []
-            if not d1 and not d2:
-                return [dict(e) for e in DEFAULT_DICTIONARY]
+            d1 = self.config.get("dictionary")
+            d2 = self.config.get("custom_dictionary")
+            d1_list = d1 if isinstance(d1, list) else []
+            d2_list = d2 if isinstance(d2, list) else []
+            explicit_empty = (
+                ("dictionary" in self._explicit_keys or "custom_dictionary" in self._explicit_keys)
+                and not d1_list
+                and not d2_list
+            )
+            if explicit_empty:
+                return []
+            if not d1_list and not d2_list:
+                base = [dict(e) for e in DEFAULT_DICTIONARY]
+            else:
+                base = []
+                seen = set()
+                for entry in list(d1_list) + list(d2_list):
+                    if isinstance(entry, dict):
+                        sp = entry.get("spoken", "").strip()
+                        rep = entry.get("replacement", "").strip()
+                        if sp and rep and sp.lower() not in seen:
+                            item: Dict[str, Any] = {"spoken": sp, "replacement": rep}
+                            sc = str(entry.get("app_scope", "global") or "global").strip().lower()
+                            if sc and sc != "global":
+                                item["app_scope"] = sc
+                            if entry.get("auto_learned"):
+                                item["auto_learned"] = True
+                            base.append(item)
+                            seen.add(sp.lower())
 
-            merged: List[Dict[str, str]] = []
-            seen = set()
-            for entry in list(d1) + list(d2):
-                if isinstance(entry, dict):
-                    sp = entry.get("spoken", "").strip()
-                    rep = entry.get("replacement", "").strip()
-                    if sp and rep and sp.lower() not in seen:
-                        merged.append({"spoken": sp, "replacement": rep})
-                        seen.add(sp.lower())
-            return merged
+            if app_scope:
+                norm_target = str(app_scope).strip().lower()
+                if norm_target != "global":
+                    return [
+                        e for e in base
+                        if str(e.get("app_scope", "global") or "global").strip().lower() in ("global", norm_target)
+                    ]
+            return base
 
     def set_dictionary(self, dictionary_list: List[Dict[str, str]]) -> None:
         with self._lock:
+            self._explicit_keys.add("dictionary")
             cleaned = [dict(e) for e in (dictionary_list or []) if isinstance(e, dict)]
             self.config["dictionary"] = cleaned
             # Keep custom_dictionary coherent so deleted/edited entries do not linger
@@ -911,22 +1075,42 @@ class ConfigManager:
                 self.config["custom_dictionary"] = updated_custom
             self.save_config()
 
-    def add_dictionary_pair(self, spoken: str, replacement: str) -> None:
+    def add_dictionary_pair(
+        self,
+        spoken: str,
+        replacement: str,
+        app_scope: str = "global",
+        auto_learned: bool = False,
+    ) -> None:
         """Adds or updates a spoken/replacement phonetic entry in the custom dictionary."""
         sp_clean = (spoken or "").strip()
         rep_clean = (replacement or "").strip()
         if not sp_clean or not rep_clean:
             return
+        norm_scope = str(app_scope or "global").strip().lower()
+        if norm_scope not in ("global", "code", "prose"):
+            norm_scope = "global"
         with self._lock:
             d = list(self.get_dictionary())
             updated = False
             for entry in d:
                 if entry.get("spoken", "").strip().lower() == sp_clean.lower():
                     entry["replacement"] = rep_clean
+                    if norm_scope != "global":
+                        entry["app_scope"] = norm_scope
+                    elif "app_scope" in entry:
+                        entry.pop("app_scope", None)
+                    if auto_learned:
+                        entry["auto_learned"] = True
                     updated = True
                     break
             if not updated:
-                d.append({"spoken": sp_clean, "replacement": rep_clean})
+                new_item: Dict[str, Any] = {"spoken": sp_clean, "replacement": rep_clean}
+                if norm_scope != "global":
+                    new_item["app_scope"] = norm_scope
+                if auto_learned:
+                    new_item["auto_learned"] = True
+                d.append(new_item)
             self.set_dictionary(d)
 
     def remove_dictionary_pair(self, spoken: str, replacement: Optional[str] = None) -> bool:
@@ -958,32 +1142,45 @@ class ConfigManager:
                 self.set_dictionary(new_d)
             return removed
 
-    def get_snippets(self) -> List[Dict[str, str]]:
+    def get_snippets(self) -> List[Dict[str, Any]]:
         configured = self.config.get("snippets")
         if configured is None:
             configured = []
-        # Merge configured snippets with DEFAULT_SNIPPETS so default triggers (license, agenda, bio) are always accessible
+        deleted_defaults = {
+            str(t).strip().lower()
+            for t in (self.config.get("deleted_default_snippets") or [])
+            if str(t).strip()
+        }
+        # Merge configured snippets with non-deleted DEFAULT_SNIPPETS so built-in triggers remain accessible
+        # unless the user explicitly deleted them in Settings.
         combined_raw = list(configured)
-        existing_trigs = {s.get("trigger", "").strip().lower() for s in combined_raw if isinstance(s, dict)}
+        existing_trigs = {
+            t.lower()
+            for s in combined_raw
+            if isinstance(s, dict)
+            for t in extract_snippet_triggers(s)
+        }
         for ds in DEFAULT_SNIPPETS:
-            if ds.get("trigger", "").strip().lower() not in existing_trigs:
+            ds_trig = ds.get("trigger", "").strip().lower()
+            if ds_trig not in existing_trigs and ds_trig not in deleted_defaults:
                 combined_raw.append(ds)
 
-        normalized: List[Dict[str, str]] = []
-        for s in combined_raw:
-            if isinstance(s, dict):
-                trig = s.get("trigger", "").strip()
-                cnt = s.get("content") or s.get("text") or ""
-                if trig and cnt:
-                    normalized.append({
-                        "trigger": trig,
-                        "content": cnt.strip(),
-                        "text": cnt.strip(),
-                    })
-        return normalized
+        return merge_snippets_by_content(combined_raw)
 
-    def set_snippets(self, snippets_list: List[Dict[str, str]]) -> None:
-        self.config["snippets"] = snippets_list
+    def set_snippets(self, snippets_list: List[Dict[str, Any]]) -> None:
+        normalized = merge_snippets_by_content(snippets_list or [])
+        self.config["snippets"] = normalized
+        active_trigs = {
+            t.lower()
+            for s in normalized
+            for t in extract_snippet_triggers(s)
+        }
+        deleted_defaults = [
+            ds.get("trigger", "").strip().lower()
+            for ds in DEFAULT_SNIPPETS
+            if ds.get("trigger", "").strip().lower() not in active_trigs
+        ]
+        self.config["deleted_default_snippets"] = deleted_defaults
         self.save_config()
 
     def get_voice_hotkey_history(self) -> List[Dict[str, str]]:
@@ -1380,7 +1577,8 @@ class ConfigManager:
     def add_history_entry(self, text: str, duration_sec: float, mode: str,
                           app_name: str = "General", model: str = "",
                           title: str = "", is_pinned: bool = False, is_favorite: bool = False,
-                          raw_text: str = "", prompt: str = "", audio_path: str = "") -> str:
+                          raw_text: str = "", prompt: str = "", audio_path: str = "",
+                          uncertain_spans: Optional[List[str]] = None) -> str:
         if not text.strip():
             return ""
         import datetime
@@ -1402,7 +1600,8 @@ class ConfigManager:
             "api_key_tag": (self.get_api_key() or "")[-8:] if len(self.get_api_key() or "") >= 8 else "default",
             "is_pinned": bool(is_pinned),
             "is_favorite": bool(is_favorite),
-            "audio_path": str(audio_path or "")
+            "audio_path": str(audio_path or ""),
+            "uncertain_spans": [str(u) for u in (uncertain_spans or []) if str(u).strip()],
         }
         history.insert(0, entry)
         limit = self.config.get("history_limit", 5000)

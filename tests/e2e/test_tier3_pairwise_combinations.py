@@ -504,7 +504,7 @@ class TestTier3PairwiseCombinations(IsolatedE2ETestCase):
         """Pair 39: Ollama offline -> faster-whisper + full pipeline without double corruption."""
         wav_bytes = (SYNTHETIC_AUDIO_DIR / "clip_5s.wav").read_bytes()
         cfg = self.workspace.create_config({
-            "model_name": "ollama-qwen2.5",
+            "model_name": "ollama-qwen3",
             "whisper_model": "tiny.en",
             "dictionary": [{"spoken": "windows", "replacement": "Windows-Ollama"}],
         })
@@ -587,7 +587,8 @@ class TestTier3PairwiseCombinations(IsolatedE2ETestCase):
         from app.intelligence.vision_engine import VisionEngine
         cfg = self.workspace.create_config({"vision_guided_enabled": True})
         harness = HeadlessGeminiFlowHarness(cfg)
-        with unittest.mock.patch.object(CaretContextReader, "get_context", return_value=CaretContext(is_password=True, focused_hwnd=42)):
+        with unittest.mock.patch.object(CaretContextReader, "is_password_field", return_value=True), \
+             unittest.mock.patch.object(CaretContextReader, "get_context", return_value=CaretContext(is_password=True, focused_hwnd=42)):
             with unittest.mock.patch.object(VisionEngine, "capture_active_screen") as mock_cap:
                 harness.app.on_start_speech()
         mock_cap.assert_not_called()

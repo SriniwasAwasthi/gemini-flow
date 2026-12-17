@@ -186,6 +186,46 @@ APP_REGISTRY: Dict[str, Dict[str, Any]] = {
         "vocabulary_priorities": ["Technical", "Programming"],
         "icon": "⚡"
     },
+    "powershell": {
+        "canonical_name": "PowerShell",
+        "category": "dev",
+        "profile_id": "coding",
+        "preferred_model": "gemini-2.5-flash",
+        "tone_directive": "Direct PowerShell and CLI command style. Preserve flags, cmdlets, and paths verbatim.",
+        "formatting_directive": "Format PowerShell cmdlets, flags, and file paths cleanly without trailing periods.",
+        "vocabulary_priorities": ["Technical", "Programming"],
+        "icon": "⚡"
+    },
+    "google docs": {
+        "canonical_name": "Google Docs",
+        "category": "writing",
+        "profile_id": "professional",
+        "preferred_model": "gemini-2.5-flash",
+        "tone_directive": "Articulate, well-structured document prose.",
+        "formatting_directive": "Clean paragraphs, structured headings, and clear bulleted lists.",
+        "vocabulary_priorities": ["Business", "Academic", "Personal"],
+        "icon": "📄"
+    },
+    "microsoft teams": {
+        "canonical_name": "Microsoft Teams",
+        "category": "communication",
+        "profile_id": "professional",
+        "preferred_model": "gemini-2.5-flash",
+        "tone_directive": "Collaborative, concise workplace chat.",
+        "formatting_directive": "Crisp conversational messaging with clean punctuation.",
+        "vocabulary_priorities": ["Project", "Technical"],
+        "icon": "💬"
+    },
+    "obsidian": {
+        "canonical_name": "Obsidian",
+        "category": "writing",
+        "profile_id": "professional",
+        "preferred_model": "gemini-2.5-flash",
+        "tone_directive": "Structured markdown knowledge-base notes.",
+        "formatting_directive": "Markdown paragraphs, lists, and clean headings.",
+        "vocabulary_priorities": ["Project", "Technical"],
+        "icon": "📝"
+    },
 
     # 2. Email Clients & Professional Correspondence
     "gmail": {
@@ -493,6 +533,22 @@ class AppIntelligenceManager:
                 ide_project=ide_info["project"]
             )
 
+        # 3b. PowerShell / Windows Terminal / Command Prompt
+        if any(k in app_clean or k in title_clean for k in ("powershell", "pwsh", "windowsterminal", "windows terminal", "command prompt", "cmd.exe")):
+            cfg = self.registry["powershell"]
+            disp = "PowerShell" if ("powershell" in app_clean or "powershell" in title_clean or "pwsh" in app_clean) else "Terminal"
+            return AppContext(
+                app_name=disp,
+                category="dev",
+                preferred_model=cfg["preferred_model"],
+                tone_directive=cfg["tone_directive"],
+                formatting_directive=cfg["formatting_directive"],
+                profile_id=cfg.get("profile_id", "coding"),
+                vocabulary_priorities=cfg["vocabulary_priorities"],
+                icon="⚡",
+                is_prompt_interface=False,
+            )
+
         # 4. VS Code & Modern Code Editors
         if (
             "vs code" in app_clean
@@ -567,11 +623,11 @@ class AppIntelligenceManager:
                 is_prompt_interface=False
             )
 
-        # 7. Check Gmail in browser
-        if "gmail" in title_clean or "mail" in title_clean:
-            cfg = self.registry["gmail"]
+        # 7. Check Gmail / Google Docs / Teams / Outlook in browser or desktop
+        if "google docs" in title_clean or "- docs" in title_clean:
+            cfg = self.registry["google docs"]
             return AppContext(
-                app_name="Gmail",
+                app_name="Google Docs",
                 category=cfg["category"],
                 preferred_model=cfg["preferred_model"],
                 tone_directive=cfg["tone_directive"],
@@ -582,7 +638,50 @@ class AppIntelligenceManager:
                 is_prompt_interface=False
             )
 
-        # 8. Check registry match
+        if "microsoft teams" in title_clean or "ms-teams" in app_clean or "teams.exe" in app_clean:
+            cfg = self.registry["microsoft teams"]
+            return AppContext(
+                app_name="Microsoft Teams",
+                category=cfg["category"],
+                preferred_model=cfg["preferred_model"],
+                tone_directive=cfg["tone_directive"],
+                formatting_directive=cfg["formatting_directive"],
+                profile_id=cfg.get("profile_id", "professional"),
+                vocabulary_priorities=cfg["vocabulary_priorities"],
+                icon=cfg["icon"],
+                is_prompt_interface=False
+            )
+
+        if "winword" in app_clean or "microsoft word" in title_clean or title_clean.endswith(" - word"):
+            cfg = self.registry.get("microsoft word", self.registry["google docs"])
+            return AppContext(
+                app_name="Microsoft Word",
+                category=cfg["category"],
+                preferred_model=cfg["preferred_model"],
+                tone_directive=cfg["tone_directive"],
+                formatting_directive=cfg["formatting_directive"],
+                profile_id=cfg.get("profile_id", "professional"),
+                vocabulary_priorities=cfg["vocabulary_priorities"],
+                icon=cfg["icon"],
+                is_prompt_interface=False
+            )
+
+        if "gmail" in title_clean or "mail" in title_clean or "outlook" in title_clean or "outlook" in app_clean:
+            is_outlook = ("outlook" in title_clean or "outlook" in app_clean)
+            cfg = self.registry["microsoft outlook" if is_outlook else "gmail"]
+            return AppContext(
+                app_name="Microsoft Outlook" if is_outlook else "Gmail",
+                category=cfg["category"],
+                preferred_model=cfg["preferred_model"],
+                tone_directive=cfg["tone_directive"],
+                formatting_directive=cfg["formatting_directive"],
+                profile_id=cfg.get("profile_id", "professional"),
+                vocabulary_priorities=cfg["vocabulary_priorities"],
+                icon=cfg["icon"],
+                is_prompt_interface=False
+            )
+
+        # 8. Check registry match (process name first, then browser window title for web apps)
         for key, cfg in self.registry.items():
             if key in app_clean or app_clean in key:
                 return AppContext(
@@ -599,6 +698,24 @@ class AppIntelligenceManager:
                     ide_ext=ide_info["ext"],
                     ide_project=ide_info["project"]
                 )
+
+        if title_clean:
+            for key, cfg in self.registry.items():
+                if len(key) >= 4 and key != "general" and key in title_clean:
+                    return AppContext(
+                        app_name=cfg["canonical_name"],
+                        category=cfg["category"],
+                        preferred_model=cfg["preferred_model"],
+                        tone_directive=cfg["tone_directive"],
+                        formatting_directive=cfg["formatting_directive"],
+                        profile_id=cfg.get("profile_id", "coding"),
+                        vocabulary_priorities=cfg["vocabulary_priorities"],
+                        icon=cfg["icon"],
+                        is_prompt_interface=cfg.get("is_prompt_interface", False),
+                        ide_file=ide_info["file"],
+                        ide_ext=ide_info["ext"],
+                        ide_project=ide_info["project"]
+                    )
 
         # Fallback General Context
         return AppContext(
@@ -662,6 +779,153 @@ class AppIntelligenceManager:
 
         mgr = cls()
         return mgr.resolve_context(raw_app_name, window_title)
+
+
+class AutoCleanupRouter:
+    """
+    Zero-config adaptive algorithm that automatically selects (cleanup_level, writing_style)
+    on every dictation from active app context, utterance complexity, code syntax, and list cues.
+    """
+
+    _VERBATIM_PREFIX_RE = None
+    _POLISH_PREFIX_RE = None
+    _CODE_SYNTAX_RE = None
+    _LIST_CUE_RE = None
+
+    @classmethod
+    def _ensure_patterns(cls):
+        if cls._VERBATIM_PREFIX_RE is not None:
+            return
+        import re
+        cls._VERBATIM_PREFIX_RE = re.compile(
+            r'^\s*(?:exact\s+words|verbatim)\s*[:,.\-]\s*(.+)$',
+            re.IGNORECASE | re.DOTALL,
+        )
+        cls._POLISH_PREFIX_RE = re.compile(
+            r'^\s*(?:polish\s+this|executive\s+polish)\s*[:,.\-]\s*(.+)$',
+            re.IGNORECASE | re.DOTALL,
+        )
+        cls._CODE_SYNTAX_RE = re.compile(
+            r'(?:'
+            r'\b[a-z]+[A-Z][a-zA-Z0-9]*\b'                  # camelCase
+            r'|\b[a-z]+_[a-z0-9_]+\b'                       # snake_case
+            r'|[A-Za-z]:\\(?:[\w.\-]+\\)*[\w.\-]+'          # Windows path
+            r'|(?:[\w\-]+/)+[\w\-]+\.(?:py|ts|tsx|js|jsx|json|yaml|yml|ps1|sh|md|sql|cpp|rs|go|toml|env)\b'
+            r'|\b[\w\-]+\.(?:py|ts|tsx|js|jsx|json|yaml|yml|ps1|sh|sql|cpp|rs|go|toml)\b'
+            r'|https?://\S+'
+            r'|\blocalhost:\d+\b'
+            r'|(?:^|\s)--[a-zA-Z0-9\-]+'                    # CLI flags
+            r'|\b(?:def|import|SELECT|FROM|WHERE)\s+[a-zA-Z_]'
+            r')'
+        )
+        cls._LIST_CUE_RE = re.compile(
+            r'\b(?:firstly|secondly|thirdly|first\s+is|second\s+is|pros\s+and\s+cons|'
+            r'advantages|disadvantages|key\s+points|action\s+items|next\s+steps|'
+            r'bullet\s+point|numbered\s+list)\b',
+            re.IGNORECASE,
+        )
+
+    @classmethod
+    def decide(
+        cls,
+        text: str,
+        app_context: Optional[AppContext] = None,
+        app_name: str = "",
+        app_category: str = "",
+        configured_cleanup: str = "auto",
+        configured_style: str = "auto",
+    ):
+        """Returns (cleanup_level, writing_style, adjusted_text, reason)."""
+        cls._ensure_patterns()
+        raw = text or ""
+        cfg_c = (configured_cleanup or "auto").strip().lower()
+        cfg_s = (configured_style or "auto").strip().lower()
+
+        cat = (app_category or (getattr(app_context, "category", "") if app_context else "") or "").strip().lower()
+        name = (app_name or (getattr(app_context, "app_name", "") if app_context else "") or "").strip().lower()
+
+        is_dev = (
+            cat in ("dev", "code", "ide", "terminal", "developer")
+            or any(k in name for k in (
+                "vscode", "vs code", "visual studio", "cursor", "windsurf",
+                "antigravity", "zed", "cline", "continue", "sublime",
+                "pycharm", "intellij", "xcode", "android studio",
+                "terminal", "powershell", "pwsh", "cmd", "wt.exe", "windowsterminal",
+                "command prompt", "git bash", "wsl", "iterm", "warp", "codex", "claude code",
+            ))
+        )
+        is_chat = cat in ("communication", "messaging", "chat") or any(
+            k in name for k in ("whatsapp", "slack", "discord", "teams", "telegram", "messages", "messenger")
+        )
+        is_email_or_doc = cat in ("email", "writing", "docs", "notes") or any(
+            k in name for k in ("gmail", "outlook", "mail", "docs", "google docs", "word", "notion", "obsidian", "linkedin")
+        )
+
+        # Resolve adaptive writing style first
+        if cfg_s in ("formal", "casual", "very_casual", "excited", "code"):
+            resolved_style = cfg_s
+        elif is_dev:
+            resolved_style = "code"
+        elif is_chat:
+            resolved_style = "excited" if raw.rstrip().endswith("!") else "casual"
+        elif is_email_or_doc:
+            resolved_style = "formal"
+        elif raw.rstrip().endswith("!"):
+            resolved_style = "excited"
+        else:
+            resolved_style = "auto"
+
+        # Respect explicit non-auto cleanup_level (preserves test & API caller overrides)
+        if cfg_c in ("none", "light", "medium"):
+            return cfg_c, resolved_style, raw, f"explicit_{cfg_c}"
+
+        # 1. Optional spoken intent override
+        m_verb = cls._VERBATIM_PREFIX_RE.match(raw)
+        if m_verb and m_verb.group(1).strip():
+            return "none", resolved_style, m_verb.group(1).strip(), "spoken_verbatim_override"
+
+        m_pol = cls._POLISH_PREFIX_RE.match(raw)
+        if m_pol and m_pol.group(1).strip():
+            return "medium", "formal", m_pol.group(1).strip(), "spoken_polish_override"
+
+        # 2. Developer / Code / Terminal context or pure code/CLI/URL command:
+        #    When explicit code/CLI syntax appears in a dev app or as a standalone code snippet,
+        #    keep 'none' so identifiers stay untouched; in longer prose emails/docs mentioning a filename/URL,
+        #    retain prose grammar cleanup while shielding URLs and identifiers downstream.
+        if raw and cls._CODE_SYNTAX_RE.search(raw):
+            word_n = len(raw.strip().split())
+            is_standalone_code = (
+                is_dev
+                or word_n <= 6
+                or raw.lstrip().startswith(("http://", "https://", "--", "def ", "import ", "SELECT ", "FROM "))
+            )
+            if is_standalone_code:
+                return "none", resolved_style if cfg_s != "auto" else "code", raw, "code_syntax_detected"
+        if is_dev:
+            return "light", resolved_style if cfg_s != "auto" else "code", raw, "dev_app_context"
+
+        words = raw.strip().split()
+        word_count = len(words)
+        has_list_cue = bool(raw and cls._LIST_CUE_RE.search(raw))
+        sentence_breaks = raw.count(". ") + raw.count("! ") + raw.count("? ")
+
+        # 3. Messaging / Short Chat -> light + casual (or medium for long structured messages)
+        if is_chat:
+            if word_count >= 35 or has_list_cue:
+                return "medium", resolved_style, raw, "long_chat_structured"
+            return "light", resolved_style, raw, "messaging_light_casual"
+
+        # 4. Email / Documents -> medium + formal (or light for ultra-short <4 word acks)
+        if is_email_or_doc:
+            if word_count < 4 and not has_list_cue:
+                return "light", resolved_style, raw, "short_doc_light"
+            return "medium", resolved_style, raw, "email_docs_executive_polish"
+
+        # 5. General / Browser / AI Chat -> complexity & structure driven
+        if word_count >= 25 or sentence_breaks >= 2 or has_list_cue:
+            return "medium", resolved_style if cfg_s != "auto" else "formal", raw, "complex_monologue_medium"
+
+        return "light", resolved_style, raw, "default_light_grammar"
 
 
 AppIntelligenceEngine = AppIntelligenceManager

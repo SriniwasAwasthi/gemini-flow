@@ -390,9 +390,22 @@ class CumulativeContextReconciler:
             self._reconcile_ordered_records_locked()
             return self.cumulative_text
 
+    _PAST_ANCHOR_RE = re.compile(
+        r'\b(?:yesterday|last\s+(?:night|week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|earlier|ago|previously)\b',
+        re.IGNORECASE,
+    )
     _PAST_CONTEXT_RE = re.compile(
-        r'\b(?:yesterday|last\s+(?:night|week|month|year)|earlier|ago|started|migrated|deployed|wrote|built|created|updated|tested|worked|went|was|were|had|fixed|pushed|merged|ran|sent)\b',
-        re.IGNORECASE
+        r'\b(?:yesterday|last\s+(?:night|week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|earlier|ago|previously|'
+        r'started|migrated|deployed|wrote|built|created|updated|tested|worked|went|was|were|had|fixed|pushed|merged|ran|sent|finished|completed|checked|verified|resolved)\b',
+        re.IGNORECASE,
+    )
+    _PRESENT_FUTURE_SHIFT_RE = re.compile(
+        r'\b(?:today|now|currently|right\s+now|at\s+the\s+moment|tomorrow|tonight|next\s+(?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|soon|later|from\s+now\s+on|will|won\'?t|going\s+to|shall|can|should|would|must)\b',
+        re.IGNORECASE,
+    )
+    _FUTURE_ANCHOR_RE = re.compile(
+        r'\b(?:tomorrow|tonight|next\s+(?:week|month|year)|soon|will|going\s+to|won\'?t)\b',
+        re.IGNORECASE,
     )
     _COORD_PAST_MAP = {
         "write": "wrote", "run": "ran", "build": "built", "send": "sent",
@@ -401,43 +414,140 @@ class CumulativeContextReconciler:
         "create": "created", "check": "checked", "push": "pushed", "merge": "merged",
         "start": "started", "migrate": "migrated", "commit": "committed", "review": "reviewed",
     }
+    _SEAM_TENSE_TABLES: Optional[Dict[str, Any]] = None
     _PLURAL_NOUNS = (
         "endpoint", "test", "issue", "bug", "error", "service", "file",
         "chunk", "model", "user", "feature", "problem", "point", "api", "route"
     )
 
+    @classmethod
+    def _get_seam_tense_tables(cls) -> Dict[str, Any]:
+        if cls._SEAM_TENSE_TABLES is not None:
+            return cls._SEAM_TENSE_TABLES
+
+        present_to_past: Dict[str, str] = dict(cls._COORD_PAST_MAP)
+        past_to_base: Dict[str, str] = {v: k for k, v in cls._COORD_PAST_MAP.items()}
+        try:
+            from app.intelligence.ai_polish_brain import AIPolishBrain
+            for base, (v3sg, past, _pp, _ger) in AIPolishBrain._VERB_FORMS.items():
+                if base in ("be", "do", "have", "read", "put", "set", "cut", "hit", "let"):
+                    continue
+                present_to_past[base] = past
+                if v3sg != base:
+                    present_to_past[v3sg] = past
+                if past != base:
+                    past_to_base[past] = base
+        except Exception:
+            pass
+
+        cls._SEAM_TENSE_TABLES = {
+            "present_to_past": present_to_past,
+            "past_to_base": past_to_base,
+            "present_pat": "|".join(sorted(present_to_past.keys(), key=len, reverse=True)),
+            "past_pat": "|".join(sorted(past_to_base.keys(), key=len, reverse=True)),
+        }
+        return cls._SEAM_TENSE_TABLES
+
     def _align_context_tense_and_plurals(self, prev_text: str, curr_text: str) -> str:
         """
         Aligns incoming chunk k against cumulative Chunks 1..(k-1) for:
-        - Coordinated past-tense verb agreement when continuing a past-tense clause
+        - Coordinated & subject-seam verb tense agreement across chunk boundaries
+        - Explicit time-anchor shift preservation ('yesterday ... today ... tomorrow ...')
         - Plural noun agreement after plural quantifiers ('all the', 'many', 'several', etc.)
         """
         if not curr_text or not prev_text:
             return curr_text
 
         aligned = curr_text
+        tables = self._get_seam_tense_tables()
+        present_to_past = tables["present_to_past"]
+        past_to_base = tables["past_to_base"]
 
-        # 1. Past-tense coordination alignment across chunk boundaries
-        # Check trailing ~30 words of prev_text for active past-tense context
-        prev_tail = " ".join(prev_text.split()[-30:])
+        # Inspect only the active final sentence / trailing 30 words of prev_text
+        prev_sents = [s.strip() for s in re.split(r'(?<=[.!?])\s+', prev_text.strip()) if s.strip()]
+        active_prev = prev_sents[-1] if prev_sents else prev_text
+        prev_tail = " ".join(active_prev.split()[-30:])
+        prev_is_open = not prev_text.rstrip().endswith((".", "!", "?"))
+        has_explicit_past_anchor = bool(self._PAST_ANCHOR_RE.search(prev_tail))
         is_past_ctx = bool(self._PAST_CONTEXT_RE.search(prev_tail))
-        # Ensure prev_tail didn't already switch to explicit future/present-only markers
-        has_future_switch = bool(re.search(r'\b(?:tomorrow|will|going\s+to|next\s+week)\b', prev_tail, re.IGNORECASE))
-        if is_past_ctx and not has_future_switch:
-            verbs_pat = "|".join(self._COORD_PAST_MAP.keys())
-            # Match ", and <verb>" or "^and <verb>" or "then <verb>" (never after "to", "will", "would", "can", "did")
-            coord_re = re.compile(
-                rf'(?:(?<=^)|(?<=\s))(and|then)\s+({verbs_pat})\b(?!\s+(?:to|ing))',
-                re.IGNORECASE
-            )
-            def _replace_verb(m: re.Match) -> str:
-                conj = m.group(1)
-                v = m.group(2)
-                past = self._COORD_PAST_MAP.get(v.lower(), v)
-                if v[0].isupper():
-                    past = past[0].upper() + past[1:]
-                return f"{conj} {past}"
-            aligned = coord_re.sub(_replace_verb, aligned)
+        has_future_switch = bool(self._FUTURE_ANCHOR_RE.search(prev_tail))
+        has_present_anchor = bool(re.search(r'\b(?:today|now|currently|right\s+now)\b', prev_tail, re.IGNORECASE))
+
+        # Only align the leading clause/prefix BEFORE any explicit time-anchor shift in curr_text
+        shift_m = self._PRESENT_FUTURE_SHIFT_RE.search(aligned)
+        past_shift_m = self._PAST_ANCHOR_RE.search(aligned)
+
+        def _match_case(orig: str, repl: str) -> str:
+            return (repl[0].upper() + repl[1:]) if (orig and orig[0].isupper()) else repl
+
+        if is_past_ctx and not has_future_switch and not has_present_anchor:
+            split_idx = shift_m.start() if shift_m else len(aligned)
+            # Also stop at sentence boundary if sentence 2 starts fresh and prev_tail wasn't explicit past anchor
+            sent_b = re.search(r'[.!?]\s+', aligned[:split_idx])
+            if sent_b and not has_explicit_past_anchor:
+                split_idx = min(split_idx, sent_b.end())
+
+            seam_head = aligned[:split_idx]
+            seam_tail = aligned[split_idx:]
+            verbs_pat = tables["present_pat"]
+
+            if seam_head.strip():
+                # 1a. Coordinated seam continuation: "and deploy", "then we run", "and I send"
+                coord_re = re.compile(
+                    rf'(?:(?<=^)|(?<=\s)|(?<=,\s))(and|then|so|but)\s+(?:(I|we|they|he|she|it)\s+)?(?:(also|still|quickly|cleanly)\s+)?({verbs_pat})\b(?!\s+(?:to|ing))',
+                    re.IGNORECASE,
+                )
+                def _repl_coord(m: re.Match) -> str:
+                    conj = m.group(1)
+                    subj = f"{m.group(2)} " if m.group(2) else ""
+                    adv = f"{m.group(3)} " if m.group(3) else ""
+                    v = m.group(4)
+                    past = _match_case(v, present_to_past.get(v.lower(), v))
+                    return f"{conj} {subj}{adv}{past}"
+                seam_head = coord_re.sub(_repl_coord, seam_head)
+
+                # 1b. Relative-clause continuation at an open seam: "which fix" / "that break"
+                if prev_is_open:
+                    rel_re = re.compile(
+                        rf'^(which|that)\s+({verbs_pat})\b(?!\s+(?:to|ing))',
+                        re.IGNORECASE,
+                    )
+                    seam_head = rel_re.sub(
+                        lambda m: f"{m.group(1)} {_match_case(m.group(2), present_to_past.get(m.group(2).lower(), m.group(2)))}",
+                        seam_head,
+                    )
+
+                # 1c. Subject + verb at seam start when active previous sentence is clearly past-tense
+                if has_explicit_past_anchor or prev_is_open:
+                    subj_re = re.compile(
+                        rf'^(I|we|they|he|she)\s+(?:(also|still|then|quickly|cleanly)\s+)?({verbs_pat})\b(?!\s+(?:to|ing))',
+                        re.IGNORECASE,
+                    )
+                    seam_head = subj_re.sub(
+                        lambda m: f"{m.group(1)} {m.group(2) + ' ' if m.group(2) else ''}{_match_case(m.group(3), present_to_past.get(m.group(3).lower(), m.group(3)))}",
+                        seam_head,
+                    )
+
+                aligned = seam_head + seam_tail
+
+        elif has_future_switch and not is_past_ctx:
+            # Future timeline ("Tomorrow we will build...") + accidental past drift ("and deployed it")
+            split_idx = past_shift_m.start() if past_shift_m else len(aligned)
+            seam_head = aligned[:split_idx]
+            seam_tail = aligned[split_idx:]
+            past_pat = tables["past_pat"]
+            if seam_head.strip() and past_pat:
+                fut_coord_re = re.compile(
+                    rf'(?:(?<=^)|(?<=\s)|(?<=,\s))(and|then|or)\s+(?:(I|we|they|he|she)\s+)?({past_pat})\b',
+                    re.IGNORECASE,
+                )
+                def _repl_fut(m: re.Match) -> str:
+                    conj = m.group(1)
+                    subj = f"{m.group(2)} " if m.group(2) else ""
+                    v = m.group(3)
+                    base = _match_case(v, past_to_base.get(v.lower(), v))
+                    return f"{conj} {subj}{base}"
+                aligned = fut_coord_re.sub(_repl_fut, seam_head) + seam_tail
 
         # 2. Plural noun alignment strictly after explicit plural quantifiers ('all the', 'many', 'several', 'multiple')
         nouns_pat = "|".join(self._PLURAL_NOUNS)

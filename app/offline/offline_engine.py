@@ -8,8 +8,10 @@ import os
 os.environ.setdefault('OMP_WAIT_POLICY', 'PASSIVE')
 os.environ.setdefault('KMP_BLOCKTIME', '0')
 import io
+import sys
 import time
 import wave
+import inspect
 import logging
 import threading
 import subprocess
@@ -25,15 +27,113 @@ logger = logging.getLogger("GeminiFlow.OfflineSpeech")
 class OfflineSpeechEngine:
     _whisper_instance: Optional[Any] = None
     _whisper_models: Dict[str, Any] = {}
+    _model_devices: Dict[str, str] = {}
     _model_lock = threading.Lock()
-    _active_model_name: str = "tiny.en"
+    _active_model_name: str = "small.en"
     _is_warming_up: bool = False
+    _cuda_dll_handles: list = []
+    _cuda_dll_dirs_added: set = set()
+    _cuda_ready: Optional[bool] = None
+
+    @classmethod
+    def _ensure_cuda_runtime_loaded(cls) -> bool:
+        """
+        Locates and loads CUDA 12 runtime DLLs (cublas64_12.dll, cublasLt64_12.dll,
+        cudart64_12.dll) portably across bundled runtime/, site-packages/nvidia/,
+        Ollama's bundled cuda_v12 folder, CUDA_PATH, and system PATH.
+        Returns True if cublas64_12.dll loads cleanly.
+        """
+        if cls._cuda_ready is not None:
+            return cls._cuda_ready
+        import ctypes
+
+        candidate_dirs = []
+        project_root = Path(__file__).resolve().parent.parent.parent
+        prefix_site = Path(sys.executable).resolve().parent / "Lib" / "site-packages"
+        local_app = os.environ.get("LOCALAPPDATA", "")
+
+        for d in (
+            project_root / "runtime" / "cuda_v12",
+            project_root / "runtime",
+            prefix_site / "nvidia" / "cublas" / "bin",
+            prefix_site / "nvidia" / "cuda_runtime" / "bin",
+            prefix_site / "nvidia" / "cudnn" / "bin",
+            Path(local_app) / "Programs" / "Ollama" / "lib" / "ollama" / "cuda_v12" if local_app else None,
+        ):
+            if d and d.exists():
+                candidate_dirs.append(d)
+
+        cuda_env = os.environ.get("CUDA_PATH", "")
+        if cuda_env:
+            cuda_bin = Path(cuda_env) / "bin"
+            if cuda_bin.exists():
+                candidate_dirs.append(cuda_bin)
+
+        cuda_toolkit_root = Path(r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA")
+        if cuda_toolkit_root.exists():
+            try:
+                for ver_dir in sorted(cuda_toolkit_root.glob("v12*"), reverse=True):
+                    b = ver_dir / "bin"
+                    if b.exists():
+                        candidate_dirs.append(b)
+            except Exception:
+                pass
+
+        for d in candidate_dirs:
+            d_str = str(d.resolve())
+            if d_str not in cls._cuda_dll_dirs_added and hasattr(os, "add_dll_directory"):
+                try:
+                    cls._cuda_dll_dirs_added.add(d_str)
+                    os.add_dll_directory(d_str)
+                except Exception:
+                    pass
+            cublas_p = d / "cublas64_12.dll"
+            if cublas_p.exists():
+                try:
+                    for dep in ("cudart64_12.dll", "cublasLt64_12.dll"):
+                        dep_p = d / dep
+                        if dep_p.exists():
+                            cls._cuda_dll_handles.append(ctypes.CDLL(str(dep_p)))
+                    cls._cuda_dll_handles.append(ctypes.CDLL(str(cublas_p)))
+                    cls._cuda_ready = True
+                    logger.info(f"CUDA 12 runtime libraries loaded from: {d_str}")
+                    return True
+                except Exception as dll_err:
+                    logger.debug(f"CUDA DLL load note in {d_str}: {dll_err}")
+
+        # Fallback: check system PATH directly
+        try:
+            cls._cuda_dll_handles.append(ctypes.CDLL("cublas64_12.dll"))
+            cls._cuda_ready = True
+            return True
+        except Exception:
+            cls._cuda_ready = False
+            return False
+
+    @classmethod
+    def is_cuda_available(cls) -> bool:
+        """Returns True if at least one CUDA device and CUDA 12 cuBLAS runtime are ready."""
+        try:
+            import ctranslate2
+            if ctranslate2.get_cuda_device_count() > 0:
+                return cls._ensure_cuda_runtime_loaded()
+        except Exception:
+            pass
+        return False
+
+    @classmethod
+    def is_cuda_active(cls, model_size: Optional[str] = None) -> bool:
+        """Returns True if a loaded Whisper model (or active model) is running on CUDA."""
+        if model_size and model_size in cls._model_devices:
+            return cls._model_devices[model_size] == "cuda"
+        return any(dev == "cuda" for dev in cls._model_devices.values())
 
     @classmethod
     def get_whisper_model(cls, model_size: str = "tiny.en") -> Optional[Any]:
         """
         Thread-safe singleton accessor for faster-whisper WhisperModel.
-        Loads the model once and retains it in memory for instant subsequent transcriptions.
+        Uses CUDA int8_float16 on NVIDIA GPUs (e.g. RTX 2050 4GB) when available,
+        and falls back cleanly to CPU int8 when CUDA runtime or GPU is absent.
         """
         if model_size in cls._whisper_models:
             return cls._whisper_models[model_size]
@@ -44,17 +144,19 @@ class OfflineSpeechEngine:
 
             try:
                 import ctranslate2
-                import ctypes
                 from faster_whisper import WhisperModel
                 has_cuda = False
                 if ctranslate2.get_cuda_device_count() > 0:
-                    try:
-                        ctypes.CDLL("cublas64_12.dll")
-                        has_cuda = True
-                    except Exception:
-                        has_cuda = False
+                    has_cuda = cls._ensure_cuda_runtime_loaded()
                 device = "cuda" if has_cuda else "cpu"
-                compute_type = "float16" if has_cuda else "int8"
+                if has_cuda:
+                    try:
+                        supported = ctranslate2.get_supported_compute_types("cuda")
+                        compute_type = "int8_float16" if "int8_float16" in supported else "float16"
+                    except Exception:
+                        compute_type = "int8_float16"
+                else:
+                    compute_type = "int8"
                 project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
                 bundled_path = os.path.join(project_root, "models", model_size)
                 model_target = bundled_path if (os.path.exists(bundled_path) and os.path.exists(os.path.join(bundled_path, "model.bin"))) else model_size
@@ -64,27 +166,23 @@ class OfflineSpeechEngine:
                 cpu_count = os.cpu_count() or 4
                 optimal_threads = min(8, cpu_count)
                 optimal_workers = 1
+                init_kwargs: Dict[str, Any] = {
+                    "device": device,
+                    "compute_type": compute_type,
+                    "num_workers": optimal_workers,
+                }
+                if device == "cpu":
+                    init_kwargs["cpu_threads"] = optimal_threads
                 try:
-                    instance = WhisperModel(
-                        model_target,
-                        device=device,
-                        compute_type=compute_type,
-                        cpu_threads=optimal_threads,
-                        num_workers=optimal_workers,
-                        local_files_only=True
-                    )
+                    instance = WhisperModel(model_target, local_files_only=True, **init_kwargs)
                 except Exception:
                     try:
-                        instance = WhisperModel(
-                            model_target,
-                            device=device,
-                            compute_type=compute_type,
-                            cpu_threads=optimal_threads,
-                            num_workers=optimal_workers
-                        )
+                        instance = WhisperModel(model_target, **init_kwargs)
                     except Exception as cuda_err:
                         if device == "cuda":
                             logger.warning(f"CUDA initialization failed ({cuda_err}), falling back to CPU int8...")
+                            device = "cpu"
+                            compute_type = "int8"
                             instance = WhisperModel(
                                 model_target,
                                 device="cpu",
@@ -95,6 +193,7 @@ class OfflineSpeechEngine:
                         else:
                             raise cuda_err
                 cls._whisper_models[model_size] = instance
+                cls._model_devices[model_size] = device
                 cls._whisper_instance = instance
                 cls._active_model_name = model_size
                 try:
@@ -103,6 +202,8 @@ class OfflineSpeechEngine:
                 except Exception as prime_err:
                     if device == "cuda":
                         logger.warning(f"CUDA priming failed ({prime_err}), falling back to CPU int8...")
+                        device = "cpu"
+                        compute_type = "int8"
                         instance = WhisperModel(
                             model_target,
                             device="cpu",
@@ -113,8 +214,11 @@ class OfflineSpeechEngine:
                         dummy = np.zeros(16000, dtype=np.float32)
                         _ = list(instance.transcribe(dummy, beam_size=1, word_timestamps=False)[0])
                         cls._whisper_models[model_size] = instance
+                        cls._model_devices[model_size] = "cpu"
                         cls._whisper_instance = instance
-                logger.info(f"Local Whisper model '{model_size}' loaded and primed in {time.time() - t0:.2f}s ({optimal_threads} threads, {optimal_workers} workers).")
+                logger.info(
+                    f"Local Whisper model '{model_size}' ({device}/{compute_type}) loaded and primed in {time.time() - t0:.2f}s"
+                )
                 return instance
             except Exception as e:
                 logger.warning(f"Could not load Whisper model '{model_size}': {e}")
@@ -134,6 +238,7 @@ class OfflineSpeechEngine:
                                 num_workers=1
                             )
                             cls._whisper_models[fallback_size] = fallback_inst
+                            cls._model_devices[fallback_size] = "cpu"
                             cls._whisper_instance = fallback_inst
                             cls._active_model_name = fallback_size
                             logger.info(f"Local Whisper fallback model '{fallback_size}' initialized.")
@@ -144,12 +249,47 @@ class OfflineSpeechEngine:
         return None
 
     @classmethod
-    def warmup_whisper(cls, model_size: str = "tiny.en", blocking: bool = False):
+    def resolve_default_model_size(
+        cls,
+        decode_mode: str = "final",
+        fast_cpu_profile: bool = False,
+        is_non_english: bool = False,
+    ) -> str:
+        """
+        Resolves the optimal local Whisper model tier:
+        - Streaming preview on CPU uses 'tiny.en' (or 'tiny' for non-English) for <200ms chunk latency.
+        - Final / single-shot decodes promote 'small.en' (when bundled), or 'base.en' when fast_cpu_profile=True.
+        """
+        project_root = Path(__file__).resolve().parent.parent.parent
+        mode_low = (decode_mode or "final").strip().lower()
+        has_cuda = cls.is_cuda_available()
+
+        if is_non_english:
+            if mode_low == "streaming" and not has_cuda:
+                return "tiny"
+            for cand in (("base", "tiny") if (fast_cpu_profile and not has_cuda) else ("small", "base", "tiny")):
+                if (project_root / "models" / cand / "model.bin").exists():
+                    return cand
+            return "tiny"
+
+        if mode_low == "streaming" and not has_cuda:
+            return "tiny.en"
+
+        candidates = ("base.en", "tiny.en") if (fast_cpu_profile and not has_cuda) else ("small.en", "base.en", "tiny.en")
+        for cand in candidates:
+            if (project_root / "models" / cand / "model.bin").exists():
+                return cand
+        return "tiny.en"
+
+    @classmethod
+    def warmup_whisper(cls, model_size: Optional[str] = None, blocking: bool = False):
         """
         Warms up the local Whisper model in memory so that the first
         offline user transcription executes instantaneously without cold-start latency.
-        If blocking=True, waits until the model and CPU kernels are initialized.
+        Defaults to 'small.en' when bundled, falling back to 'base.en' or 'tiny.en'.
         """
+        if not model_size:
+            model_size = cls.resolve_default_model_size(decode_mode="final")
         if model_size in cls._whisper_models:
             return
 
@@ -177,7 +317,14 @@ class OfflineSpeechEngine:
             warmup_thread.start()
 
     @classmethod
-    def transcribe_wav(cls, audio_data: Union[bytes, np.ndarray], initial_prompt: Optional[str] = None, language: Optional[str] = None) -> Tuple[bool, str]:
+    def transcribe_wav(
+        cls,
+        audio_data: Union[bytes, np.ndarray],
+        initial_prompt: Optional[str] = None,
+        language: Optional[str] = None,
+        decode_mode: str = "final",
+        hotwords: Optional[str] = None,
+    ) -> Tuple[bool, str]:
         """
         Transcribes audio (WAV bytes or 16kHz float32 numpy array) in offline mode.
         Tries Faster-Whisper first, then whisper.cpp CLI, then Windows SAPI, then speech_recognition.
@@ -198,7 +345,13 @@ class OfflineSpeechEngine:
 
         # 1. Primary: High-accuracy OpenAI Whisper (faster-whisper)
         try:
-            success, text = cls._transcribe_with_whisper(audio_data, initial_prompt=initial_prompt, language=language)
+            success, text = cls._transcribe_with_whisper(
+                audio_data,
+                initial_prompt=initial_prompt,
+                language=language,
+                decode_mode=decode_mode,
+                hotwords=hotwords,
+            )
             if success:
                 logger.info(f"Local Faster-Whisper offline recognition succeeded ({len(text)} chars): {text[:60]}...")
                 return True, text
@@ -249,8 +402,26 @@ class OfflineSpeechEngine:
             wf.writeframes(pcm16.tobytes())
         return bio.getvalue()
 
+    @staticmethod
+    def _supports_hotwords(model: Any) -> bool:
+        try:
+            sig = inspect.signature(model.transcribe)
+            for p in sig.parameters.values():
+                if p.name == "hotwords" or p.kind == inspect.Parameter.VAR_KEYWORD:
+                    return True
+        except Exception:
+            pass
+        return False
+
     @classmethod
-    def _transcribe_with_whisper(cls, audio_data: Union[bytes, np.ndarray, str, Path], initial_prompt: Optional[str] = None, language: Optional[str] = None) -> Tuple[bool, str]:
+    def _transcribe_with_whisper(
+        cls,
+        audio_data: Union[bytes, np.ndarray, str, Path],
+        initial_prompt: Optional[str] = None,
+        language: Optional[str] = None,
+        decode_mode: str = "final",
+        hotwords: Optional[str] = None,
+    ) -> Tuple[bool, str]:
         if isinstance(audio_data, (str, Path)) and os.path.exists(str(audio_data)):
             try:
                 with open(str(audio_data), "rb") as f:
@@ -259,34 +430,56 @@ class OfflineSpeechEngine:
                 return False, f"Could not read audio file: {e}"
 
         is_non_english = bool(language and language.lower() not in ("en", "english"))
-        target_model_size = cls._active_model_name if cls._active_model_name in cls._whisper_models else ("tiny" if is_non_english else "tiny.en")
+        effective_mode = (decode_mode or "final").strip().lower()
+        if effective_mode == "streaming" and not cls.is_cuda_available():
+            target_model_size = "tiny" if is_non_english else "tiny.en"
+        elif cls._active_model_name in cls._whisper_models and not is_non_english:
+            target_model_size = cls._active_model_name
+        else:
+            target_model_size = cls.resolve_default_model_size(decode_mode=effective_mode, is_non_english=is_non_english)
+
         model = cls.get_whisper_model(model_size=target_model_size)
         if model is None:
-            model = cls.get_whisper_model(model_size="tiny.en")
+            model = cls.get_whisper_model(model_size="small.en")
         if model is None:
             model = cls.get_whisper_model(model_size="base.en")
+        if model is None:
+            model = cls.get_whisper_model(model_size="tiny.en")
         if model is None:
             return False, "Whisper model unavailable"
 
         prompt = initial_prompt or ""
+        hotword_str = (hotwords or "").strip()
         try:
             from app.vocabulary.vocab_engine import VocabEngine
-            vocab_prompt = VocabEngine.get_instance().get_whisper_prompt()
+            ve = VocabEngine.get_instance()
+            vocab_prompt = ve.get_whisper_prompt()
             if vocab_prompt and not prompt:
                 prompt = vocab_prompt
+            if not hotword_str:
+                terms = [
+                    (getattr(e, "canonical_term", "") or "").strip()
+                    for e in getattr(ve, "entries", [])
+                    if getattr(e, "enabled", True) and len((getattr(e, "canonical_term", "") or "").strip()) > 1
+                ][:25]
+                hotword_str = " ".join(terms)
         except Exception:
             pass
 
+        is_streaming = (effective_mode == "streaming")
+        beam_val = 1 if is_streaming else 5
         is_multilingual = getattr(getattr(model, "model", None), "is_multilingual", False)
         kwargs: dict = {
-            "beam_size": 1,
-            "best_of": 1,
+            "beam_size": beam_val,
+            "best_of": beam_val,
             "temperature": 0.0,
             "condition_on_previous_text": False,
-            "without_timestamps": True,
+            "without_timestamps": is_streaming,
             "vad_filter": False,
             "initial_prompt": prompt
         }
+        if hotword_str and cls._supports_hotwords(model):
+            kwargs["hotwords"] = hotword_str
         if is_multilingual and language:
             kwargs["language"] = language
 

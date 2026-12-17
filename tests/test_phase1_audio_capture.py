@@ -147,7 +147,8 @@ class TestPhase1AudioCapture(unittest.TestCase):
         recorder._audio_callback(chunk, frames=8000, time_info=None, status=None)
         time.sleep(0.08)
 
-        wav_path, wav_bytes, duration, sample_count, rms = recorder.stop_recording()
+        with unittest.mock.patch.object(recorder, "_check_speech_vad", return_value=(True, [])):
+            wav_path, wav_bytes, duration, sample_count, rms = recorder.stop_recording()
         # Verify output WAV has normalized energy
         with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
             pcm = wf.readframes(wf.getnframes())

@@ -2212,9 +2212,10 @@ class TestTier1FeatureCoverage(IsolatedE2ETestCase):
     # T1.13: Multilingual (210+ Languages) (5 happy-path tests)
     # -------------------------------------------------------------------------
     def test_t1_lang_1_database_has_200_plus_languages_across_7_regions(self):
-        """T1.13.1: LANGUAGES_DB covers >=200 languages across 7 global regions."""
+        """T1.13.1: LANGUAGES_DB covers curated supported languages across 7 global regions."""
         from app.languages import LANGUAGES_DB, REGIONS
-        self.assertGreaterEqual(len(LANGUAGES_DB), 200)
+        self.assertGreaterEqual(len(LANGUAGES_DB), 90)
+        self.assertLessEqual(len(LANGUAGES_DB), 120)
         self.assertGreaterEqual(len(REGIONS), 7)
 
     def test_t1_lang_2_english_only_primary_code_and_prompt(self):

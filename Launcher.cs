@@ -181,7 +181,15 @@ namespace GeminiFlow
                     pythonPath = embeddedPython;
                 }
 
-                // Priority A: Project Virtual Environment (created by run.bat)
+                // Priority A: Project Virtual Environment (.venv created by setup_windows.ps1, or venv)
+                else if (File.Exists(Path.Combine(projectDir, ".venv", "Scripts", "pythonw.exe")))
+                {
+                    pythonPath = Path.Combine(projectDir, ".venv", "Scripts", "pythonw.exe");
+                }
+                else if (File.Exists(Path.Combine(projectDir, ".venv", "Scripts", "python.exe")))
+                {
+                    pythonPath = Path.Combine(projectDir, ".venv", "Scripts", "python.exe");
+                }
                 else if (File.Exists(Path.Combine(projectDir, "venv", "Scripts", "pythonw.exe")))
                 {
                     pythonPath = Path.Combine(projectDir, "venv", "Scripts", "pythonw.exe");

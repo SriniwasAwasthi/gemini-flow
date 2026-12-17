@@ -528,7 +528,10 @@ class TestAutoLearnerE2E(IsolatedE2ETestCase):
             harness.app.signals.dictionary_learned.emit("srinivas", "Sriniwas")
             _qapp.processEvents()
             dict_rows = [
-                (dlg.dict_table.item(r, 0).text(), dlg.dict_table.item(r, 1).text())
+                (
+                    dlg.dict_table.item(r, 0).text(),
+                    dlg._dict_target_pills[r].text() if hasattr(dlg, "_dict_target_pills") and r in dlg._dict_target_pills else dlg.dict_table.item(r, 1).text(),
+                )
                 for r in range(dlg.dict_table.rowCount())
             ]
             self.assertIn(("srinivas", "Sriniwas"), dict_rows)
@@ -540,7 +543,10 @@ class TestAutoLearnerE2E(IsolatedE2ETestCase):
             self.assertFalse(any(d["spoken"] == "srinivas" for d in cfg.get_dictionary()))
             self.assertFalse(any(e.canonical_term == "Sriniwas" for e in VocabEngine.get_instance().entries))
             dict_rows_after_undo = [
-                (dlg.dict_table.item(r, 0).text(), dlg.dict_table.item(r, 1).text())
+                (
+                    dlg.dict_table.item(r, 0).text(),
+                    dlg._dict_target_pills[r].text() if hasattr(dlg, "_dict_target_pills") and r in dlg._dict_target_pills else dlg.dict_table.item(r, 1).text(),
+                )
                 for r in range(dlg.dict_table.rowCount())
             ]
             self.assertNotIn(("srinivas", "Sriniwas"), dict_rows_after_undo)

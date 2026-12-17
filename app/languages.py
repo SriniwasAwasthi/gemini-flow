@@ -1,11 +1,13 @@
 """
 Languages Catalog & Multilingual Intelligence for Gemini Flow.
-Provides 210+ comprehensive world languages across Indian & South Asian, European,
-East & Southeast Asian, Middle Eastern & Central Asian, African, and Americas/Indigenous regions.
-Supports live search, region filtering, and strict target language AI prompt conditioning.
+Provides the curated catalog of verified, officially supported ASR languages
+(Gemini, Groq Whisper Large v3 Turbo, Deepgram Nova-3, and Offline English),
+excluding undefined or unsupported regional dialects.
+Supports live search, region filtering, backend compatibility checks, and strict
+target language AI prompt conditioning.
 """
 from dataclasses import dataclass, asdict
-from typing import List, Dict, Optional, Any, Tuple
+from typing import List, Dict, Optional, Any, Tuple, Set
 import difflib
 
 
@@ -49,7 +51,7 @@ REGIONS = [
 
 LANGUAGES_DB: List[LanguageItem] = [
     # =========================================================================
-    # 1. INDIAN & SOUTH ASIAN LANGUAGES (35 Languages)
+    # 1. INDIAN & SOUTH ASIAN LANGUAGES (16 Supported Languages)
     # =========================================================================
     LanguageItem("mr", "Marathi", "मराठी", REGION_INDIAN, "🇮🇳", "Devanagari", "आहे, नाही, करतो, बोलतो, नमस्कार, कसे आहात, छान, आज"),
     LanguageItem("hi", "Hindi", "हिन्दी", REGION_INDIAN, "🇮🇳", "Devanagari", "है, नहीं, करता, बोलता, नमस्ते, कैसे हैं, अच्छा, आज"),
@@ -61,33 +63,15 @@ LANGUAGES_DB: List[LanguageItem] = [
     LanguageItem("bn", "Bengali", "বাংলা", REGION_INDIAN, "🇮🇳", "Bengali", "নমস্কার, কেমন আছেন, হ্যাঁ, না, ধন্যবাদ"),
     LanguageItem("gu", "Gujarati", "ગુજરાતી", REGION_INDIAN, "🇮🇳", "Gujarati", "નમસ્તે, કેમ છો, હા, ના, આભાર"),
     LanguageItem("pa", "Punjabi", "ਪੰਜਾਬੀ", REGION_INDIAN, "🇮🇳", "Gurmukhi", "ਸਤਿ ਸ੍ਰੀ ਅਕਾਲ, ਕਿਵੇਂ ਹੋ, ਹਾਂ, ਨਹੀਂ, ਧੰਨਵਾਦ"),
-    LanguageItem("or", "Odia", "ଓଡ଼ିଆ", REGION_INDIAN, "🇮🇳", "Odia", "ନମସ୍କାର, କେମିତି ଅଛନ୍ତି, ହଁ, ନାହିଁ, ଧନ୍ୟବାଦ"),
     LanguageItem("as", "Assamese", "অসমীয়া", REGION_INDIAN, "🇮🇳", "Bengali", "নমস্কাৰ, কেনে আছে, হয়, নহয়, ধন্যবাদ"),
     LanguageItem("ur", "Urdu", "اردو", REGION_INDIAN, "🇵🇰", "Arabic", "السلام علیکم, آپ کیسے ہیں, جی ہاں, نہیں, شکریہ"),
     LanguageItem("ne", "Nepali", "नेपाली", REGION_INDIAN, "🇳🇵", "Devanagari", "नमस्ते, तपाईँलाई कस्तो छ, हो, होइन, धन्यवाद"),
-    LanguageItem("kok", "Konkani", "कोंकणी", REGION_INDIAN, "🇮🇳", "Devanagari", "नमस्कार, कशे आसात, हय, ना, देव बरे करूं"),
     LanguageItem("sd", "Sindhi", "سنڌي / सिन्धी", REGION_INDIAN, "🇮🇳", "Arabic / Devanagari", "سلام, توهان ڪيئن آهيو, ها, نه, مهرباني"),
-    LanguageItem("mai", "Maithili", "मैथिली", REGION_INDIAN, "🇮🇳", "Devanagari", "प्रणाम, अपने केहन छी, हँ, नहि, धन्यवाद"),
-    LanguageItem("doi", "Dogri", "डोगरी", REGION_INDIAN, "🇮🇳", "Devanagari", "नमस्ते, तुंदा केह् हाल ऐ, हाँ, नेईं, धन्यवाद"),
-    LanguageItem("ks", "Kashmiri", "कॉशुर / كٲشُر", REGION_INDIAN, "🇮🇳", "Arabic / Devanagari", "سلام, توہِ چھِوا ٹھیک, آ, نہ, شکریہ"),
-    LanguageItem("sat", "Santali", "ᱥᱟᱱᱛᱟᱲᱤ", REGION_INDIAN, "🇮🇳", "Ol Chiki", "ᱡᱚᱦᱟᱨ, ᱪᱮᱫ ᱞᱮᱠᱟ ᱢᱮᱱᱟᱜ ᱵᱤᱱᱟ, ᱦᱮᱸ, ᱵᱟᱝ"),
-    LanguageItem("brx", "Bodo", "बड़ो", REGION_INDIAN, "🇮🇳", "Devanagari", "खुलुमबाय, नोंथाङा माबोरै दं, ओ, नङा, साबायखर"),
-    LanguageItem("mni", "Manipuri (Meitei)", "মৈতৈলোন্", REGION_INDIAN, "🇮🇳", "Meetei Mayek / Bengali", "খুরুমজরি, কমদৌরিগে, য়ারে, নত্তে, থাগৎচরি"),
     LanguageItem("si", "Sinhala", "සිංහල", REGION_INDIAN, "🇱🇰", "Sinhala", "ආයුබෝවන්, කොහොමද, ඔව්, නැහැ, ස්තූතියි"),
-    LanguageItem("bho", "Bhojpuri", "भोजपुरी", REGION_INDIAN, "🇮🇳", "Devanagari", "प्रणाम, का हाल बा, हाँ, ना, धन्यबाद"),
-    LanguageItem("mwr", "Marwari", "मारवाड़ी", REGION_INDIAN, "🇮🇳", "Devanagari", "खम्मा घणी, कई हाल चाल है, हाँ, कोनी, धन्यवाद"),
-    LanguageItem("hne", "Chhattisgarhi", "छत्तीसगढ़ी", REGION_INDIAN, "🇮🇳", "Devanagari", "जय जोहार, कसन हवव, हव, नइ, धन्यवाद"),
-    LanguageItem("bgc", "Haryanvi", "हरियाणवी", REGION_INDIAN, "🇮🇳", "Devanagari", "राम राम, के हाल चाल सै, हाँ, ना, धन्यवाद"),
-    LanguageItem("mag", "Magahi", "मगही", REGION_INDIAN, "🇮🇳", "Devanagari", "प्रणाम, केहन हई, हाँ, नइखे, धन्यवाद"),
-    LanguageItem("tcy", "Tulu", "ತುಳು", REGION_INDIAN, "🇮🇳", "Kannada", "ನಮಸ್ಕಾರ, ಎಂಚ ಉಲ್ಲರ್, ಅಂದ್, ಅತ್ತ್, ಸೊಲ್ಮೆಲು"),
     LanguageItem("bo", "Tibetan", "བོད་སྐད་", REGION_INDIAN, "🇮🇳", "Tibetan", "བཀྲ་ཤིས་བདེ་ལེགས, ཁྱེད་རང་སྐུ་གཟུགས་བདེ་པོ་ཡིན་པས"),
-    LanguageItem("raj", "Rajasthani", "राजस्थानी", REGION_INDIAN, "🇮🇳", "Devanagari", "राम राम सा, कांई हाल चाल है, हाँ, नहीं"),
-    LanguageItem("awa", "Awadhi", "अवधी", REGION_INDIAN, "🇮🇳", "Devanagari", "प्रनाम, का हाल अहई, हाँ, नाहीं"),
-    LanguageItem("gbm", "Garhwali", "गढ़वाली", REGION_INDIAN, "🇮🇳", "Devanagari", "नमस्कार, क्या हाल छन, हाँ, नी"),
-    LanguageItem("kfy", "Kumaoni", "कुमाऊँनी", REGION_INDIAN, "🇮🇳", "Devanagari", "पैलाग, कस हाल चाल छ, हाँ, न"),
 
     # =========================================================================
-    # 2. MAJOR EUROPEAN LANGUAGES (60 Languages)
+    # 2. MAJOR EUROPEAN LANGUAGES (41 Supported Languages)
     # =========================================================================
     LanguageItem("en", "English", "English", REGION_EUROPEAN, "🌐", "Latin", "hello, how are you, yes, no, thank you"),
     LanguageItem("es", "Spanish", "Español", REGION_EUROPEAN, "🇪🇸", "Latin", "hola, cómo estás, sí, no, gracias, por favor"),
@@ -107,6 +91,7 @@ LANGUAGES_DB: List[LanguageItem] = [
     LanguageItem("da", "Danish", "Dansk", REGION_EUROPEAN, "🇩🇰", "Latin", "hej, hvordan har du det, ja, nej, tak"),
     LanguageItem("fi", "Finnish", "Suomi", REGION_EUROPEAN, "🇫🇮", "Latin", "hei, mitä kuuluu, kyllä, ei, kiitos"),
     LanguageItem("no", "Norwegian", "Norsk", REGION_EUROPEAN, "🇳🇴", "Latin", "hei, hvordan har du det, ja, nei, takk"),
+    LanguageItem("nn", "Norwegian Nynorsk", "Nynorsk", REGION_EUROPEAN, "🇳🇴", "Latin", "hei, korleis har du det, ja, nei, takk"),
     LanguageItem("sk", "Slovak", "Slovenčina", REGION_EUROPEAN, "🇸🇰", "Latin", "ahoj, ako sa máš, áno, nie, ďakujem"),
     LanguageItem("hr", "Croatian", "Hrvatski", REGION_EUROPEAN, "🇭🇷", "Latin", "bok, kako si, da, ne, hvala"),
     LanguageItem("bg", "Bulgarian", "Български", REGION_EUROPEAN, "🇧🇬", "Cyrillic", "здравейте, как сте, да, не, благодаря"),
@@ -114,9 +99,7 @@ LANGUAGES_DB: List[LanguageItem] = [
     LanguageItem("ca", "Catalan", "Català", REGION_EUROPEAN, "🇪🇸", "Latin", "hola, com estàs, sí, no, gràcies"),
     LanguageItem("eu", "Basque", "Euskara", REGION_EUROPEAN, "🇪🇸", "Latin", "kaixo, nola zaude, bai, ez, eskerrik asko"),
     LanguageItem("gl", "Galician", "Galego", REGION_EUROPEAN, "🇪🇸", "Latin", "ola, como estás, si, non, grazas"),
-    LanguageItem("ga", "Irish", "Gaeilge", REGION_EUROPEAN, "🇮🇪", "Latin", "dia dhuit, conas atá tú, tá, níl, go raibh maith agat"),
     LanguageItem("cy", "Welsh", "Cymraeg", REGION_EUROPEAN, "🇬🇧", "Latin", "helo, sut wyt ti, ie, na, diolch"),
-    LanguageItem("gd", "Scottish Gaelic", "Gàidhlig", REGION_EUROPEAN, "🇬🇧", "Latin", "halò, ciamar a tha thu, tha, chan eil, tapadh leat"),
     LanguageItem("is", "Icelandic", "Íslenska", REGION_EUROPEAN, "🇮🇸", "Latin", "halló, hvernig hefurðu það, já, nei, takk"),
     LanguageItem("sq", "Albanian", "Shqip", REGION_EUROPEAN, "🇦🇱", "Latin", "përshëndetje, si jeni, po, jo, faleminderit"),
     LanguageItem("lt", "Lithuanian", "Lietuvių", REGION_EUROPEAN, "🇱🇹", "Latin", "labas, kaip sekasi, taip, ne, ačiū"),
@@ -130,24 +113,12 @@ LANGUAGES_DB: List[LanguageItem] = [
     LanguageItem("be", "Belarusian", "Беларуская", REGION_EUROPEAN, "🇧🇾", "Cyrillic", "прывітанне, як справы, так, не, дзякуй"),
     LanguageItem("fo", "Faroese", "Føroyskt", REGION_EUROPEAN, "🇫🇴", "Latin", "halló, hvussu gongur, ja, nei, takk"),
     LanguageItem("br", "Breton", "Brezhoneg", REGION_EUROPEAN, "🇫🇷", "Latin", "demat, penaos emañ kont, ya, nann, trugarez"),
-    LanguageItem("co", "Corsican", "Corsu", REGION_EUROPEAN, "🇫🇷", "Latin", "bonghjornu, cumu va, iè, nò, grazie"),
     LanguageItem("oc", "Occitan", "Occitan", REGION_EUROPEAN, "🇫🇷", "Latin", "adieu, coma va, òc, non, mercé"),
-    LanguageItem("rm", "Romansh", "Rumantsch", REGION_EUROPEAN, "🇨🇭", "Latin", "allegra, co va, gea, na, grazia"),
     LanguageItem("yi", "Yiddish", "ייִדיש", REGION_EUROPEAN, "🇮🇱", "Hebrew", "שלום־עליכם, װאָס מאַכסטו, יאָ, נײן, אַ דאַנק"),
     LanguageItem("la", "Latin", "Latina", REGION_EUROPEAN, "🏛️", "Latin", "salve, quomodo vales, ita, minime, gratias"),
-    LanguageItem("eo", "Esperanto", "Esperanto", REGION_EUROPEAN, "🌐", "Latin", "saluton, kiel vi fartas, jes, ne, dankon"),
-    LanguageItem("fy", "Frisian", "Frysk", REGION_EUROPEAN, "🇳🇱", "Latin", "hallo, hoe giet it, ja, nee, tank"),
-    LanguageItem("wa", "Walloon", "Walon", REGION_EUROPEAN, "🇧🇪", "Latin", "bondjoû, comint va-t-i, oyi, neni, gråces"),
-    LanguageItem("sc", "Sardinian", "Sardu", REGION_EUROPEAN, "🇮🇹", "Latin", "bonas tardas, comente istas, eja, no, gràtzias"),
-    LanguageItem("scn", "Sicilian", "Sicilianu", REGION_EUROPEAN, "🇮🇹", "Latin", "ciao, comu stai, sì, no, grazzii"),
-    LanguageItem("vec", "Venetian", "Vèneto", REGION_EUROPEAN, "🇮🇹", "Latin", "ciao, come steto, sì, no, grasie"),
-    LanguageItem("an", "Aragonese", "Aragonés", REGION_EUROPEAN, "🇪🇸", "Latin", "hola, cómo yes, sí, no, gracias"),
-    LanguageItem("ast", "Asturian", "Asturianu", REGION_EUROPEAN, "🇪🇸", "Latin", "hola, cómo tas, sí, non, gracies"),
-    LanguageItem("gv", "Manx", "Gaelg", REGION_EUROPEAN, "🇮🇲", "Latin", "moghrey mie, kys t'ou, ta, cha nel, gura mie ayd"),
-    LanguageItem("kw", "Cornish", "Kernewek", REGION_EUROPEAN, "🇬🇧", "Latin", "dydh da, fatla genes, ya, na, meur ras"),
 
     # =========================================================================
-    # 3. EAST & SOUTHEAST ASIAN LANGUAGES (35 Languages)
+    # 3. EAST & SOUTHEAST ASIAN LANGUAGES (16 Supported Languages)
     # =========================================================================
     LanguageItem("ja", "Japanese", "日本語", REGION_ASIAN, "🇯🇵", "Japanese", "こんにちは, どうですか, はい, いいえ, ありがとう, です, ます"),
     LanguageItem("zh-CN", "Chinese (Simplified)", "简体中文", REGION_ASIAN, "🇨🇳", "Simplified Han", "你好, 你好吗, 是的, 不是, 谢谢, 请"),
@@ -165,125 +136,53 @@ LANGUAGES_DB: List[LanguageItem] = [
     LanguageItem("mn", "Mongolian", "Монгол хэл", REGION_ASIAN, "🇲🇳", "Cyrillic", "сайн байна уу, ямар байна, тийм, үгүй, баярлалаа"),
     LanguageItem("jv", "Javanese", "Basa Jawa", REGION_ASIAN, "🇮🇩", "Latin", "sugeng rawuh, piye kabare, iya, ora, matur nuwun"),
     LanguageItem("su", "Sundanese", "Basa Sunda", REGION_ASIAN, "🇮🇩", "Latin", "wilujeng sumping, kumaha damang, muhun, henteu, hatur nuhun"),
-    LanguageItem("ceb", "Cebuano", "Bisaya", REGION_ASIAN, "🇵🇭", "Latin", "kumusta, maayo, oo, dili, salamat"),
-    LanguageItem("ilo", "Ilocano", "Ti Pagsasao nga Ilokano", REGION_ASIAN, "🇵🇭", "Latin", "kablaaw, kumustaka, wen, saan, agyamanak"),
-    LanguageItem("hil", "Hiligaynon", "Ilonggo", REGION_ASIAN, "🇵🇭", "Latin", "kamusta, maayo, huo, indi, salamat"),
-    LanguageItem("hmn", "Hmong", "Hmoob", REGION_ASIAN, "🌐", "Latin", "nyob zoo, koj nyob li cas, yog, tsis yog, ua tsaug"),
-    LanguageItem("ug", "Uyghur", "ئۇيغۇرچە", REGION_ASIAN, "🇨🇳", "Arabic", "ياخشىمۇسىز, ئەھۋالىڭىز قانداق, ھەئە, ياق, رەھمەت"),
-    LanguageItem("nan", "Min Nan / Hokkien", "閩南語", REGION_ASIAN, "🇹🇼", "Traditional Han", "汝好, 食飽未, 是, 毋是, 多謝"),
-    LanguageItem("hak", "Hakka", "客家話", REGION_ASIAN, "🇨🇳", "Traditional Han", "汝好, 食飽吂, 係, 毋係, 恁仔細"),
-    LanguageItem("wuu", "Wu / Shanghainese", "吴语", REGION_ASIAN, "🇨🇳", "Simplified Han", "侬好, 哪亨, 是个, 勿是, 谢谢侬"),
-    LanguageItem("ban", "Balinese", "Basa Bali", REGION_ASIAN, "🇮🇩", "Latin", "om swastiastu, punapi gatra, inggih, nenten, suksma"),
-    LanguageItem("mad", "Madurese", "Basa Madhura", REGION_ASIAN, "🇮🇩", "Latin", "salam, kemma kabarra, iya, enja', mator sakalangkong"),
-    LanguageItem("min", "Minangkabau", "Baso Minang", REGION_ASIAN, "🇮🇩", "Latin", "halo, baa kaba, iyo, indak, tarimo kasih"),
-    LanguageItem("bug", "Buginese", "Basa Ugi", REGION_ASIAN, "🇮🇩", "Latin", "salam, aga kareba, iye, de', kurru sumange"),
-    LanguageItem("ace", "Acehnese", "Bahsa Acèh", REGION_ASIAN, "🇮🇩", "Latin", "salam, peue haba, nyoe, h'an, teurimong gaséh"),
-    LanguageItem("tet", "Tetum", "Lia-Tetun", REGION_ASIAN, "🇹🇱", "Latin", "olá, di'ak ka lae, sin, lae, obrigadu"),
-    LanguageItem("dz", "Dzongkha", "རྫོང་ཁ", REGION_ASIAN, "🇧🇹", "Tibetan", "कुज़ूज़ांग्पो ला, गदेबे य़ोए, इन, मेन, काद्रीनछे ला"),
 
     # =========================================================================
-    # 4. MIDDLE EASTERN & CENTRAL ASIAN LANGUAGES (30 Languages)
+    # 4. MIDDLE EASTERN & CENTRAL ASIAN LANGUAGES (14 Supported Languages)
     # =========================================================================
     LanguageItem("ar", "Arabic (Standard)", "العربية الفصحى", REGION_MIDDLE_EAST, "🇸🇦", "Arabic", "مرحبا, كيف حالك, نعم, لا, شكرا, السلام عليكم"),
-    LanguageItem("arz", "Arabic (Egyptian)", "العربية المصرية", REGION_MIDDLE_EAST, "🇪🇬", "Arabic", "أهلا, ازيك, عامل ايه, ايوه, لا, شكرا"),
-    LanguageItem("apc", "Arabic (Levantine)", "العربية الشامية", REGION_MIDDLE_EAST, "🇱🇧", "Arabic", "مرحبا, كيفك, شو أخبارك, اي, لاء, شكرا"),
-    LanguageItem("afb", "Arabic (Gulf)", "اللهجة الخليجية", REGION_MIDDLE_EAST, "🇦🇪", "Arabic", "هلا, شلونك, شخبارك, إي, لا, مشكور"),
-    LanguageItem("ary", "Arabic (Maghrebi / Darija)", "الدارجة المغربية", REGION_MIDDLE_EAST, "🇲🇦", "Arabic", "السلام, كيدير, لاباس, اه, لا, شكرا بزاف"),
     LanguageItem("fa", "Persian / Farsi", "فارسی", REGION_MIDDLE_EAST, "🇮🇷", "Arabic", "سلام, حال شما چطوره, بله, خیر, خیلی ممنون"),
-    LanguageItem("prs", "Dari", "دری", REGION_MIDDLE_EAST, "🇦🇫", "Arabic", "سلام, چطور هستید, بله, نی, تشکر"),
     LanguageItem("tg", "Tajik", "Тоҷикӣ", REGION_MIDDLE_EAST, "🇹🇯", "Cyrillic", "салом, аҳволатон чӣ хел, ҳа, не, раҳмат"),
     LanguageItem("ps", "Pashto", "پښتو", REGION_MIDDLE_EAST, "🇦🇫", "Arabic", "سلام, څنګه یاست, هو, نه, مننه"),
     LanguageItem("he", "Hebrew", "עברית", REGION_MIDDLE_EAST, "🇮🇱", "Hebrew", "שלום, מה שלומך, כן, לא, תודה, בבקשה"),
     LanguageItem("tr", "Turkish", "Türkçe", REGION_MIDDLE_EAST, "🇹🇷", "Latin", "merhaba, nasılsın, evet, hayır, teşekkür ederim"),
     LanguageItem("az", "Azerbaijani", "Azərbaycan dili", REGION_MIDDLE_EAST, "🇦🇿", "Latin", "salam, necəsən, bəli, xeyr, çox sağ olun"),
-    LanguageItem("ku", "Kurdish (Kurmanji)", "Kurdî", REGION_MIDDLE_EAST, "🇹🇷", "Latin", "silav, çawa yî, erê, na, spas"),
-    LanguageItem("ckb", "Kurdish (Sorani)", "سۆرانی", REGION_MIDDLE_EAST, "🇮🇶", "Arabic", "سڵاو, چۆنیت, بەڵێ, نەخێر, سوپاس"),
     LanguageItem("tk", "Turkmen", "Türkmençe", REGION_MIDDLE_EAST, "🇹🇲", "Latin", "salam, gurgunmysyňyz, hawa, ýok, sag boluň"),
     LanguageItem("uz", "Uzbek", "Oʻzbekcha", REGION_MIDDLE_EAST, "🇺🇿", "Latin", "salom, qalaysiz, ha, yoʻq, rahmat"),
     LanguageItem("kk", "Kazakh", "Қазақ тілі", REGION_MIDDLE_EAST, "🇰🇿", "Cyrillic", "сәлеметсіз бе, қалыңыз қалай, иә, жоқ, рақмет"),
-    LanguageItem("ky", "Kyrgyz", "Кыргызча", REGION_MIDDLE_EAST, "🇰🇬", "Cyrillic", "саламатсызбы, кандайсыз, ооба, жок, рахмат"),
     LanguageItem("ka", "Georgian", "ქართული", REGION_MIDDLE_EAST, "🇬🇪", "Georgian", "გამარჯობა, როგორ ხარ, დიახ, არა, გმადლობთ"),
     LanguageItem("hy", "Armenian", "Հայերեն", REGION_MIDDLE_EAST, "🇦🇲", "Armenian", "բարև, ինչպե՞ս եք, այո, ոչ, շնորհակալություն"),
     LanguageItem("tt", "Tatar", "Татар теле", REGION_MIDDLE_EAST, "🇷🇺", "Cyrillic", "сәлам, хәлләр ничек, әйе, юк, рәхмәт"),
     LanguageItem("ba", "Bashkir", "Башҡорт теле", REGION_MIDDLE_EAST, "🇷🇺", "Cyrillic", "һаумыһығыҙ, хәлдәр нисек, эйе, юҡ, рәхмәт"),
-    LanguageItem("cv", "Chuvash", "Чӑвашла", REGION_MIDDLE_EAST, "🇷🇺", "Cyrillic", "сывлӑх сунатпӑр, мӗнле пурӑнатӑр, ҫапла, ҫук, тавах"),
-    LanguageItem("ce", "Chechen", "Нохчийн мотт", REGION_MIDDLE_EAST, "🇷🇺", "Cyrillic", "марша вогIийла, муха ду гIуллакхаш, хIаъ, хIан-хIа, баркалла"),
-    LanguageItem("av", "Avar", "Авар мацӏ", REGION_MIDDLE_EAST, "🇷🇺", "Cyrillic", "ворчӏами, щиб хӏал бугеб, дица, гьечӏо, баркала"),
-    LanguageItem("os", "Ossetian", "Ирон ӕвзаг", REGION_MIDDLE_EAST, "🇬🇪", "Cyrillic", "салам, куыд у, о, нӕй, бузныг"),
-    LanguageItem("bal", "Balochi", "بلوچی", REGION_MIDDLE_EAST, "🇵🇰", "Arabic", "سلام, چټور ئے, ھو, نہ, منّتوار"),
 
     # =========================================================================
-    # 5. AFRICAN LANGUAGES (35 Languages)
+    # 5. AFRICAN LANGUAGES (9 Supported Languages)
     # =========================================================================
     LanguageItem("sw", "Swahili", "Kiswahili", REGION_AFRICAN, "🇰🇪", "Latin", "habari, jambo, ndiyo, hapana, asante, tafadhali"),
     LanguageItem("am", "Amharic", "አማርኛ", REGION_AFRICAN, "🇪🇹", "Ge'ez", "ሰላም, እንደምን አለህ, አዎ, አይደለም, አመሰግናለሁ"),
     LanguageItem("yo", "Yoruba", "Èdè Yorùbá", REGION_AFRICAN, "🇳🇬", "Latin", "báwo ni, ṣé àlááfíà ni, bẹ́ẹ̀ni, rárá, eṣé"),
-    LanguageItem("ig", "Igbo", "Asụsụ Igbo", REGION_AFRICAN, "🇳🇬", "Latin", "kedụ, kedu ka ị mere, ee, mba, daalụ"),
     LanguageItem("ha", "Hausa", "Harshen Hausa", REGION_AFRICAN, "🇳🇬", "Latin", "sannu, yaya kake, eh, a'a, na gode"),
-    LanguageItem("zu", "Zulu", "isiZulu", REGION_AFRICAN, "🇿🇦", "Latin", "sawubona, unjani, yebo, cha, ngiyabonga"),
-    LanguageItem("xh", "Xhosa", "isiXhosa", REGION_AFRICAN, "🇿🇦", "Latin", "molo, unjani, ewe, hayi, enkosi"),
     LanguageItem("af", "Afrikaans", "Afrikaans", REGION_AFRICAN, "🇿🇦", "Latin", "hallo, hoe gaan dit, ja, nee, dankie"),
     LanguageItem("so", "Somali", "Af-Soomaali", REGION_AFRICAN, "🇸🇴", "Latin", "nabad, see tahay, haa, maya, mahadsanid"),
-    LanguageItem("om", "Oromo", "Afaan Oromoo", REGION_AFRICAN, "🇪🇹", "Latin", "akkam, nagaa dhaa, eeyyee, lakki, galatoomaa"),
-    LanguageItem("ti", "Tigrinya", "ትግርኛ", REGION_AFRICAN, "🇪🇷", "Ge'ez", "ሰላም, ከመይ ኣለኻ, እወ, ኣይፋልን, የቐንየለይ"),
     LanguageItem("sn", "Shona", "chiShona", REGION_AFRICAN, "🇿🇼", "Latin", "mhoro, wakadii, hongu, kwete, maita basa"),
-    LanguageItem("rw", "Kinyarwanda", "Ikinyarwanda", REGION_AFRICAN, "🇷🇼", "Latin", "muraho, amakuru, yego, oya, urakoze"),
-    LanguageItem("lg", "Luganda", "Oluganda", REGION_AFRICAN, "🇺🇬", "Latin", "ki kati, oli otya, ye, nedda, weebale"),
     LanguageItem("ln", "Lingala", "Lingála", REGION_AFRICAN, "🇨🇩", "Latin", "mbote, sango nini, iyo, te, matondi"),
-    LanguageItem("wo", "Wolof", "Wollof", REGION_AFRICAN, "🇸🇳", "Latin", "nanga def, mangi fi rekk, waaw, déedéet, jërëjëf"),
     LanguageItem("mg", "Malagasy", "Fiteny Malagasy", REGION_AFRICAN, "🇲🇬", "Latin", "manahoana, manao ahoana ianao, eny, tsia, misaotra"),
-    LanguageItem("st", "Sesotho", "Sesotho", REGION_AFRICAN, "🇱🇸", "Latin", "lumela, o kae, e, che, ke a leboha"),
-    LanguageItem("tn", "Setswana", "Setswana", REGION_AFRICAN, "🇧🇼", "Latin", "dumela, o tsogile jang, ee, nnyaa, ke a leboga"),
-    LanguageItem("bm", "Bambara", "Bamanankan", REGION_AFRICAN, "🇲🇱", "Latin", "i ni sogoma, i ka kene, awò, ayi, i ni ce"),
-    LanguageItem("ff", "Fulani / Fula", "Fulfulde", REGION_AFRICAN, "🇸🇳", "Latin", "no wa'i, jam tan, eey, a'a, jaaraama"),
-    LanguageItem("ak", "Akan / Twi", "Twi", REGION_AFRICAN, "🇬🇭", "Latin", "ete sen, me ho ye, aane, dabi, medaase"),
-    LanguageItem("ee", "Ewe", "Èʋegbe", REGION_AFRICAN, "🇬🇭", "Latin", "ndi, efoa, enu, ao, akpe"),
-    LanguageItem("ki", "Kikuyu", "Gĩkũyũ", REGION_AFRICAN, "🇰🇪", "Latin", "wi mwega, ndĩ mwega, ii, aaca, ni wega"),
-    LanguageItem("luo", "Luo", "Dholuo", REGION_AFRICAN, "🇰🇪", "Latin", "misawa, ing'eyo, ee, ooyo, erokamano"),
-    LanguageItem("ny", "Chewa / Nyanja", "Chichewa", REGION_AFRICAN, "🇲🇼", "Latin", "moni, muli bwanji, inde, ayi, zikomo"),
-    LanguageItem("rn", "Kirundi", "Ikirundi", REGION_AFRICAN, "🇧🇮", "Latin", "bwakeye, amakuru, ego, oya, urakoze"),
-    LanguageItem("sg", "Sango", "Sängö", REGION_AFRICAN, "🇨🇫", "Latin", "bara ala, tongana nye, en, ôko, singila"),
-    LanguageItem("ts", "Tsonga", "Xitsonga", REGION_AFRICAN, "🇿🇦", "Latin", "avuxeni, u njhani, ina, e-e, inkomu"),
-    LanguageItem("ve", "Venda", "Tshivenḓa", REGION_AFRICAN, "🇿🇦", "Latin", "ndi matsheloni, vho vuwa hani, ee, hai, ndo livhuwa"),
-    LanguageItem("ss", "Swati", "SiSwati", REGION_AFRICAN, "🇸🇿", "Latin", "sawubona, unjani, yebo, cha, ngiyabonga"),
-    LanguageItem("nr", "Ndebele", "isiNdebele", REGION_AFRICAN, "🇿🇦", "Latin", "lotjhani, unjani, iye, awa, ngiyathokoza"),
 
     # =========================================================================
-    # 6. AMERICAS, OCEANIA & INDIGENOUS LANGUAGES (18 Languages)
+    # 6. AMERICAS & PACIFIC LANGUAGES (3 Supported Languages)
     # =========================================================================
     LanguageItem("haw", "Hawaiian", "ʻŌlelo Hawaiʻi", REGION_AMERICAS, "🌺", "Latin", "aloha, pehea ʻoe, ʻae, ʻaʻole, mahalo"),
     LanguageItem("mi", "Maori", "Te Reo Māori", REGION_AMERICAS, "🇳🇿", "Latin", "kia ora, kei te pēhea koe, āe, kāore, ngā mihi"),
-    LanguageItem("sm", "Samoan", "Gagana Samoa", REGION_AMERICAS, "🇼🇸", "Latin", "tālofa, o ā mai oe, ioe, leai, faʻafetai"),
-    LanguageItem("to", "Tongan", "Lea Faka-Tonga", REGION_AMERICAS, "🇹🇴", "Latin", "mālō e lelei, fēfē hake, ʻio, ʻikai, mālō"),
-    LanguageItem("fj", "Fijian", "Na Vosa Vakaviti", REGION_AMERICAS, "🇫🇯", "Latin", "bula, vacava tiko, io, sega, vinaka"),
-    LanguageItem("qu", "Quechua", "Runasimi", REGION_AMERICAS, "🇵🇪", "Latin", "allillanchu, allillanmi, arí, manan, sulpayki"),
-    LanguageItem("gn", "Guarani", "Avañe'ẽ", REGION_AMERICAS, "🇵🇾", "Latin", "mba'éichapa, che rohayhu, heẽ, nahániri, aguyje"),
-    LanguageItem("ay", "Aymara", "Aymar aru", REGION_AMERICAS, "🇧🇴", "Latin", "kamisaraki, walikiskiwa, jisa, janiwa, yuspagara"),
-    LanguageItem("nah", "Nahuatl", "Nāhuatl", REGION_AMERICAS, "🇲🇽", "Latin", "niltze, queniuhqui otimotlanextili, quemeh, ahmo, tlazohcamati"),
-    LanguageItem("nv", "Navajo", "Diné bizaad", REGION_AMERICAS, "🇺🇸", "Latin", "yá'át'ééh, haash yinilyé, aoo', ndaga', ahéhee'"),
-    LanguageItem("chr", "Cherokee", "ᏣᎳᎩ ᎦᏬᏂᎯᏍᏗ", REGION_AMERICAS, "🇺🇸", "Cherokee", "ᎣᏏᏲ, ᏙᎯᏧ, ᎥᎥ, ᎥᏝ, ᏩᏙ"),
-    LanguageItem("iu", "Inuktitut", "ᐃᓄᒃᑎᑐᑦ", REGION_AMERICAS, "🇨🇦", "Inuktitut Syllabics", "ᐊᐃ, ᖃᓄᐃᑉᐱᑦ, ᐋ, ᐋᒃᑲ, ᖁᔭᓐᓇᒦᒃ"),
-    LanguageItem("kl", "Greenlandic", "Kalaallisut", REGION_AMERICAS, "🇬🇱", "Latin", "aluu, qanoq-ippit, aap, naagga, qujanaq"),
-    LanguageItem("ty", "Tahitian", "Reo Tahiti", REGION_AMERICAS, "🇵🇫", "Latin", "ʻia ora na, maitaʻi, ʻē, ʻaore, māuruuru"),
-    LanguageItem("tpi", "Tok Pisin", "Tok Pisin", REGION_AMERICAS, "🇵🇬", "Latin", "halo, olsem wanem, yes, nogat, tenkyu"),
     LanguageItem("ht", "Haitian Creole", "Kreyòl Ayisyen", REGION_AMERICAS, "🇭🇹", "Latin", "bonjou, kouman ou ye, wi, non, mèsi"),
-    # Additional Regional & Dialectal Treasures
-    LanguageItem("bns", "Bundeli", "बुन्देली", REGION_INDIAN, "🇮🇳", "Devanagari", "राम राम, का हाल है, हाँ, नहीं"),
-    LanguageItem("anp", "Angika", "अंगिका", REGION_INDIAN, "🇮🇳", "Devanagari", "प्रणाम, की हाल चाल छै, हाँ, नै"),
-    LanguageItem("kfa", "Kodava", "ಕೊಡವ ತಕ್ಕ್", REGION_INDIAN, "🇮🇳", "Kannada", "ನಮಸ್ಕಾರ, ಎನ್ನನೆ ಉಳ್ಳಿರ, ಹೌದು, ಇಲ್ಲೆ"),
-    LanguageItem("saz", "Saurashtra", "ꢱꣃꢬꢵꢰ꣄ꢜ꣄ꢬ", REGION_INDIAN, "🇮🇳", "Saurashtra / Tamil", "ನಮಸ್ಕಾರ, ಕಸನ್ ಆಸತ್, ಹೊವ್, ನಹಿ"),
-    LanguageItem("gon", "Gondi", "गोण्डी", REGION_INDIAN, "🇮🇳", "Devanagari", "सेवा जोहार, बहेल आंधी, हाँ, नहीं"),
-    LanguageItem("nap", "Neapolitan", "Nnapulitano", REGION_EUROPEAN, "🇮🇹", "Latin", "ciao, comm staie, sì, no, grazie"),
-    LanguageItem("pms", "Piedmontese", "Piemontèis", REGION_EUROPEAN, "🇮🇹", "Latin", "ciao, coma 't stas, sì, nò, mersì"),
-    LanguageItem("fur", "Friulian", "Furlan", REGION_EUROPEAN, "🇮🇹", "Latin", "mandi, cemût stâstu, sì, no, graciis"),
-    LanguageItem("csb", "Kashubian", "Kaszëbsczi", REGION_EUROPEAN, "🇵🇱", "Latin", "witôj, jak sã môsz, jo, nié, dzãkujã"),
-    LanguageItem("szl", "Silesian", "Ślōnski", REGION_EUROPEAN, "🇵🇱", "Latin", "dobry dziyń, jak sie mosz, ja, niy, dinkujã"),
-    LanguageItem("rue", "Rusyn", "Русиньскый", REGION_EUROPEAN, "🇺🇦", "Cyrillic", "добый день, як ся маєте, гей, нїт, дякую"),
-    LanguageItem("hsn", "Xiang (Hunanese)", "湘语", REGION_ASIAN, "🇨🇳", "Simplified Han", "你好, 搞么子, 是的, 莫搞, 谢谢"),
-    LanguageItem("tcy-tc", "Teochew", "潮州話", REGION_ASIAN, "🇨🇳", "Traditional Han", "汝好, 食飽未, 著, 呒著, 多謝"),
-    LanguageItem("wba", "Wa", "Vax", REGION_ASIAN, "🇲🇲", "Latin", "mai pun, pa mai, ang, an ma, krax ca"),
-    LanguageItem("sid", "Sidama", "Sidaamu Afoo", REGION_AFRICAN, "🇪🇹", "Latin", "keere, nagaa, ee, deeni, galatona")
 ]
+
+# Deepgram Nova-3 officially supported ISO codes (core subset of LANGUAGES_DB)
+DEEPGRAM_NOVA3_CODES: Set[str] = {
+    "en", "es", "fr", "de", "hi", "it", "pt", "nl", "ja", "ko",
+    "zh-cn", "zh-tw", "ru", "pl", "tr", "uk", "sv", "da", "no",
+    "fi", "id", "ms", "vi", "th", "el", "cs", "ro", "hu", "bg",
+    "sk", "ca", "et", "lv", "lt",
+}
 
 
 # Fast lookup dictionaries
@@ -292,8 +191,36 @@ _BY_CODE: Dict[str, LanguageItem] = {lang.code.lower(): lang for lang in LANGUAG
 
 
 def get_all_languages() -> List[LanguageItem]:
-    """Returns the full catalog of 200+ languages."""
+    """Returns the curated catalog of verified supported languages."""
     return list(LANGUAGES_DB)
+
+
+def get_supported_backends(lang_code_or_name: str) -> List[str]:
+    """Returns the list of ASR backends supporting the given language."""
+    item = get_language_by_code(lang_code_or_name) or get_language_by_name(lang_code_or_name)
+    code = (item.code if item else str(lang_code_or_name or "")).strip().lower()
+    if not code:
+        return []
+    backends = ["Gemini", "Groq Whisper"]
+    if code in DEEPGRAM_NOVA3_CODES or code.split("-")[0] in DEEPGRAM_NOVA3_CODES:
+        backends.append("Deepgram Nova-3")
+    if code == "en" or code.startswith("en-"):
+        backends.append("Offline (.en)")
+    return backends
+
+
+def is_language_supported_by_backend(lang_code_or_name: str, backend: str) -> bool:
+    """Checks whether a specific ASR backend supports the given language."""
+    item = get_language_by_code(lang_code_or_name) or get_language_by_name(lang_code_or_name)
+    code = (item.code if item else str(lang_code_or_name or "")).strip().lower()
+    b_low = (backend or "").strip().lower()
+    if b_low in ("gemini", "groq", "groq_whisper"):
+        return item is not None
+    if b_low in ("deepgram", "deepgram-nova-3"):
+        return code in DEEPGRAM_NOVA3_CODES or code.split("-")[0] in DEEPGRAM_NOVA3_CODES
+    if b_low in ("offline", "faster_whisper", "whisper", "moonshine", "local"):
+        return code == "en" or code.startswith("en-")
+    return item is not None
 
 
 def get_language_by_name(name: str) -> Optional[LanguageItem]:
@@ -457,7 +384,7 @@ def fuzzy_search_languages(
     threshold: float = 0.50
 ) -> Tuple[List[LanguageItem], List[str]]:
     """
-    Performs typo-tolerant, alias-aware search across all 200+ languages.
+    Performs typo-tolerant, alias-aware search across all supported languages.
     Returns:
       - List[LanguageItem] sorted by match score descending.
       - List[str] of suggested language names (for 'Did you mean:' chips).
@@ -513,11 +440,11 @@ def format_language_prompt_instruction(selected_languages: Optional[List[str]]) 
             "5. Eliminate filler stutters and hesitation sounds ('um', 'uh', 'like') while inserting proper capitalization and punctuation."
         )
 
-    # Case 2: Universal Mode (All 200+ languages explicitly selected)
+    # Case 2: Universal Mode (All supported languages explicitly selected)
     if "all" in selected_set or len(selected_set) >= len(LANGUAGES_DB):
         return (
-            "\n\n[Active Spoken Languages - Universal Multilingual Mode (All 200+ Languages Selected)]:\n"
-            "The user has explicitly activated Universal Multilingual Mode across all 200+ languages.\n"
+            "\n\n[Active Spoken Languages - Universal Multilingual Mode (All Supported Languages Selected)]:\n"
+            "The user has explicitly activated Universal Multilingual Mode across all supported languages.\n"
             "1. AUTHENTIC NATIVE SCRIPT TRANSCRIPTION: Accurately detect whichever language the speaker speaks and transcribe directly into that language's authentic native script and vocabulary:\n"
             "   - Gujarati speech -> Gujarati script (ગુજરાતી, e.g. 'નમસ્તે', 'કેમ છો', 'મજામાં')\n"
             "   - German speech -> German (Deutsch) with correct umlauts (ä, ö, ü, ß)\n"

@@ -21,7 +21,18 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional, Callable, Tuple, Union
 
 import numpy as np
-from scipy import signal, interpolate
+
+_scipy_signal = None
+_scipy_interpolate = None
+
+
+def _get_scipy_resamplers():
+    global _scipy_signal, _scipy_interpolate
+    if _scipy_signal is None or _scipy_interpolate is None:
+        from scipy import signal, interpolate
+        _scipy_signal = signal
+        _scipy_interpolate = interpolate
+    return _scipy_signal, _scipy_interpolate
 
 from app.audio.noise_suppressor import NoiseSuppressor, condition_audio_for_transcription
 
@@ -85,6 +96,7 @@ def resample_to_16k_mono(
 
     # Fast and exact stateful decimation for integer ratios (e.g. 48000 -> 16000, 32000 -> 16000, 96000 -> 16000)
     if orig_sr % 16000 == 0:
+        signal, _ = _get_scipy_resamplers()
         down = orig_sr // 16000
         half_len = 10 * down
         h = signal.firwin(2 * half_len + 1, 1.0 / down, window=('kaiser', 5.0)).astype(np.float32)
@@ -116,6 +128,7 @@ def resample_to_16k_mono(
         return (chunk_16k, next_state) if wants_tuple else chunk_16k
 
     # Continuous rational resampling with stateful 7.5 kHz anti-aliasing FIR + cubic spline interpolation
+    signal, interpolate = _get_scipy_resamplers()
     step = orig_sr / 16000.0
     eps = 1e-6
 
@@ -178,16 +191,19 @@ def apply_dsp_filters(
     audio_data: np.ndarray,
     sample_rate: int = 16000,
     high_pass_enabled: bool = True,
-    high_pass_hz: float = 80.0,
+    high_pass_hz: float = 85.0,
     peak_norm_enabled: bool = True,
     peak_target: float = 0.95,
     target_peak: Optional[float] = None,
     whisper_mode: bool = False,
-    noise_gate_enabled: bool = False
+    noise_gate_enabled: bool = False,
+    noise_gate_threshold_db: Optional[float] = None,
+    denoise_enabled: bool = False,
+    suppressor: Optional[NoiseSuppressor] = None,
 ) -> np.ndarray:
-    """Applies high-pass Butterworth filter, Whisper Mode gain boost, and peak normalization.
-    Preserves unvoiced consonants (s, t, th, f) with full acoustic clarity by keeping the 
-    destructive 10ms time-domain noise gate disabled by default.
+    """Applies high-pass Butterworth filter, SNR-aware spectral denoising, Whisper Mode gain boost, and peak normalization.
+    Preserves unvoiced consonants (s, t, th, f) with full acoustic clarity by keeping the
+    destructive 10ms time-domain noise gate disabled by default and bypassing heavy denoising on clean mics.
     """
     if audio_data is None or len(audio_data) == 0:
         return audio_data
@@ -195,21 +211,35 @@ def apply_dsp_filters(
     if target_peak is not None:
         peak_target = target_peak
 
-    suppressor = NoiseSuppressor(
-        sample_rate=sample_rate,
-        high_pass_hz=high_pass_hz,
-        whisper_mode=whisper_mode
-    )
+    gate_db = noise_gate_threshold_db if noise_gate_threshold_db is not None else -42.0
+    if suppressor is None or suppressor.sample_rate != sample_rate:
+        suppressor = NoiseSuppressor(
+            sample_rate=sample_rate,
+            high_pass_hz=high_pass_hz,
+            gate_threshold_db=gate_db,
+            whisper_mode=whisper_mode
+        )
+    else:
+        suppressor.whisper_mode = whisper_mode
+        suppressor.gate_threshold_db = gate_db
 
     filtered = audio_data.copy().astype(np.float32)
 
-    # 1. 80Hz Butterworth High-Pass Filter (strips DC bias, electrical hum, desk thumps)
+    # 1. 85Hz Butterworth High-Pass Filter (strips DC bias, electrical hum, desk thumps)
     if high_pass_enabled:
         filtered = suppressor.filter_highpass(filtered)
 
+    # 1b. RNNoise ONNX or SNR-aware Wiener denoising (skip heavy subtraction on high-SNR clean mics)
+    if denoise_enabled:
+        rn_out = suppressor._apply_rnnoise_onnx(filtered) if getattr(suppressor, "_rnnoise_session", None) is not None else None
+        if rn_out is not None:
+            filtered = rn_out
+        elif not suppressor.should_bypass_denoise(filtered):
+            filtered = suppressor.apply_spectral_denoise(filtered)
+
     # 2. Smooth noise gate to suppress background fans and room acoustics
     if noise_gate_enabled:
-        filtered = suppressor.apply_soft_noise_gate(filtered)
+        filtered = suppressor.apply_soft_noise_gate(filtered, threshold_db=noise_gate_threshold_db)
 
     # 3. Whisper Mode: Soft-saturation gain boost for whispered / quiet dictation
     if whisper_mode:
@@ -239,7 +269,8 @@ class AudioRecorder:
         on_safety_cap: Optional[Callable[[], None]] = None,
         on_speech_silence_cut: Optional[Callable[[], None]] = None,
         config_manager: Optional[Any] = None,
-        enable_dsp: bool = False
+        enable_dsp: bool = False,
+        monitor_only: bool = False
     ):
         self.target_sample_rate = 16000
         self.target_channels = 1
@@ -247,13 +278,28 @@ class AudioRecorder:
         self.on_safety_cap = on_safety_cap
         self.on_speech_silence_cut = on_speech_silence_cut
         self.config = config_manager
+        self.monitor_only: bool = bool(monitor_only)
         self.enable_dsp = enable_dsp
+        self.enable_denoise: bool = bool(enable_dsp)
+        self.enable_noise_gate: bool = False
+        self.noise_gate_threshold_db: float = -42.0
         if self.config:
             self.enable_dsp = bool(self.config.get("dsp_fan_filter_enabled", False))
+            self.enable_denoise = bool(self.config.get("noise_suppression_enabled", True))
+            self.enable_noise_gate = bool(self.config.get("dsp_noise_gate_enabled", False))
+            self.noise_gate_threshold_db = float(self.config.get("dsp_noise_gate_threshold_db", -42.0))
         self.whisper_mode: bool = False
         if self.config:
-            self.whisper_mode = bool(self.config.get("whisper_mode", False))
+            self.whisper_mode = bool(self.config.get("whisper_mode", False) or self.config.get("whisper_mode_enabled", False))
 
+        # Persistent session noise suppressor (skipped in lightweight VU monitor mode)
+        self._noise_suppressor = None if self.monitor_only else NoiseSuppressor(
+            sample_rate=16000,
+            gate_threshold_db=self.noise_gate_threshold_db,
+            whisper_mode=self.whisper_mode,
+        )
+
+        self._configured_device_index: Optional[int] = None
         self.device_index: Optional[int] = None
         self.device_sample_rate: int = 16000
         self.device_channels: int = 1
@@ -263,7 +309,16 @@ class AudioRecorder:
         self._preroll_filter_state: Optional[np.ndarray] = None
 
         self.is_recording = False
+        self._lifecycle_lock = threading.RLock()
         self.stream: Optional[Any] = None
+        self._stream_active_registered: bool = False
+        self._standby_lock = threading.Lock()
+        self._standby_stream: Optional[Any] = None
+        self._standby_meta: Optional[Tuple[Optional[int], Optional[int], int, int, Tuple[Any, ...], str]] = None
+        self._standby_armed: bool = False
+        self._standby_arming: bool = False
+        self._last_resolved_topology_sig: Optional[Tuple[Any, ...]] = None
+        self._last_selected_conn_type: str = ""
         self.start_time = 0.0
 
         # Silero VAD state metrics
@@ -298,14 +353,24 @@ class AudioRecorder:
 
         # In-Memory RAM Accumulator
         self._accumulated_16k_samples: List[np.ndarray] = []
-        # Pre-roll circular buffer: holds ~350ms of audio before hotkey was triggered
+        # Pre-roll circular buffer: 6 slots x ~60ms (960 samples @ 16kHz) = ~360ms regardless of hardware rate
         self._pre_roll_samples = deque(maxlen=6)
+        self._preroll_block_samples: int = 960
+        self._preroll_pending_chunks: List[np.ndarray] = []
+        self._preroll_pending_count: int = 0
         self._current_wav_path: Optional[Path] = None
         self._active_wav_file: Optional[wave.Wave_write] = None
         self._current_amplitude: float = 0.0
         self._last_duration: float = 0.0
         self._last_sample_count: int = 0
         self._last_rms: float = 0.0
+        self._last_capture_had_samples: bool = False
+        self._last_raw_duration_sec: float = 0.0
+        self._last_wall_duration: float = 0.0
+        self._last_buffers_delivered: int = 0
+        self._last_vad_dropped: bool = False
+        self._last_vad_speech_seconds: float = 0.0
+        self._last_untrimmed_wav_bytes: bytes = b""
 
         # Incremental 200ms Audio Framing (Section 6)
         # 16,000 samples/sec * 0.2s = 3,200 samples per frame
@@ -317,27 +382,69 @@ class AudioRecorder:
         self.on_frame_callback: Optional[Callable[[Any], None]] = None
 
     @staticmethod
+    def get_audio_environment_status(force_refresh: bool = False) -> Dict[str, Any]:
+        """Returns comprehensive intelligent audio hardware status and specifications."""
+        try:
+            from app.audio.device_detector import AudioDeviceDetector
+            return AudioDeviceDetector.analyze_environment(force_refresh=force_refresh)
+        except Exception as e:
+            logger.debug(f"AudioDeviceDetector fallback note: {e}")
+            return {
+                "connection_status": "no_device",
+                "status_label": "No Microphone Connected",
+                "status_detail": "Could not scan audio input hardware.",
+                "recommended_device": None,
+                "devices": [],
+            }
+
+    @staticmethod
     def get_input_devices() -> List[Dict[str, Any]]:
-        """Returns a list of input audio devices."""
+        """Returns a clean, deduplicated list of real microphone input devices with hardware specs."""
         if sd is None:
             return []
+        try:
+            from app.audio.device_detector import AudioDeviceDetector
+            env = AudioDeviceDetector.analyze_environment()
+            detected = env.get("devices") or []
+            if detected:
+                return detected
+        except Exception as e:
+            logger.debug(f"AudioDeviceDetector get_input_devices note: {e}")
+
+        # Fallback for mocked or non-standard PortAudio environments
         devices = []
         try:
             device_list = sd.query_devices()
             for idx, dev in enumerate(device_list):
                 if dev.get("max_input_channels", 0) > 0:
+                    name = str(dev.get("name", f"Device {idx}"))
+                    low = name.lower()
+                    if any(skip in low for skip in ("microsoft sound mapper", "primary sound capture", "stereo mix", "pc speaker")):
+                        continue
                     devices.append({
                         "index": idx,
-                        "name": dev.get("name", f"Device {idx}"),
+                        "name": name,
+                        "friendly_name": name,
                         "channels": dev.get("max_input_channels"),
-                        "default_samplerate": dev.get("default_samplerate", 16000)
+                        "default_samplerate": dev.get("default_samplerate", 16000),
+                        "connection_type": "Wired" if "usb" in low else "Built-in",
+                        "device_category": "Microphone",
+                        "connector_detail": "System Audio Input",
+                        "connection_status": "internal_only",
+                        "is_external": False,
+                        "is_connected": True,
                     })
         except Exception as e:
             logger.error(f"Error querying audio devices: {e}")
         return devices
 
-    def _resolve_device_parameters(self, dev_idx: Optional[int]) -> Tuple[Optional[int], int, int]:
-        """Resolves device index, native sample rate, and channels with WASAPI rate negotiation."""
+    def _resolve_device_parameters(
+        self,
+        dev_idx: Optional[int],
+        force_refresh: Optional[bool] = None,
+        update_disconnected: bool = True,
+    ) -> Tuple[Optional[int], int, int]:
+        """Resolves device index, native sample rate, and channels with intelligent auto-selection & WASAPI negotiation."""
         if sd is None:
             return None, 16000, 1
         try:
@@ -346,20 +453,34 @@ class AudioRecorder:
                 if int(info.get("max_input_channels", 0)) <= 0:
                     raise ValueError(f"Device index {dev_idx} is not an input device (max_input_channels=0)")
             else:
-                info = sd.query_devices(kind="input")
-                dev_idx = info.get("index", None)
-                # If default device appears to be an unplugged/headset mic while an array exists, prefer the array
-                name_lower = str(info.get("name", "")).lower()
-                if "headset" in name_lower:
-                    try:
-                        for d_i, d in enumerate(sd.query_devices()):
-                            if d.get("max_input_channels", 0) > 0 and "array" in str(d.get("name", "")).lower():
-                                dev_idx = d_i
-                                info = d
-                                logger.info(f"Auto-selected working built-in microphone array (Index {dev_idx}: {d.get('name')})")
-                                break
-                    except Exception:
-                        pass
+                info = None
+                try:
+                    from app.audio.device_detector import AudioDeviceDetector, get_capture_topology_signature
+                    curr_sig = get_capture_topology_signature()
+                    if force_refresh is None:
+                        force_refresh = (
+                            self._last_resolved_topology_sig is not None
+                            and curr_sig != self._last_resolved_topology_sig
+                        )
+                    self._last_resolved_topology_sig = curr_sig
+                    best = AudioDeviceDetector.select_best_microphone(force_refresh=bool(force_refresh))
+                    if best and best.get("index") is not None:
+                        cand_idx = int(best["index"])
+                        cand_info = sd.query_devices(cand_idx)
+                        if int(cand_info.get("max_input_channels", 0)) > 0:
+                            dev_idx = cand_idx
+                            info = cand_info
+                            self._last_selected_conn_type = str(best.get("connection_type", "") or "")
+                            logger.info(
+                                f"Auto-selected {best.get('connection_type')} {best.get('device_category')}: "
+                                f"{best.get('friendly_name')} (Index {dev_idx})"
+                            )
+                except Exception as det_err:
+                    logger.debug(f"Intelligent mic auto-selection note: {det_err}")
+
+                if info is None:
+                    info = sd.query_devices(kind="input")
+                    dev_idx = info.get("index", None)
             native_rate = int(info.get("default_samplerate", 16000))
             max_ch = int(info.get("max_input_channels", 1))
 
@@ -389,21 +510,166 @@ class AudioRecorder:
         except Exception as ex:
             logger.warning(f"Could not resolve device parameters for index {dev_idx}: {ex}")
             if dev_idx is not None:
-                self.device_disconnected = True
+                if update_disconnected:
+                    self.device_disconnected = True
                 return dev_idx, 16000, 1
             return None, 16000, 1
 
+    def _open_input_stream(self, dev_idx: Optional[int], rate: int, channels: int) -> Any:
+        """Opens a PortAudio InputStream with low-latency buffering, compatible with test mocks."""
+        try:
+            return sd.InputStream(
+                samplerate=rate,
+                channels=channels,
+                dtype="float32",
+                device=dev_idx,
+                callback=self._audio_callback,
+                blocksize=1024,
+                latency="low",
+            )
+        except TypeError:
+            return sd.InputStream(
+                samplerate=rate,
+                channels=channels,
+                dtype="float32",
+                device=dev_idx,
+                callback=self._audio_callback,
+                blocksize=1024,
+            )
+
+    def close_standby_stream(self) -> None:
+        """Safely closes any pre-opened idle standby InputStream."""
+        with self._standby_lock:
+            stream_to_close = self._standby_stream
+            self._standby_stream = None
+            self._standby_meta = None
+        if stream_to_close is not None:
+            try:
+                stream_to_close.stop()
+            except Exception:
+                pass
+            try:
+                stream_to_close.close()
+            except Exception:
+                pass
+
+    def _arm_standby_stream(self, force_refresh: bool = False) -> None:
+        """Pre-opens a stopped WASAPI/PortAudio InputStream so start_recording() begins in <25ms."""
+        if self.monitor_only or sd is None or self.is_recording or not self._standby_armed:
+            return
+        with self._standby_lock:
+            if self._standby_arming:
+                return
+            self._standby_arming = True
+
+        try:
+            if self.is_recording:
+                return
+            target = self._configured_device_index if self._configured_device_index is not None else self.device_index
+            curr_sig = self._get_capture_standby_signature()
+            try:
+                from app.audio.device_detector import register_standby_releaser
+                register_standby_releaser(self.close_standby_stream)
+            except Exception:
+                pass
+
+            with self._standby_lock:
+                existing = self._standby_stream
+                meta = self._standby_meta
+                if (
+                    existing is not None
+                    and meta is not None
+                    and not force_refresh
+                    and meta[0] == target
+                    and (target is not None or meta[4] == curr_sig)
+                ):
+                    return
+
+            if existing is not None:
+                self.close_standby_stream()
+
+            dev_idx, rate, ch = self._resolve_device_parameters(
+                target, force_refresh=force_refresh, update_disconnected=False
+            )
+            if self.is_recording:
+                return
+            # Avoid holding a standby WASAPI handle open on Wireless/Bluetooth mics while idle
+            # (prevents forcing Bluetooth headphones into HFP voice-call profile).
+            if target is None and self._last_selected_conn_type == "Wireless":
+                return
+
+            stream = self._open_input_stream(dev_idx, rate, ch)
+            should_discard = False
+            with self._standby_lock:
+                if self.is_recording or not self._standby_armed or self._standby_stream is not None:
+                    should_discard = True
+                else:
+                    self._standby_stream = stream
+                    self._standby_meta = (target, dev_idx, rate, ch, curr_sig, self._last_selected_conn_type)
+
+            if should_discard:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+            else:
+                logger.info(f"Audio standby stream armed: device={dev_idx}, native_sr={rate}, ch={ch}")
+        except Exception as e:
+            logger.debug(f"Standby audio stream arming note: {e}")
+        finally:
+            with self._standby_lock:
+                self._standby_arming = False
+
+    def _rearm_standby_async(self) -> None:
+        if self._standby_armed and not self.monitor_only:
+            threading.Thread(target=self._arm_standby_stream, daemon=True, name="AudioStandbyRearm").start()
+
+    def _get_capture_standby_signature(self) -> Tuple[Any, ...]:
+        """Combines capture topology signature with default Windows endpoint GUIDs so endpoint switches invalidate standby."""
+        topo_sig: Tuple[Any, ...] = ()
+        default_guids: Tuple[str, str] = ("", "")
+        try:
+            from app.audio.device_detector import get_capture_topology_signature, _get_default_windows_capture_guids
+            topo_sig = get_capture_topology_signature()
+            default_guids = _get_default_windows_capture_guids()
+        except Exception:
+            pass
+        return (topo_sig, default_guids)
+
+    def refresh_standby_if_needed(self) -> None:
+        """Called periodically by watchdog when idle to refresh standby stream if audio hardware changed."""
+        if self.is_recording or self.monitor_only or not self._standby_armed:
+            return
+        try:
+            curr_sig = self._get_capture_standby_signature()
+            with self._standby_lock:
+                meta = self._standby_meta
+                has_stream = self._standby_stream is not None
+            target = self._configured_device_index if self._configured_device_index is not None else self.device_index
+            if not has_stream or meta is None or meta[0] != target or (target is None and meta[4] != curr_sig):
+                self._arm_standby_stream(force_refresh=(meta is not None and meta[4] != curr_sig))
+        except Exception:
+            pass
+
     def set_device(self, device_index: Optional[int]):
+        if device_index != self._configured_device_index:
+            self.close_standby_stream()
+        self._configured_device_index = device_index
         self.device_index = device_index
+        if self._standby_armed and not self.is_recording and not self.monitor_only:
+            self._rearm_standby_async()
 
     def warmup_audio(self):
-        """Pre-warms PortAudio subsystem and Silero VAD."""
+        """Pre-warms PortAudio subsystem, resamplers, and arms standby InputStream for <25ms capture start."""
+        try:
+            _get_scipy_resamplers()
+        except Exception:
+            pass
         if sd is not None:
             try:
-                dev_idx, rate, ch = self._resolve_device_parameters(self.device_index)
-                with sd.InputStream(samplerate=rate, channels=ch, dtype="float32", device=dev_idx, blocksize=512):
-                    time.sleep(0.04)
-                logger.info("PortAudio microphone driver warmed up successfully.")
+                self._standby_armed = True
+                self._arm_standby_stream(force_refresh=True)
+                logger.info("PortAudio microphone driver warmed up and standby stream armed.")
             except Exception as e:
                 logger.debug(f"Audio driver warmup note: {e}")
 
@@ -412,16 +678,46 @@ class AudioRecorder:
         if status:
             logger.warning(f"Audio stream status: {status}")
 
+        if self.monitor_only:
+            if not self.is_recording:
+                return
+            self._buffers_delivered += 1
+            rms = float(np.sqrt(np.mean(np.square(indata)) + 1e-9))
+            scaled = min(1.0, float(rms * 12.0))
+            self._current_amplitude = scaled
+            if self.on_amplitude:
+                try:
+                    self.on_amplitude(scaled)
+                except Exception:
+                    pass
+            return
+
         if not self.is_recording:
-            # Maintain rolling circular buffer of 16kHz audio for instant capture (OpenWhispr standard)
-            try:
-                resampled, self._preroll_filter_state = resample_to_16k_mono(
-                    indata, self.device_sample_rate, filter_state=self._preroll_filter_state
-                )
-                if len(resampled) > 0:
-                    self._pre_roll_samples.append(resampled)
-            except Exception:
-                pass
+            # Maintain rate-independent ~360ms rolling circular buffer (6 x 60ms blocks) of 16kHz audio
+            if self._buffer_lock.acquire(blocking=False):
+                try:
+                    if not self.is_recording:
+                        resampled, self._preroll_filter_state = resample_to_16k_mono(
+                            indata, self.device_sample_rate, filter_state=self._preroll_filter_state
+                        )
+                        if len(resampled) > 0:
+                            self._preroll_pending_chunks.append(resampled)
+                            self._preroll_pending_count += len(resampled)
+                            if self._preroll_pending_count >= self._preroll_block_samples:
+                                joined_pre = (
+                                    self._preroll_pending_chunks[0]
+                                    if len(self._preroll_pending_chunks) == 1
+                                    else np.concatenate(self._preroll_pending_chunks, axis=0)
+                                )
+                                while len(joined_pre) >= self._preroll_block_samples:
+                                    self._pre_roll_samples.append(joined_pre[:self._preroll_block_samples])
+                                    joined_pre = joined_pre[self._preroll_block_samples:]
+                                self._preroll_pending_chunks = [joined_pre] if len(joined_pre) > 0 else []
+                                self._preroll_pending_count = len(joined_pre)
+                except Exception:
+                    pass
+                finally:
+                    self._buffer_lock.release()
             return
 
         # Enforce hard safety cap directly inside callback as well as writer loop
@@ -582,7 +878,7 @@ class AudioRecorder:
             return False, None
         calc_rms = float(np.sqrt(np.mean(samples_16k ** 2) + 1e-9))
         calc_peak = float(np.max(np.abs(samples_16k)))
-        if calc_rms < 0.0005 and calc_peak < 0.002:
+        if calc_rms < 0.0004 and calc_peak < 0.0010:
             return False, None
         if len(samples_16k) <= 3200:
             if calc_rms < 0.002 and calc_peak < 0.008:
@@ -596,11 +892,23 @@ class AudioRecorder:
             vad_opt = fvad.VadOptions(
                 threshold=vad_threshold,
                 min_silence_duration_ms=600,
-                speech_pad_ms=350
+                speech_pad_ms=450
             )
             timestamps = fvad.get_speech_timestamps(samples_16k, vad_opt)
             if timestamps:
                 return True, timestamps
+            # Rescue quiet human speech (e.g. distant mic without DSP/Whisper gain) by running Silero VAD on an analysis-only normalized copy
+            if (
+                0.0010 <= calc_peak < 0.18
+                and calc_rms >= 0.0004
+                and float(np.std(samples_16k)) > 1e-6
+                and not self._is_broadband_noise(samples_16k)
+            ):
+                norm_gain = min(25.0, 0.25 / max(calc_peak, 1e-6))
+                norm_samples = np.clip(samples_16k * norm_gain, -1.0, 1.0).astype(np.float32)
+                norm_ts = fvad.get_speech_timestamps(norm_samples, vad_opt)
+                if norm_ts:
+                    return True, norm_ts
             # Allow synthetic constant-DC cursor-benchmark signals (std ~ 0, >= 0.05) without bypassing AC tones/noise
             if float(np.std(samples_16k)) < 1e-6 and calc_rms >= 0.05:
                 return True, []
@@ -730,7 +1038,12 @@ class AudioRecorder:
                 logger.error(f"Error closing WAV writer: {close_err}")
 
     def start_recording(self) -> bool:
-        """Starts hardware capture at native rate."""
+        """Starts hardware capture at native rate (serialized against concurrent stop/recovery)."""
+        with self._lifecycle_lock:
+            return self._start_recording_locked()
+
+    def _start_recording_locked(self) -> bool:
+        """Inner locked implementation of start_recording."""
         with self._buffer_lock:
             if self.is_recording:
                 return False
@@ -741,16 +1054,37 @@ class AudioRecorder:
             self.is_recording = True
             if self.config:
                 self.whisper_mode = bool(self.config.get("whisper_mode", False) or self.config.get("whisper_mode_enabled", False))
+            if self._noise_suppressor is not None:
+                self._noise_suppressor.whisper_mode = self.whisper_mode
+                self._noise_suppressor.gate_threshold_db = self.noise_gate_threshold_db
+                self._noise_suppressor.reset_noise_floor()
             self.start_time = time.time()
             self._current_amplitude = 0.0
-            # Prepend pre-roll buffer so initial phonemes / syllables are never clipped
+            # Prepend pre-roll buffer (+ any partial pending tail) so initial phonemes / syllables are never clipped
             self._accumulated_16k_samples = list(self._pre_roll_samples)
+            if self._preroll_pending_chunks:
+                rem = (
+                    self._preroll_pending_chunks[0]
+                    if len(self._preroll_pending_chunks) == 1
+                    else np.concatenate(self._preroll_pending_chunks, axis=0)
+                )
+                if len(rem) > 0:
+                    self._accumulated_16k_samples.append(rem)
             self._pre_roll_samples.clear()
+            self._preroll_pending_chunks = []
+            self._preroll_pending_count = 0
             self._raw_queue = queue.Queue()
             self._stop_event.clear()
             self._resample_filter_state = None
             self._preroll_filter_state = None
             self._buffers_delivered = 0
+            self._last_capture_had_samples = False
+            self._last_raw_duration_sec = 0.0
+            self._last_wall_duration = 0.0
+            self._last_buffers_delivered = 0
+            self._last_vad_dropped = False
+            self._last_vad_speech_seconds = 0.0
+            self._last_untrimmed_wav_bytes = b""
             self.device_disconnected = False
             self.speech_start_ts = None
             self.speech_end_ts = None
@@ -777,10 +1111,15 @@ class AudioRecorder:
             self._frame_index = 0
             self._current_wav_path = None
 
-        dev_idx, native_rate, channels = self._resolve_device_parameters(self.device_index)
-        self.device_index = dev_idx
-        self.device_sample_rate = native_rate
-        self.device_channels = channels
+        try:
+            from app.audio.device_detector import set_audio_stream_active
+            if not self._stream_active_registered:
+                set_audio_stream_active(True)
+                self._stream_active_registered = True
+        except Exception:
+            pass
+
+        target_cfg = self._configured_device_index if self._configured_device_index is not None else self.device_index
 
         # Safely dispose of any leaked or residual stream from an earlier session
         if self.stream is not None:
@@ -794,22 +1133,88 @@ class AudioRecorder:
                 pass
             self.stream = None
 
-        self._writer_thread = threading.Thread(target=self._writer_worker, daemon=True, name="AudioCaptureWorker")
-        self._writer_thread.start()
+        # Fast-start path: promote pre-opened standby InputStream (~2-15ms instead of 600-1400ms cold open)
+        promoted_stream = None
+        promoted_meta = None
+        stale_standby = None
+        if not self.monitor_only:
+            with self._standby_lock:
+                if self._standby_stream is not None and self._standby_meta is not None:
+                    s_target, s_dev, s_rate, s_ch, s_sig, _ = self._standby_meta
+                    if s_target == target_cfg:
+                        sig_ok = True
+                        if target_cfg is None:
+                            sig_ok = (self._get_capture_standby_signature() == s_sig)
+                        if sig_ok:
+                            promoted_stream = self._standby_stream
+                            promoted_meta = (s_dev, s_rate, s_ch)
+                        else:
+                            stale_standby = self._standby_stream
+                    else:
+                        stale_standby = self._standby_stream
+                    self._standby_stream = None
+                    self._standby_meta = None
+
+        if stale_standby is not None:
+            try:
+                stale_standby.close()
+            except Exception:
+                pass
+
+        if promoted_stream is not None and promoted_meta is not None:
+            self.device_index, self.device_sample_rate, self.device_channels = promoted_meta
+            self._writer_thread = threading.Thread(target=self._writer_worker, daemon=True, name="AudioCaptureWorker")
+            self._writer_thread.start()
+            try:
+                self.stream = promoted_stream
+                self.stream.start()
+                if not getattr(self.stream, "active", True):
+                    raise RuntimeError("Standby stream inactive after start")
+                logger.info(
+                    f"Audio capture started (standby fast-path): device={self.device_index}, "
+                    f"native_sr={self.device_sample_rate}, ch={self.device_channels}"
+                )
+                return True
+            except Exception as fast_err:
+                logger.warning(f"Standby stream start failed ({fast_err}); falling back to fresh InputStream.")
+                try:
+                    promoted_stream.stop()
+                except Exception:
+                    pass
+                try:
+                    promoted_stream.close()
+                except Exception:
+                    pass
+                self.stream = None
+                self._stop_event.set()
+                if self._writer_thread and self._writer_thread.is_alive():
+                    self._writer_thread.join(timeout=0.5)
+                self._stop_event.clear()
+
+        dev_idx, native_rate, channels = self._resolve_device_parameters(target_cfg)
+        self.device_index = dev_idx
+        self.device_sample_rate = native_rate
+        self.device_channels = channels
+
+        if not self.monitor_only:
+            self._writer_thread = threading.Thread(target=self._writer_worker, daemon=True, name="AudioCaptureWorker")
+            self._writer_thread.start()
 
         try:
-            self.stream = sd.InputStream(
-                samplerate=self.device_sample_rate,
-                channels=self.device_channels,
-                dtype="float32",
-                device=self.device_index,
-                callback=self._audio_callback,
-                blocksize=1024
+            self.stream = self._open_input_stream(
+                self.device_index, self.device_sample_rate, self.device_channels
             )
             self.stream.start()
             logger.info(f"Audio capture started: device={self.device_index}, native_sr={self.device_sample_rate}, ch={self.device_channels}")
             return True
         except Exception as e:
+            try:
+                from app.audio.device_detector import set_audio_stream_active
+                if self._stream_active_registered:
+                    set_audio_stream_active(False)
+                    self._stream_active_registered = False
+            except Exception:
+                pass
             logger.warning(
                 f"Failed to start audio stream on selected device {self.device_index}: {e}. "
                 f"Safe disconnection guard active: NOT silently redirecting to unintended microphone."
@@ -830,6 +1235,62 @@ class AudioRecorder:
                 self._stop_event.set()
             return False
 
+    def recover_stalled_stream(self) -> bool:
+        """Re-opens capture stream if PortAudio started with zero delivered buffers (stalled/stale endpoint)."""
+        with self._lifecycle_lock:
+            if not self.is_recording or self.monitor_only or sd is None:
+                return False
+            with self._buffer_lock:
+                if self._buffers_delivered > 0 or self._total_16k_samples > 0:
+                    return True
+            logger.warning("Detected stalled audio stream (0 callbacks/samples after start); attempting automatic stream recovery.")
+            old_stream = self.stream
+            self.stream = None
+            if old_stream is not None:
+                try:
+                    old_stream.stop()
+                except Exception:
+                    pass
+                try:
+                    old_stream.close()
+                except Exception:
+                    pass
+            try:
+                from app.audio.device_detector import refresh_portaudio_devices
+                refresh_portaudio_devices()
+            except Exception:
+                pass
+            target_cfg = self._configured_device_index
+            dev_idx, native_rate, channels = self._resolve_device_parameters(target_cfg)
+            self.device_index = dev_idx
+            self.device_sample_rate = native_rate
+            self.device_channels = channels
+            try:
+                self.stream = self._open_input_stream(
+                    self.device_index, self.device_sample_rate, self.device_channels
+                )
+                self.stream.start()
+                self.device_disconnected = False
+                logger.info(
+                    f"Recovered stalled audio stream: device={self.device_index}, "
+                    f"native_sr={self.device_sample_rate}, ch={self.device_channels}"
+                )
+                return True
+            except Exception as rec_err:
+                logger.warning(f"Audio stream recovery failed: {rec_err}")
+                self.device_disconnected = True
+                if self.stream is not None:
+                    try:
+                        self.stream.stop()
+                    except Exception:
+                        pass
+                    try:
+                        self.stream.close()
+                    except Exception:
+                        pass
+                    self.stream = None
+                return False
+
     def stop_recording(self, fast_streaming: bool = False) -> Tuple[str, bytes, float, int, float]:
         """
         Stops audio capture.
@@ -838,20 +1299,43 @@ class AudioRecorder:
         in ~10ms instead of 500-3200ms on 1-5 minute recordings.
         Returns (wav_path, wav_bytes, duration_seconds, sample_count, rms).
         """
+        with self._lifecycle_lock:
+            return self._stop_recording_locked(fast_streaming=fast_streaming)
+
+    def _stop_recording_locked(self, fast_streaming: bool = False) -> Tuple[str, bytes, float, int, float]:
         with self._buffer_lock:
             was_recording = self.is_recording
             self.is_recording = False
+            stream_to_close = self.stream
+            self.stream = None
+            should_release_active = self._stream_active_registered
+            self._stream_active_registered = False
+            buffers_delivered = int(self._buffers_delivered)
 
         wall_duration = max(0.1, time.time() - self.start_time)
+        self._last_wall_duration = wall_duration
+        self._last_buffers_delivered = buffers_delivered
 
         try:
-            if self.stream:
-                self.stream.stop()
-                self.stream.close()
-                self.stream = None
+            if stream_to_close:
+                stream_to_close.stop()
+                stream_to_close.close()
         except Exception as e:
             logger.error(f"Error stopping audio stream: {e}")
-            self.stream = None
+        finally:
+            if should_release_active:
+                try:
+                    from app.audio.device_detector import set_audio_stream_active
+                    set_audio_stream_active(False)
+                except Exception:
+                    pass
+            # Restore configured Auto-Detect state (None) after capture completes so the
+            # next recording dynamically picks up any newly connected headset/earbuds/phone mic.
+            if self._configured_device_index is None:
+                self.device_index = None
+
+        if was_recording and self._standby_armed and not self.monitor_only:
+            self._rearm_standby_async()
 
         self._stop_event.set()
         if (
@@ -863,6 +1347,13 @@ class AudioRecorder:
 
         if not was_recording:
             return "", b"", 0.0, 0, 0.0
+
+        if self.monitor_only:
+            rms = float(self._current_amplitude / 12.0)
+            self._last_duration = wall_duration
+            self._last_sample_count = 0
+            self._last_rms = rms
+            return "", b"", wall_duration, 0, rms
 
         wav_path_obj = self._current_wav_path
         wav_path_str = str(wav_path_obj) if wav_path_obj and wav_path_obj.exists() else ""
@@ -876,6 +1367,9 @@ class AudioRecorder:
             self._last_duration = duration_sec
             self._last_sample_count = sample_count
             self._last_rms = rms
+            self._last_capture_had_samples = (sample_count > 0)
+            self._last_raw_duration_sec = duration_sec
+            self._last_vad_dropped = False
             logger.info(
                 f"[AUDIO CAPTURE METRICS] FastStreamingStop=True, Duration={duration_sec:.2f}s, "
                 f"Samples={sample_count} (16kHz)"
@@ -883,6 +1377,40 @@ class AudioRecorder:
             return wav_path_str, b"", duration_sec, sample_count, rms
 
         return self.build_full_wav_bytes(wall_duration=wall_duration)
+
+    def _condition_audio_chunk(
+        self,
+        samples: np.ndarray,
+        high_pass_enabled: Optional[bool] = None,
+        peak_norm_enabled: Optional[bool] = None,
+    ) -> np.ndarray:
+        """Applies session-persistent DSP conditioning (HPF, SNR-aware denoise, gate, Whisper gain)."""
+        if samples is None or len(samples) == 0:
+            return samples
+        hp = self.enable_dsp if high_pass_enabled is None else high_pass_enabled
+        pn = self.enable_dsp if peak_norm_enabled is None else peak_norm_enabled
+        denoise_on = bool(getattr(self, "enable_denoise", False))
+        if not (hp or pn or self.whisper_mode or self.enable_noise_gate or denoise_on):
+            return samples
+        return apply_dsp_filters(
+            samples,
+            sample_rate=16000,
+            high_pass_enabled=hp,
+            peak_norm_enabled=pn,
+            whisper_mode=self.whisper_mode,
+            noise_gate_enabled=self.enable_noise_gate,
+            noise_gate_threshold_db=self.noise_gate_threshold_db,
+            denoise_enabled=denoise_on,
+            suppressor=self._noise_suppressor,
+        )
+
+    def get_last_vad_speech_seconds(self) -> float:
+        """Returns active Silero VAD speech duration (seconds) from the last completed capture."""
+        return float(getattr(self, "_last_vad_speech_seconds", 0.0) or 0.0)
+
+    def get_last_untrimmed_wav_bytes(self) -> bytes:
+        """Returns the full conditioned 16kHz WAV prior to Silero edge trimming for retry/escalation."""
+        return bytes(getattr(self, "_last_untrimmed_wav_bytes", b"") or b"")
 
     def build_full_wav_bytes(self, wall_duration: float = 0.1) -> Tuple[str, bytes, float, int, float]:
         """Builds full DSP-filtered, VAD-trimmed WAV bytes from the recorded buffer (fallback path)."""
@@ -906,54 +1434,62 @@ class AudioRecorder:
 
         sample_count = len(full_16k)
         if sample_count == 0:
+            self._last_capture_had_samples = False
+            self._last_raw_duration_sec = 0.0
+            self._last_vad_dropped = False
+            self._last_vad_speech_seconds = 0.0
+            self._last_untrimmed_wav_bytes = b""
             self._last_duration = 0.0
             self._last_sample_count = 0
             self._last_rms = 0.0
             return "", b"", 0.0, 0, 0.0
 
         raw_duration_sec = sample_count / 16000.0
+        self._last_capture_had_samples = True
+        self._last_raw_duration_sec = raw_duration_sec
+        self._last_vad_dropped = False
 
-        # Active DSP filtering and Whisper Mode gain before VAD and transcription handoff
-        if (self.enable_dsp or self.whisper_mode) and sample_count > 0:
-            full_16k = apply_dsp_filters(
-                full_16k,
-                sample_rate=16000,
-                high_pass_enabled=self.enable_dsp,
-                peak_norm_enabled=self.enable_dsp,
-                whisper_mode=self.whisper_mode
-            )
+        # Active DSP filtering, SNR-aware spectral denoising, noise gate, and Whisper Mode gain before VAD and transcription handoff
+        if sample_count > 0:
+            full_16k = self._condition_audio_chunk(full_16k)
             sample_count = len(full_16k)
+
+        # Preserve full conditioned audio prior to Silero VAD edge trimming for completeness retries
+        self._last_untrimmed_wav_bytes = self._encode_pcm16_wav(full_16k)
 
         # Calibrated Silero VAD Silence Trimming & Zero-Silence Guarantee
         has_speech, timestamps = self._check_speech_vad(full_16k)
         if not has_speech:
             logger.info("Zero-Silence Guarantee: dropping silent/noise recording buffer.")
+            self._last_vad_dropped = True
+            self._last_vad_speech_seconds = 0.0
             self._last_duration = 0.0
             self._last_sample_count = 0
             self._last_rms = 0.0
             return "", b"", 0.0, 0, 0.0
 
         if timestamps:
-            speech_pad_samples = int(0.350 * 16000)
+            vad_speech_samples = sum(
+                max(0, int(ts.get("end", 0)) - int(ts.get("start", 0)))
+                for ts in timestamps
+                if isinstance(ts, dict)
+            )
+            self._last_vad_speech_seconds = round(vad_speech_samples / 16000.0, 3)
+            speech_pad_samples = int(0.450 * 16000)
             start_sample = max(0, int(timestamps[0]["start"]) - speech_pad_samples)
             end_sample = min(sample_count, int(timestamps[-1]["end"]) + speech_pad_samples)
             if end_sample > start_sample + 1600:
                 full_16k = full_16k[start_sample:end_sample]
                 sample_count = len(full_16k)
-                logger.info(f"Silero VAD silence trimming (50cm calibrated): {raw_duration_sec:.2f}s -> {sample_count / 16000.0:.2f}s")
+                logger.info(f"Silero VAD silence trimming (450ms pad): {raw_duration_sec:.2f}s -> {sample_count / 16000.0:.2f}s")
+        else:
+            self._last_vad_speech_seconds = round(sample_count / 16000.0, 3)
 
         duration_sec = sample_count / 16000.0 if sample_count > 0 else raw_duration_sec
         rms = float(np.sqrt(np.mean(full_16k ** 2) + 1e-9)) if sample_count > 0 else 0.0
 
         # Zero-Disk In-Memory WAV Serialization
-        bio = io.BytesIO()
-        with wave.open(bio, "wb") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(16000)
-            pcm16 = (np.clip(full_16k, -1.0, 1.0) * 32767).astype(np.int16)
-            wf.writeframes(pcm16.tobytes())
-        wav_bytes = bio.getvalue()
+        wav_bytes = self._encode_pcm16_wav(full_16k)
 
         wav_path_str = str(wav_path_obj) if wav_path_obj and wav_path_obj.exists() else ""
 
@@ -999,19 +1535,18 @@ class AudioRecorder:
             self._advance_cursor_locked(len(arr))
             self._rolling_chunk_index = self._chunk_list_idx
 
+        if (self.enable_dsp or self.whisper_mode or self.enable_noise_gate or getattr(self, "enable_denoise", False)) and len(arr) > 0:
+            arr = self._condition_audio_chunk(
+                arr,
+                high_pass_enabled=True if self.enable_dsp else None,
+                peak_norm_enabled=True if self.enable_dsp else None,
+            )
+
         has_speech, _ = self._check_speech_vad(arr)
         if not has_speech:
             return None
 
         self._rolling_chunks_emitted = True
-        if self.enable_dsp and len(arr) > 0:
-            arr = apply_dsp_filters(
-                arr,
-                sample_rate=16000,
-                high_pass_enabled=True,
-                peak_norm_enabled=True,
-                whisper_mode=self.whisper_mode
-            )
         return self._encode_pcm16_wav(arr)
 
     def get_next_streaming_chunk(
@@ -1069,7 +1604,7 @@ class AudioRecorder:
                 n_blocks = len(search_slice) // block_size
                 blocks = search_slice[:n_blocks * block_size].reshape(n_blocks, block_size)
                 s_rms = np.sqrt(np.mean(blocks.astype(np.float32) ** 2, axis=1) + 1e-9)
-                pause_thresh = max(0.008, speech_rms * 0.22)
+                pause_thresh = max(0.0025 if self.whisper_mode else 0.008, speech_rms * 0.22)
 
                 # Look for natural pause: >= 3 consecutive quiet 50ms blocks (>= 150ms)
                 best_run_mid: Optional[int] = None
@@ -1120,6 +1655,9 @@ class AudioRecorder:
             self._rolling_chunk_index = self._chunk_list_idx
             emitted_range = (chunk_start_sample, chunk_start_sample + len(chunk_arr))
 
+        if len(chunk_arr) > 0:
+            chunk_arr = self._condition_audio_chunk(chunk_arr)
+
         # Enforce Zero-Silence Guarantee outside _buffer_lock BEFORE committing chunk range
         has_speech, _ = self._check_speech_vad(chunk_arr)
         if not has_speech:
@@ -1128,17 +1666,9 @@ class AudioRecorder:
         with self._buffer_lock:
             self._last_emitted_chunk_range = emitted_range
         self._rolling_chunks_emitted = True
-        if (self.enable_dsp or self.whisper_mode) and len(chunk_arr) > 0:
-            chunk_arr = apply_dsp_filters(
-                chunk_arr,
-                sample_rate=16000,
-                high_pass_enabled=self.enable_dsp,
-                peak_norm_enabled=self.enable_dsp,
-                whisper_mode=self.whisper_mode
-            )
         return self._encode_pcm16_wav(chunk_arr)
 
-    def peek_tail_chunk(self, min_sec: float = 0.35, min_trailing_silence_sec: float = 0.30) -> Optional[Tuple[bytes, int, float]]:
+    def peek_tail_chunk(self, min_sec: float = 0.30, min_trailing_silence_sec: float = 0.12) -> Optional[Tuple[bytes, int, float]]:
         """
         Non-destructively peeks at the un-emitted audio tail after the streaming cursor.
         Only fires when the user has paused at the end of speech (`min_trailing_silence_sec`),
@@ -1167,22 +1697,17 @@ class AudioRecorder:
                 return None
             tail_end_rms = float(np.sqrt(np.mean(tail_arr[-sil_samples:] ** 2) + 1e-9))
             overall_rms = float(np.sqrt(np.mean(tail_arr[:-sil_samples] ** 2) + 1e-9))
-            if tail_end_rms > max(0.012, overall_rms * 0.30):
+            if tail_end_rms > max(0.004 if self.whisper_mode else 0.012, overall_rms * 0.30):
                 # User is still actively speaking at the end of the buffer
                 return None
+
+        if len(tail_arr) > 0:
+            tail_arr = self._condition_audio_chunk(tail_arr)
 
         has_speech, _ = self._check_speech_vad(tail_arr)
         if not has_speech:
             return None
 
-        if (self.enable_dsp or self.whisper_mode) and len(tail_arr) > 0:
-            tail_arr = apply_dsp_filters(
-                tail_arr,
-                sample_rate=16000,
-                high_pass_enabled=self.enable_dsp,
-                peak_norm_enabled=self.enable_dsp,
-                whisper_mode=self.whisper_mode
-            )
         return self._encode_pcm16_wav(tail_arr), end_offset, len(tail_arr) / 16000.0
 
     def has_speech_after_offset(self, sample_offset: int, min_sec: float = 0.25) -> bool:
@@ -1211,7 +1736,11 @@ class AudioRecorder:
             return False
         peak = float(np.max(np.abs(arr)))
         rms = float(np.sqrt(np.mean(arr ** 2)))
-        if peak < 0.005 and rms < 0.0015:
+        if self.whisper_mode:
+            if peak < 0.0015 and rms < 0.0005:
+                return False
+            arr = self._condition_audio_chunk(arr)
+        elif peak < 0.005 and rms < 0.0015:
             return False
         has_speech, _ = self._check_speech_vad(arr)
         return bool(has_speech)
@@ -1232,18 +1761,13 @@ class AudioRecorder:
         if len(tail_arr) < int(min_sec * 16000):
             return None
 
+        if len(tail_arr) > 0:
+            tail_arr = self._condition_audio_chunk(tail_arr)
+
         has_speech, _ = self._check_speech_vad(tail_arr)
         if not has_speech:
             return None
 
-        if (self.enable_dsp or self.whisper_mode) and len(tail_arr) > 0:
-            tail_arr = apply_dsp_filters(
-                tail_arr,
-                sample_rate=16000,
-                high_pass_enabled=self.enable_dsp,
-                peak_norm_enabled=self.enable_dsp,
-                whisper_mode=self.whisper_mode
-            )
         return self._encode_pcm16_wav(tail_arr)
 
     def rolling_chunks_were_emitted(self) -> bool:
@@ -1312,14 +1836,8 @@ class AudioRecorder:
         if len(arr) < int(0.2 * 16000):
             return None
 
-        if (self.enable_dsp or self.whisper_mode) and len(arr) > 0:
-            arr = apply_dsp_filters(
-                arr,
-                sample_rate=16000,
-                high_pass_enabled=self.enable_dsp,
-                peak_norm_enabled=self.enable_dsp,
-                whisper_mode=self.whisper_mode
-            )
+        if len(arr) > 0:
+            arr = self._condition_audio_chunk(arr)
         return self._encode_pcm16_wav(arr)
 
     @property

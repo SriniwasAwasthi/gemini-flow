@@ -83,6 +83,7 @@ TRANSFORM_PRESETS: Dict[TransformType, TransformPreset] = {
             "Rewrite the following text to maximize clarity, elegance, and readability while faithfully "
             "preserving the author's original voice, meaning, proper names, tenses, technical terms, and key facts. "
             "Filter unnecessary speech fillers and stutter repetitions. Format intelligently into clean paragraphs or bullet points where appropriate. "
+            "Format all clock times strictly as H:MM AM or H:MM PM (e.g., 5:40 PM, 5:40 AM, 3:10 AM, 19:34 PM), never using dots (5.40) or lowercase dotted forms (a.m./p.m.). "
             "Output ONLY the rewritten text without commentary."
         ),
         recommended_model="gemini-3.5-flash-lite",
@@ -98,6 +99,7 @@ TRANSFORM_PRESETS: Dict[TransformType, TransformPreset] = {
             "professional English. Strictly preserve the original meaning, context, tenses, technical terminology, and tone. "
             "Filter unnecessary speech fillers (such as 'um', 'uh', 'you know', 'like') and accidental repetitions without truncating "
             "or losing meaningful information. Format intelligently into paragraphs, bullet points, or numbered lists where appropriate. "
+            "Format all clock times strictly as H:MM AM or H:MM PM (e.g., 5:40 PM, 5:40 AM, 3:10 AM, 19:34 PM), never using dots (5.40) or lowercase dotted forms (a.m./p.m.), while preserving the user's AM/PM indicator. "
             "Output ONLY the transformed text without commentary, preambles, explanations, or quotes."
         ),
         recommended_model="gemini-3.5-flash-lite",
@@ -111,7 +113,7 @@ TRANSFORM_PRESETS: Dict[TransformType, TransformPreset] = {
         system_instruction=(
             "Proofread the following text with zero hallucination. Strictly correct all spelling, typos, punctuation, "
             "capitalization, subject-verb agreement, and grammatical slips. Preserve all words, phrasing, proper names, "
-            "numbers, and technical terms exactly without altering the intended meaning. Output ONLY the corrected text without any explanations or quotation marks."
+            "numbers, and technical terms exactly without altering the intended meaning. Format clock times strictly as H:MM AM or H:MM PM (e.g., 5:40 PM, 5:40 AM). Output ONLY the corrected text without any explanations or quotation marks."
         ),
         recommended_model="gemini-3.5-flash-lite",
         temperature=0.1,
@@ -1169,6 +1171,11 @@ class TransformEngine:
             return cls._build_5_part_prompt_from_content("")
 
         raw = text.strip()
+        try:
+            from app.intelligence.post_processing import normalize_time_expressions
+            raw = normalize_time_expressions(raw)
+        except Exception:
+            pass
 
         # If GeminiTransformService or model client provided, delegate prompt meta-generation directly
         if model_client is not None and hasattr(model_client, "transform_to_ai_prompt"):
@@ -1188,7 +1195,13 @@ class TransformEngine:
                 logger.debug(f"model_client transform_text note: {e}")
 
         # Build genuine 5-part structure from extracted content
-        return cls._build_5_part_prompt_from_content(raw)
+        out_prompt = cls._build_5_part_prompt_from_content(raw)
+        try:
+            from app.intelligence.post_processing import normalize_time_expressions
+            out_prompt = normalize_time_expressions(out_prompt)
+        except Exception:
+            pass
+        return out_prompt
 
     @classmethod
     def transform_text(
@@ -1245,6 +1258,12 @@ class TransformEngine:
 
         # 4. Smart bullet / paragraph formatting
         formatted = cls.format_smart_structure(polished)
+        if transform_type != TransformType.TECHNICAL:
+            try:
+                from app.intelligence.post_processing import normalize_time_expressions
+                formatted = normalize_time_expressions(formatted)
+            except Exception:
+                pass
 
         return formatted
 

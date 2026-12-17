@@ -314,6 +314,11 @@ class ContextualSelfCorrectionEngine:
             return text
 
         result = text.strip()
+        try:
+            from app.intelligence.post_processing import normalize_time_expressions
+            result = normalize_time_expressions(result)
+        except Exception:
+            pass
         low = result.lower()
         has_cue = any(k in low for k in cls._CUE_QUICK_KEYWORDS)
         has_ellipsis = (".." in result or "…" in result or "-" in result)
@@ -338,13 +343,28 @@ class ContextualSelfCorrectionEngine:
             result = pats["am"].sub('AM', result)
 
         if has_cue:
-            # 0b. Pre-clean intra-sentence filler + compound cue:
+            # 0a. Run targeted AIPolishBrain overrides first (budget/duration/day/month/standard)
+            #     so targeted replacements never accidentally trigger coarse clause-level deletion.
+            try:
+                from app.intelligence.ai_polish_brain import AIPolishBrain
+                result = AIPolishBrain.resolve_self_corrections(result)
+            except Exception:
+                pass
+
+            # 0b. Pre-clean intra-sentence filler + compound cue ONLY for genuine short restarts
+            #     or overlapping clauses (never discard earlier unrelated speech in a long sentence).
             _m_clause_cue = pats["clause_cue"].match(result)
             if _m_clause_cue:
                 before_cue = _m_clause_cue.group(1).strip()
                 after_cue = _m_clause_cue.group(2).strip()
-                if "." not in before_cue and "!" not in before_cue and "?" not in before_cue:
-                    result = after_cue[0].upper() + after_cue[1:] if after_cue else result
+                if "." not in before_cue and "!" not in before_cue and "?" not in before_cue and after_cue:
+                    sw = {"a", "an", "the", "is", "are", "was", "were", "to", "in", "on", "at", "and", "or", "i", "we", "you", "my", "it"}
+                    bw = [w.lower() for w in re.findall(r"\b\w+\b", before_cue)]
+                    aw = [w.lower() for w in re.findall(r"\b\w+\b", after_cue)]
+                    b_content = {w[:4] for w in bw if w not in sw and len(w) >= 3}
+                    a_content = {w[:4] for w in aw if w not in sw and len(w) >= 3}
+                    if len(bw) <= 5 or (b_content and a_content and (b_content & a_content)):
+                        result = after_cue[0].upper() + after_cue[1:]
 
         # 1. Clean false start ellipsis restarts: "Use Gemini Fl... Gemini Flow." -> "Use Gemini Flow."
         if has_ellipsis:
@@ -453,7 +473,13 @@ class ContextualSelfCorrectionEngine:
                     cw1 = w1 - sw
                     cw2 = w2 - sw
                     common = cw1 & cw2
-                    if (common and len(common) / max(len(cw1), 1) >= 0.4) or (len(w1) <= 5 and len(w2) <= 5) or any(ord(c) > 127 for c in cl1):
+                    has_pause_before_cue = bool(re.search(r'(?:,|…|\.{2,})\s*$', result[:m_phr.start() + len(cl1) + 2]))
+                    has_digits_pair = bool(re.search(r'\d', cl1) and re.search(r'\d', cl2))
+                    if (
+                        (common and len(common) / max(len(cw1), 1) >= 0.4)
+                        or (len(w1) <= 5 and len(w2) <= 5 and cw1 and (has_pause_before_cue or has_digits_pair))
+                        or any(ord(c) > 127 for c in cl1)
+                    ):
                         cl2_clean = cl2[0].upper() + cl2[1:] if cl2 else ""
                         start_p, end_p = m_phr.span()
                         result = result[:start_p] + cl2_clean + result[end_p:]
@@ -487,13 +513,14 @@ class ContextualSelfCorrectionEngine:
 
                 result = " ".join(clean_s)
 
-        # 5. Restore protected decimals and time abbreviations
+        # 5. Restore protected decimals (keep canonical uppercase AM / PM time formatting)
         if '__DOT__' in result:
             result = result.replace('__DOT__', '.')
-        if 'PM' in result:
-            result = pats["pm_restore"].sub('p.m.', result)
-        if 'AM' in result:
-            result = pats["am_restore"].sub('a.m.', result)
+        try:
+            from app.intelligence.post_processing import normalize_time_expressions
+            result = normalize_time_expressions(result)
+        except Exception:
+            pass
 
         # Normalize spaces before punctuation
         result = pats["space_punct"].sub(r'\1', result)
@@ -508,7 +535,7 @@ class VoiceTriggerExpander:
     Expands configured voice trigger phrases into saved text content.
     - Operates at the beginning, middle, or end of longer utterances.
     - Preserves surrounding sentences and spacing.
-    - Normalizes case, punctuation, and phonetic variants (e.g. Srinivas / Sriniwas).
+    - Normalizes case, punctuation, and phrase boundary variants.
     - Expands exactly once per trigger occurrence.
     """
     @staticmethod
@@ -559,9 +586,11 @@ class VoiceTriggerExpander:
         return restored
 
     @staticmethod
-    def expand_triggers(text: str, snippets: List[Dict[str, str]]) -> str:
+    def expand_triggers(text: str, snippets: List[Dict[str, Any]]) -> str:
         if not text or not snippets:
             return text
+
+        from app.config import extract_snippet_triggers
 
         result = text
         low_result = result.lower()
@@ -569,137 +598,112 @@ class VoiceTriggerExpander:
         def normalize_tokens(s: str) -> List[str]:
             return re.sub(r"[^\w\s]", " ", s).lower().split()
 
+        trig_part_cache = globals().setdefault("_TRIGGER_PART_CACHE", {})
         trig_pat_cache = globals().setdefault("_TRIGGER_REGEX_CACHE", {})
 
         for snip in snippets:
-            trigger = snip.get("trigger", "").strip()
-            content = (snip.get("content") or snip.get("text") or "").strip()
-            if not trigger or not content:
+            triggers = extract_snippet_triggers(snip)
+            content = (snip.get("content") or snip.get("text") or "").strip() if isinstance(snip, dict) else ""
+            if not triggers or not content:
                 continue
 
-            variants = [trigger]
-            trig_low = trigger.lower()
-            if "srinivas" in trig_low:
-                variants.append(re.sub(r"\bsrinivas\b", "sriniwas", trigger, flags=re.IGNORECASE))
-            elif "sriniwas" in trig_low:
-                variants.append(re.sub(r"\bsriniwas\b", "srinivas", trigger, flags=re.IGNORECASE))
-
-            matched = False
-            for trig_var in variants:
-                cached = trig_pat_cache.get(trig_var)
-                if cached is None:
-                    trig_tokens = normalize_tokens(trig_var)
+            # Deduplicate by normalized token sequence and sort longest-first so multi-word
+            # triggers match before shorter sub-phrases.
+            variant_entries: List[Tuple[Tuple[str, ...], str]] = []
+            seen_tok_tuples: Set[Tuple[str, ...]] = set()
+            for trig_var in triggers:
+                part_entry = trig_part_cache.get(trig_var)
+                if part_entry is None:
+                    trig_tokens = tuple(normalize_tokens(trig_var))
                     if not trig_tokens:
-                        trig_pat_cache[trig_var] = ((), None)
-                        continue
-                    pattern_parts = [
-                        r"(?:srinivas|sriniwas)" if t in ("srinivas", "sriniwas") else re.escape(t)
-                        for t in trig_tokens
-                    ]
-                    regex_str = r"\b" + r"(?:[^\w\s]*\s+[^\w\s]*|[^\w\s]+)".join(pattern_parts) + r"\b[^\w\s]*"
-                    pattern = re.compile(regex_str, re.IGNORECASE)
-                    cached = (tuple(trig_tokens), pattern)
-                    if len(trig_pat_cache) > 256:
-                        trig_pat_cache.clear()
-                    trig_pat_cache[trig_var] = cached
-                trig_tokens, pattern = cached
-                if pattern is None:
-                    continue
-                if not all((t in low_result or t in ("srinivas", "sriniwas")) for t in trig_tokens):
-                    continue
-
-                # Expand every occurrence left-to-right without re-scanning inserted content
-                search_pos = 0
-                while True:
-                    m = pattern.search(result, search_pos)
-                    if not m:
-                        break
-                    start, end = m.span()
-                    prefix = result[:start].rstrip()
-                    suffix = result[end:].lstrip()
-
-                    # Strip spoken insertion cues immediately preceding the snippet trigger
-                    stripped_lead_cue = False
-                    if re.search(r'(?:^|\s)(?:please\s+)?(?:insert|paste|type)$', prefix, re.IGNORECASE):
-                        prefix = re.sub(r'(?:,\s*|\s+)?\b(?:please\s+)?(?:insert|paste|type)\s*$', '', prefix, flags=re.IGNORECASE).strip()
-                        stripped_lead_cue = True
-                    elif re.match(r'^(?:please\s+)?(?:insert|paste|type|add)\b', prefix, re.IGNORECASE) and len(prefix.split()) <= 3:
-                        prefix = re.sub(r'^(?:please\s+)?(?:insert|paste|type|add)\s*', '', prefix, flags=re.IGNORECASE).strip()
-                        stripped_lead_cue = True
-
-                    mid_sentence_connectors = {
-                        "to", "at", "for", "with", "in", "on", "from", "of", "by", "as", "into",
-                        "via", "add", "then", "and", "or", "the", "a", "an", "my", "your", "this", "that"
-                    }
-                    last_prefix_word = prefix.split()[-1].rstrip(".,!?:;").lower() if prefix.split() else ""
-                    if prefix and not prefix.endswith((".", "!", "?", ":", ";", ",")) and last_prefix_word not in mid_sentence_connectors:
-                        prefix = prefix + "."
-
-                    if suffix and suffix[0].islower() and prefix.endswith((".", "!", "?")):
-                        suffix = suffix[0].upper() + suffix[1:]
-
-                    inserted = content
-                    first_suffix_word = suffix.split()[0].rstrip(".,!?:;").lower() if suffix.split() else ""
-                    mid_sentence_suffix = (
-                        bool(prefix)
-                        and not prefix.endswith((".", "!", "?", ":", ";"))
-                        and bool(suffix)
-                        and suffix[0].islower()
-                    )
-                    if (
-                        suffix
-                        and not mid_sentence_suffix
-                        and not inserted.endswith((".", "!", "?", ":", ";"))
-                        and first_suffix_word not in {"and", "or", "with", "for", "to", "in", "on", "at", "from", "before", "after", "while", "when", "then"}
-                    ):
-                        inserted = inserted + "."
-
-                    if prefix and suffix:
-                        new_prefix_block = f"{prefix} {inserted}"
-                        result = f"{new_prefix_block} {suffix}".strip()
-                        search_pos = len(new_prefix_block) + 1
-                    elif prefix:
-                        new_prefix_block = f"{prefix} {inserted}"
-                        result = new_prefix_block.strip()
-                        search_pos = len(result)
+                        part_entry = ((), "")
                     else:
-                        result = f"{inserted} {suffix}".strip() if suffix else content
-                        search_pos = len(inserted) + (1 if suffix else 0)
+                        pattern_parts = [re.escape(t) for t in trig_tokens]
+                        regex_str = r"\b" + r"(?:[^\w\s]*\s+[^\w\s]*|[^\w\s]+)".join(pattern_parts) + r"\b[^\w\s]*"
+                        part_entry = (trig_tokens, regex_str)
+                    if len(trig_part_cache) > 512:
+                        trig_part_cache.clear()
+                    trig_part_cache[trig_var] = part_entry
 
-                    matched = True
-                    low_result = result.lower()
+                trig_tokens, regex_str = part_entry
+                if not trig_tokens or not regex_str or trig_tokens in seen_tok_tuples:
+                    continue
+                seen_tok_tuples.add(trig_tokens)
+                variant_entries.append((trig_tokens, regex_str))
 
-            if not matched:
-                trig_tokens = normalize_tokens(trigger)
-                if len(trig_tokens) >= 5:
-                    core_tokens = trig_tokens[:-1]
-                    if all((t in low_result or t in ("srinivas", "sriniwas")) for t in core_tokens):
-                        core_key = "__CORE__:" + " ".join(core_tokens)
-                        cached_core = trig_pat_cache.get(core_key)
-                        if cached_core is None:
-                            pattern_parts = [
-                                r"(?:srinivas|sriniwas)" if t in ("srinivas", "sriniwas") else re.escape(t)
-                                for t in core_tokens
-                            ]
-                            regex_str = r"\b" + r"(?:[^\w\s]*\s+[^\w\s]*|[^\w\s]+)".join(pattern_parts) + r"\b[^\w\s]*"
-                            cached_core = re.compile(regex_str, re.IGNORECASE)
-                            trig_pat_cache[core_key] = cached_core
-                        m = cached_core.search(result)
-                        if m:
-                            start, end = m.span()
-                            prefix = result[:start].rstrip()
-                            suffix = result[end:].lstrip()
-                            if prefix and not prefix.endswith((".", "!", "?", ":", ";", ",")):
-                                prefix = prefix + "."
-                            if suffix and suffix[0].islower():
-                                suffix = suffix[0].upper() + suffix[1:]
-                            if prefix and suffix:
-                                result = f"{prefix} {content} {suffix}".strip()
-                            elif prefix:
-                                result = f"{prefix} {content}".strip()
-                            else:
-                                result = f"{content} {suffix}".strip()
-                            low_result = result.lower()
+            if not variant_entries:
+                continue
+
+            variant_entries.sort(key=lambda item: (-len(item[0]), -len(item[1])))
+            active_parts = [part for toks, part in variant_entries if all(t in low_result for t in toks)]
+            if not active_parts:
+                continue
+
+            combined_key = tuple(active_parts)
+            pattern = trig_pat_cache.get(combined_key)
+            if pattern is None:
+                combined_str = active_parts[0] if len(active_parts) == 1 else (r"(?:" + "|".join(active_parts) + r")")
+                pattern = re.compile(combined_str, re.IGNORECASE)
+                if len(trig_pat_cache) > 256:
+                    trig_pat_cache.clear()
+                trig_pat_cache[combined_key] = pattern
+
+            # Expand every occurrence left-to-right without re-scanning inserted content
+            search_pos = 0
+            while True:
+                m = pattern.search(result, search_pos)
+                if not m:
+                    break
+                start, end = m.span()
+                prefix = result[:start].rstrip()
+                suffix = result[end:].lstrip()
+
+                # Strip spoken insertion cues immediately preceding the snippet trigger
+                if re.search(r'(?:^|\s)(?:please\s+)?(?:insert|paste|type)$', prefix, re.IGNORECASE):
+                    prefix = re.sub(r'(?:,\s*|\s+)?\b(?:please\s+)?(?:insert|paste|type)\s*$', '', prefix, flags=re.IGNORECASE).strip()
+                elif re.match(r'^(?:please\s+)?(?:insert|paste|type|add)\b', prefix, re.IGNORECASE) and len(prefix.split()) <= 3:
+                    prefix = re.sub(r'^(?:please\s+)?(?:insert|paste|type|add)\s*', '', prefix, flags=re.IGNORECASE).strip()
+
+                mid_sentence_connectors = {
+                    "to", "at", "for", "with", "in", "on", "from", "of", "by", "as", "into",
+                    "via", "add", "then", "and", "or", "the", "a", "an", "my", "your", "this", "that"
+                }
+                last_prefix_word = prefix.split()[-1].rstrip(".,!?:;").lower() if prefix.split() else ""
+                if prefix and not prefix.endswith((".", "!", "?", ":", ";", ",")) and last_prefix_word not in mid_sentence_connectors:
+                    prefix = prefix + "."
+
+                if suffix and suffix[0].islower() and prefix.endswith((".", "!", "?")):
+                    suffix = suffix[0].upper() + suffix[1:]
+
+                inserted = content
+                first_suffix_word = suffix.split()[0].rstrip(".,!?:;").lower() if suffix.split() else ""
+                mid_sentence_suffix = (
+                    bool(prefix)
+                    and not prefix.endswith((".", "!", "?", ":", ";"))
+                    and bool(suffix)
+                    and suffix[0].islower()
+                )
+                if (
+                    suffix
+                    and not mid_sentence_suffix
+                    and not inserted.endswith((".", "!", "?", ":", ";"))
+                    and first_suffix_word not in {"and", "or", "with", "for", "to", "in", "on", "at", "from", "before", "after", "while", "when", "then"}
+                ):
+                    inserted = inserted + "."
+
+                if prefix and suffix:
+                    new_prefix_block = f"{prefix} {inserted}"
+                    result = f"{new_prefix_block} {suffix}".strip()
+                    search_pos = len(new_prefix_block) + 1
+                elif prefix:
+                    new_prefix_block = f"{prefix} {inserted}"
+                    result = new_prefix_block.strip()
+                    search_pos = len(result)
+                else:
+                    result = f"{inserted} {suffix}".strip() if suffix else content
+                    search_pos = len(inserted) + (1 if suffix else 0)
+
+                low_result = result.lower()
 
         return result
 
@@ -812,18 +816,139 @@ _IDE_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 _QUESTION_START_RE = re.compile(r'^(?:can|could|would|will|is|are|does|do|did|what|where|why|how|who|which)\b', re.IGNORECASE)
+_GREETING_LEAD_RE = re.compile(
+    r'^(?:(?:hey|hi|hello)(?:\s+[A-Z][a-z]+)?|okay|ok|well|so|actually|btw|by\s+the\s+way)[,:\s]+',
+    re.IGNORECASE,
+)
+_AUX_QUESTION_RE = re.compile(
+    r'^(?:can|could|would|will|shall|should|may|might|is|are|was|were|am|do|does|did|have|has|had|'
+    r'aren\'?t|isn\'?t|wasn\'?t|weren\'?t|don\'?t|doesn\'?t|didn\'?t|won\'?t|wouldn\'?t|can\'?t|couldn\'?t|shouldn\'?t|haven\'?t|hasn\'?t|hadn\'?t)\s+'
+    r'(?:i|you|we|they|he|she|it|there|this|that|these|those|the|a|an|my|our|your|his|her|their|someone|somebody|anyone|anybody|everyone|nobody|[A-Z][a-z]+)\b',
+    re.IGNORECASE,
+)
+_WH_DIRECT_Q_RE = re.compile(
+    r'^(?:what|where|why|how|when|who|which|whose)\s+'
+    r'(?:is|are|was|were|am|do|does|did|can|could|will|would|shall|should|may|might|have|has|had|'
+    r'isn\'?t|aren\'?t|wasn\'?t|weren\'?t|don\'?t|doesn\'?t|didn\'?t|haven\'?t|hasn\'?t|won\'?t|wouldn\'?t|can\'?t|couldn\'?t|shouldn\'?t|'
+    r'time|about|else|if)\b',
+    re.IGNORECASE,
+)
+_WH_NP_Q_RE = re.compile(
+    r'^(?:what|which|whose)\s+(?:[a-z]+\s+){1,2}(?:is|are|was|were|do|does|did|can|could|will|would|should|have|has)\b',
+    re.IGNORECASE,
+)
+_HOW_DEG_Q_RE = re.compile(
+    r'^how\s+(?:many|much|long|far|often|fast|soon|old)\s+(?:is|are|was|were|do|does|did|can|could|will|would|should|have|has|\w+\s+(?:is|are|was|were|do|does|did|can|could|will|would|should|have|has))\b',
+    re.IGNORECASE,
+)
+_WH_DECLARATIVE_RE = re.compile(
+    r'^(?:what|where|why|how|when)\s+(?:i|we|you|they|he|she|it|this|that|the\s+\w+)\s+(?!is\b|are\b|was\b|were\b|do\b|does\b|did\b|can\b|could\b|will\b|would\b|should\b|have\b|has\b)\w+.*\b(?:is|are|was|were)\b',
+    re.IGNORECASE,
+)
+_TRANSITION_ADV_COMMA_RE = re.compile(
+    r'^(However|Therefore|Meanwhile|Furthermore|Moreover|Additionally|Unfortunately|Fortunately)\s+'
+    r'(?=(?:i|we|you|they|he|she|it|the|this|that|there|our|my|a|an)\b)',
+)
+_INTRO_SUBORDINATE_COMMA_RE = re.compile(
+    r'^((?:If|When|While|Although|Because|Since|Once|After|Before|Unless)\s+'
+    r'(?:the\s+|a\s+|an\s+|this\s+|that\s+|our\s+|my\s+|your\s+)?\w+(?:\s+\w+){1,8}?)\s+'
+    r'(?=(?:then\s+)?(?:i|we|you|they|he|she|it|there|no\s+\w+)\s+'
+    r'(?:am|is|are|was|were|have|has|had|will|would|can|could|should|may|might|must|need|want|stay|stayed|go|went|dropped|decreases|do|did|don\'?t|didn\'?t|won\'?t|buffered|checked|tested|found)\b)',
+    re.IGNORECASE,
+)
+_COORD_CLAUSE_COMMA_RE = re.compile(
+    r'^([^,;:]{15,}?)\s+(but|so)\s+'
+    r'(?=(?:i|we|you|they|he|she|it|there|the\s+\w+)\s+'
+    r'(?:am|is|are|was|were|have|has|had|will|would|can|could|should|need|want|got|did|didn\'?t|don\'?t|went|stayed|finished|deployed|buffered|tested|found)\b)',
+    re.IGNORECASE,
+)
 
 
-def _apply_dictionary_fast(text: str, dictionary: List[Dict[str, str]]) -> str:
-    """Zero-import fast path equivalent to GeminiEngine.apply_dictionary with lazy per-entry cached regexes."""
+def is_interrogative_sentence(sentence: str) -> bool:
+    """
+    Distinguishes true questions from declarative WH-clauses (e.g. 'What I need is...')
+    and handles leading conversational greetings ('Hey Alex, can you...').
+    """
+    if not sentence:
+        return False
+    s = sentence.strip().rstrip('.!?')
+    if not s:
+        return False
+    # Strip up to two leading greeting/interjection prefixes
+    for _ in range(2):
+        stripped = _GREETING_LEAD_RE.sub('', s, count=1).strip()
+        if stripped == s or not stripped:
+            break
+        s = stripped
+    if _WH_DECLARATIVE_RE.match(s):
+        return False
+    return bool(
+        _AUX_QUESTION_RE.match(s)
+        or _WH_DIRECT_Q_RE.match(s)
+        or _WH_NP_Q_RE.match(s)
+        or _HOW_DEG_Q_RE.match(s)
+    )
+
+
+def apply_clause_boundary_punctuation(text: str) -> str:
+    """
+    Enhances clause-level comma placement for English dictation:
+    - Transition adverbs at sentence start ('However, ...', 'Therefore, ...')
+    - Introductory subordinate clauses ('Since the buffer was preserved, no frames were dropped')
+    - Independent clauses joined by 'but' / 'so' ('..., but the frontend is pending')
+    """
+    if not text or not text.strip():
+        return text
+    lines = text.split("\n")
+    out_lines = []
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith(("•", "-", "*", "http://", "https://")) or "@" in s:
+            out_lines.append(line)
+            continue
+        # Process sentence-by-sentence while preserving separators
+        parts = re.split(r'([.!?]+\s+)', line)
+        rebuilt = []
+        for idx in range(0, len(parts), 2):
+            seg = parts[idx]
+            sep = parts[idx + 1] if idx + 1 < len(parts) else ""
+            seg_s = seg.strip()
+            if seg_s:
+                if seg_s[0].islower() and not seg_s.startswith(("http", "@", "__")):
+                    seg_s = seg_s[0].upper() + seg_s[1:]
+                if "," not in seg_s and ";" not in seg_s and len(seg_s.split()) >= 4:
+                    seg_s = _TRANSITION_ADV_COMMA_RE.sub(r'\1, ', seg_s)
+                    if "," not in seg_s and len(seg_s.split()) >= 7:
+                        seg_s = _INTRO_SUBORDINATE_COMMA_RE.sub(r'\1, ', seg_s)
+                    if "," not in seg_s and len(seg_s.split()) >= 7:
+                        seg_s = _COORD_CLAUSE_COMMA_RE.sub(r'\1, \2 ', seg_s)
+                if sep.startswith(".") and not sep.startswith("..") and is_interrogative_sentence(seg_s):
+                    sep = "?" + sep[1:]
+            rebuilt.append((seg_s if seg_s else seg) + sep)
+        out_lines.append("".join(rebuilt))
+    return "\n".join(out_lines)
+
+
+def _apply_dictionary_fast(
+    text: str,
+    dictionary: List[Dict[str, str]],
+    active_scope: str = "global",
+) -> str:
+    """Zero-import fast path equivalent to GeminiEngine.apply_dictionary with app-scope filtering and cached regexes."""
     if not text or not dictionary:
         return text
 
-    pairs = sorted(
-        ((e.get("spoken", "").strip(), e.get("replacement", "").strip()) for e in dictionary if isinstance(e, dict)),
-        key=lambda pair: len(pair[0]),
-        reverse=True,
-    )
+    norm_scope = str(active_scope or "global").strip().lower()
+    scoped_entries = []
+    for e in dictionary:
+        if not isinstance(e, dict):
+            continue
+        e_scope = str(e.get("app_scope", "global") or "global").strip().lower()
+        if norm_scope != "global" and e_scope != "global" and e_scope != norm_scope:
+            continue
+        scoped_entries.append((e.get("spoken", "").strip(), e.get("replacement", "").strip()))
+
+    pairs = sorted(scoped_entries, key=lambda pair: len(pair[0]), reverse=True)
     single_dict_cache = globals().setdefault("_SINGLE_DICT_PAT_CACHE", {})
     result = text
     low = result.lower()
@@ -899,7 +1024,9 @@ class UniversalPipeline:
         cleanup_level: Optional[str] = None,
         app_name: Optional[str] = None,
         app_category: Optional[str] = None,
-        timing_out: Optional[Dict[str, float]] = None
+        timing_out: Optional[Dict[str, float]] = None,
+        auto_routed: bool = False,
+        writing_style: Optional[str] = None,
     ) -> str:
         t_pipeline_start = time.perf_counter()
         if not raw_text or not raw_text.strip():
@@ -919,39 +1046,108 @@ class UniversalPipeline:
             elif hasattr(self.config, "get"):
                 dictionary = self.config.get("dictionary", [])
 
-        level = "light"
+        level = "auto"
         if cleanup_level:
             level = cleanup_level.lower().strip()
         elif self.config and hasattr(self.config, "get_cleanup_level"):
             level = self.config.get_cleanup_level().lower().strip()
         elif self.config and hasattr(self.config, "get"):
-            level = str(self.config.get("cleanup_level", "light")).lower().strip()
+            level = str(self.config.get("cleanup_level", "auto")).lower().strip()
 
-        # Wispr Flow Auto Cleanup Level: 'none' (Bypass all rewriting, apply only explicit dictionary & snippets)
-        if level == "none":
+        auto_style_override = writing_style.lower().strip() if writing_style else None
+        was_auto_resolved = (level in ("auto", "")) or bool(auto_routed)
+        if level in ("auto", ""):
+            try:
+                from app.intelligence.app_intelligence import AutoCleanupRouter
+                level, auto_style_override, raw_text, _ = AutoCleanupRouter.decide(
+                    raw_text,
+                    app_name=app_name or "",
+                    app_category=app_category or "",
+                    configured_cleanup="auto",
+                    configured_style=(
+                        str(self.config.get("writing_style", "auto"))
+                        if (self.config and hasattr(self.config, "get"))
+                        else "auto"
+                    ),
+                )
+            except Exception:
+                level = "light"
+
+        is_dev = False
+        if app_category and app_category.lower() in ("developer", "code", "terminal", "ide", "dev"):
+            is_dev = True
+        elif app_name and any(ide in app_name.lower() for ide in (
+            "code", "cursor", "windsurf", "antigravity", "zed", "cline", "continue",
+            "visual studio", "terminal", "powershell", "pwsh", "windowsterminal",
+            "cmd", "clion", "pycharm", "intellij",
+        )):
+            is_dev = True
+        active_scope = "code" if is_dev else "prose"
+
+        # Wispr Flow Auto Cleanup Level: 'none' (Bypass all rewriting, apply only explicit snippets + dictionary with shielding)
+        if level == "none" and not was_auto_resolved:
             text = raw_text.strip()
-            if dictionary:
-                text = _apply_dictionary_fast(text, dictionary)
+            _none_shields: Dict[str, str] = {}
             if snippets:
                 text = VoiceTriggerExpander.expand_triggers(text, snippets)
+                bodies = sorted(
+                    {
+                        (s.get("content") or s.get("text") or "").strip()
+                        for s in snippets
+                        if isinstance(s, dict) and (s.get("content") or s.get("text") or "").strip()
+                    },
+                    key=len,
+                    reverse=True,
+                )
+                for idx, body in enumerate(bodies):
+                    if body in text:
+                        tok = f"__PIPELINE_NONE_SNIP_{idx}__"
+                        _none_shields[tok] = body
+                        text = text.replace(body, tok)
+            if dictionary:
+                text = _apply_dictionary_fast(text, dictionary, active_scope=active_scope)
+            try:
+                from app.intelligence.post_processing import normalize_time_expressions
+                text = normalize_time_expressions(text)
+            except Exception:
+                pass
+            for tok, orig_snip in _none_shields.items():
+                text = text.replace(tok, orig_snip)
             return text
 
-        # Step 1: Normalize Model Output
-        t0 = time.perf_counter()
-        text = ModelOutputNormalizer.normalize_text(raw_text)
-        t1 = time.perf_counter()
+        if level == "none" and was_auto_resolved:
+            # Smart Auto Dev/Code mode: bypass Steps 1-4 prose rewriting, keep URL shielding & IDE @filename tagging
+            t0 = t1 = t2 = t3 = t4 = time.perf_counter()
+            text = raw_text.strip()
+        else:
+            # Step 1: Normalize Model Output
+            t0 = time.perf_counter()
+            text = ModelOutputNormalizer.normalize_text(raw_text)
+            t1 = time.perf_counter()
 
-        # Step 2: Universal Duplicate Elimination
-        text = UniversalDuplicateEliminator.eliminate_duplicates(text)
-        t2 = time.perf_counter()
+            # Step 2: Universal Duplicate Elimination
+            text = UniversalDuplicateEliminator.eliminate_duplicates(text)
+            t2 = time.perf_counter()
 
-        # Step 3: Contextual Self-Correction & Sentence Replacement
-        text = ContextualSelfCorrectionEngine.resolve(text)
-        t3 = time.perf_counter()
+            # Step 3: Contextual Self-Correction & Sentence Replacement
+            text = ContextualSelfCorrectionEngine.resolve(text)
+            t3 = time.perf_counter()
 
-        # Step 4: Grammar and Punctuation Processing
-        text = GrammarAndPunctuationProcessor.process(text, mode=mode, language=language)
-        t4 = time.perf_counter()
+            # Step 4: Grammar and Punctuation Processing
+            text = GrammarAndPunctuationProcessor.process(text, mode=mode, language=language)
+            if (
+                level == "medium"
+                and not is_dev
+                and mode in ("clean_dictation", "quick_grammar")
+                and str(language or "en").lower() in ("en", "eng", "english")
+            ):
+                try:
+                    from app.intelligence.ai_polish_brain import AIPolishBrain
+                    text = AIPolishBrain.intelligent_structure_formatting(text)
+                    text = AIPolishBrain.smart_bullet_formatter(text)
+                except Exception:
+                    pass
+            t4 = time.perf_counter()
 
         # Step 5: Voice Trigger & Quick-Text Expansion (Protected before dictionary/vocabulary/@filename)
         _snip_shields: Dict[str, str] = {}
@@ -982,9 +1178,9 @@ class UniversalPipeline:
                 return tok
             text = _URL_SHIELD_RE.sub(_shield_url, text)
 
-        # Step 6: Custom Phonetic Dictionary Replacement (protecting user technical terminology)
+        # Step 6: Custom Phonetic Dictionary Replacement (app-scoped + protecting user technical terminology)
         if dictionary:
-            text = _apply_dictionary_fast(text, dictionary)
+            text = _apply_dictionary_fast(text, dictionary, active_scope=active_scope)
         t6 = time.perf_counter()
 
         # Step 7: Vocabulary Engine Multi-Pass Enhancement
@@ -992,9 +1188,13 @@ class UniversalPipeline:
             from app.vocabulary.vocab_engine import VocabEngine
             v_eng = vocab_engine or VocabEngine.get_instance()
             if hasattr(v_eng, "normalize"):
-                text = v_eng.normalize(text)
+                try:
+                    text = v_eng.normalize(text, app_scope=active_scope)
+                except TypeError:
+                    text = v_eng.normalize(text)
             elif hasattr(v_eng, "apply_replacements"):
                 text = v_eng.apply_replacements(text)
+            text = phonetic_repair_uncertain_terms(text, vocab_engine=v_eng, app_scope=active_scope)
         except Exception as ve_err:
             logger.debug(f"VocabEngine pipeline integration note: {ve_err}")
 
@@ -1006,18 +1206,18 @@ class UniversalPipeline:
         t7 = time.perf_counter()
 
         # Step 7b: IDE File & Symbol Tagging (@filename)
-        is_dev = False
-        if app_category and app_category.lower() in ("developer", "code", "terminal"):
-            is_dev = True
-        elif app_name and any(ide in app_name.lower() for ide in ("code", "cursor", "windsurf", "visual studio", "terminal", "powershell", "cmd", "clion", "pycharm", "intellij")):
-            is_dev = True
-
         if is_dev:
             # Convert file mentions like "tag index.ts", "look at app.py" or file extensions to @filename
             text = _IDE_TAG_RE.sub(
                 lambda m: f"{m.group(1) or ''}@{m.group(2)}" if not m.group(0).startswith("@") else m.group(0),
                 text,
             )
+
+        try:
+            from app.intelligence.post_processing import normalize_time_expressions
+            text = normalize_time_expressions(text)
+        except Exception:
+            pass
 
         for tok, orig_url in _url_shields.items():
             text = text.replace(tok, orig_url)
@@ -1031,19 +1231,45 @@ class UniversalPipeline:
         elif app_name and any(msg in app_name.lower() for msg in ("whatsapp", "slack", "discord", "teams", "telegram", "messages", "signal")):
             is_messaging = True
 
-        w_style = str(self.config.get("writing_style", "auto")).lower().strip() if (self.config and hasattr(self.config, "get")) else "auto"
+        w_style = auto_style_override or (str(self.config.get("writing_style", "auto")).lower().strip() if (self.config and hasattr(self.config, "get")) else "auto")
 
         if mode in ("clean_dictation", "quick_grammar") and str(language or "en").lower() in ("en", "eng", "english"):
+            if not is_dev and level != "none":
+                text = apply_clause_boundary_punctuation(text)
             t_strip = text.strip()
+            # Extract final sentence to accurately punctuate multi-sentence dictations
+            last_sent = re.split(r'(?<=[.!?])\s+|\n+', t_strip)[-1].strip() if t_strip else ""
+            ends_with_question = is_interrogative_sentence(last_sent)
+            is_casual_style = (
+                w_style in ("very_casual", "casual")
+                or (is_messaging and w_style not in ("formal", "excited"))
+            )
             if is_dev:
                 # In developer/terminal context, never force trailing period onto commands or symbols
                 pass
-            elif is_messaging and w_style != "formal" and not t_strip.endswith(("!", "?")):
-                # In messaging apps, strip trailing period for clean casual flow unless formal style is selected
-                if t_strip.endswith("."):
-                    text = t_strip[:-1].rstrip()
+            elif w_style == "excited" and t_strip:
+                if t_strip.endswith("!"):
+                    text = t_strip
+                elif ends_with_question:
+                    text = t_strip[:-1].rstrip() + "?" if t_strip.endswith(".") else (t_strip if t_strip.endswith("?") else t_strip + "?")
+                elif t_strip.endswith("."):
+                    text = t_strip[:-1].rstrip() + "!"
+                elif not t_strip.endswith(("?", ":", ";", ",")):
+                    text = t_strip + "!"
+            elif is_casual_style and not t_strip.endswith(("!", "?")):
+                # In casual / very_casual flow (including messaging apps), omit stiff trailing period
+                # while keeping '?' when the final sentence is a real question.
+                if ends_with_question and not t_strip.endswith((".", "!", "?", ":", ";", ",")):
+                    text = t_strip + "?"
+                elif t_strip.endswith("."):
+                    # Only strip single-sentence trailing '.' for casual; very_casual strips any trailing '.'
+                    sentence_count = len([s for s in re.split(r'[.!?]+', t_strip) if s.strip()])
+                    if ends_with_question:
+                        text = t_strip[:-1].rstrip() + "?"
+                    elif w_style == "very_casual" or sentence_count <= 1 or is_messaging:
+                        text = t_strip[:-1].rstrip()
             elif t_strip and not t_strip.startswith("•") and "\n" not in t_strip and not t_strip.endswith((".", "!", "?", ":", ";", ",")) and "@" not in t_strip and not t_strip.startswith("http"):
-                if _QUESTION_START_RE.match(t_strip):
+                if ends_with_question:
                     text = t_strip + "?"
                 else:
                     text = t_strip + "."
@@ -1067,3 +1293,155 @@ class UniversalPipeline:
 
 # Pre-warm compiled regexes at import time for <20ms post-ASR execution
 ContextualSelfCorrectionEngine._get_pats()
+
+
+_PHONETIC_SAFE_STOPWORDS: Set[str] = {
+    "about", "above", "after", "again", "already", "also", "always", "another", "anything",
+    "audio", "because", "before", "being", "below", "between", "build", "calls", "case",
+    "check", "class", "clean", "clear", "codes", "comes", "could", "doing", "drops",
+    "during", "error", "every", "exact", "falls", "feels", "field", "files", "fills",
+    "finds", "first", "forms", "found", "gives", "going", "great", "hands", "having",
+    "heads", "hears", "helps", "holds", "homes", "house", "items", "keeps", "kinds",
+    "knows", "large", "level", "lines", "lists", "lives", "local", "looks", "makes",
+    "means", "might", "model", "modes", "moves", "names", "needs", "never", "notes",
+    "order", "other", "pages", "parts", "people", "picks", "place", "plans", "plays",
+    "point", "pulls", "quick", "reads", "right", "rooms", "rules", "saves", "scale",
+    "seems", "sends", "short", "should", "shows", "since", "small", "sorts", "sound",
+    "speak", "spoke", "stage", "start", "state", "stays", "steps", "still", "stops",
+    "study", "system", "table", "takes", "talks", "teams", "terms", "tests", "texts",
+    "their", "there", "these", "thing", "think", "those", "three", "times", "today",
+    "turns", "types", "under", "until", "users", "using", "value", "views", "voice",
+    "waits", "walks", "wants", "water", "where", "which", "while", "words", "works",
+    "world", "would", "write", "wrong", "wrote", "yesterday",
+}
+
+
+def get_phonetic_suggestions(
+    spans: List[str],
+    vocab_engine: Any = None,
+    app_scope: str = "global",
+    max_per_span: int = 4,
+) -> Dict[str, List[str]]:
+    """Returns candidate VocabEngine canonical terms matching each uncertain span's phonetic skeleton."""
+    suggestions: Dict[str, List[str]] = {}
+    if not spans:
+        return suggestions
+    try:
+        from app.vocabulary.vocab_engine import VocabEngine, phonetic_key
+        v_eng = vocab_engine or VocabEngine.get_instance()
+        entries = getattr(v_eng, "entries", []) or []
+    except Exception:
+        return suggestions
+
+    scope_low = (app_scope or "global").strip().lower()
+    pk_map: Dict[str, List[str]] = {}
+    for entry in entries:
+        if not getattr(entry, "enabled", True):
+            continue
+        ct = (getattr(entry, "canonical_term", "") or "").strip()
+        if len(ct) < 3 or " " in ct:
+            continue
+        e_scope = str(getattr(entry, "app_scope", "global") or "global").strip().lower()
+        if e_scope not in ("global", "", scope_low):
+            continue
+        keys = set(getattr(entry, "phonetic_keys", []) or [])
+        pk = phonetic_key(ct)
+        if pk:
+            keys.add(pk)
+        for k in keys:
+            pk_map.setdefault(k, [])
+            if ct not in pk_map[k]:
+                pk_map[k].append(ct)
+
+    for sp in spans:
+        clean_sp = re.sub(r'^[^\w]+|[^\w]+$', '', str(sp or "").strip())
+        if len(clean_sp) < 3:
+            continue
+        sp_pk = phonetic_key(clean_sp)
+        cands = [c for c in pk_map.get(sp_pk, []) if c.lower() != clean_sp.lower()]
+        if cands:
+            suggestions[sp] = cands[:max_per_span]
+    return suggestions
+
+
+def phonetic_repair_uncertain_terms(
+    text: str,
+    vocab_engine: Any = None,
+    app_scope: str = "global",
+    target_terms: Optional[List[str]] = None,
+) -> str:
+    """
+    Deterministic phonetic_key repair pass:
+    Replaces unambiguous single-token ASR homophones/misspellings with their unique
+    in-scope VocabEngine canonical_term when phonetic skeletons match identically.
+    """
+    if not text or not text.strip():
+        return text
+    try:
+        from app.vocabulary.vocab_engine import VocabEngine, phonetic_key
+        v_eng = vocab_engine or VocabEngine.get_instance()
+        entries = getattr(v_eng, "entries", []) or []
+    except Exception:
+        return text
+
+    if not entries:
+        return text
+
+    scope_low = (app_scope or "global").strip().lower()
+    canonical_lows: Set[str] = set()
+    pk_to_terms: Dict[str, List[str]] = {}
+    for entry in entries:
+        if not getattr(entry, "enabled", True):
+            continue
+        ct = (getattr(entry, "canonical_term", "") or "").strip()
+        if len(ct) < 4 or " " in ct:
+            continue
+        e_scope = str(getattr(entry, "app_scope", "global") or "global").strip().lower()
+        if e_scope not in ("global", "", scope_low):
+            continue
+        canonical_lows.add(ct.lower())
+        pk = phonetic_key(ct)
+        if pk and len(pk) >= 3:
+            pk_to_terms.setdefault(pk, [])
+            if ct not in pk_to_terms[pk]:
+                pk_to_terms[pk].append(ct)
+
+    # Keep only unique phonetic keys (1-to-1 unambiguous repair)
+    unique_pk: Dict[str, str] = {
+        pk: terms[0]
+        for pk, terms in pk_to_terms.items()
+        if len(terms) == 1
+    }
+    if not unique_pk:
+        return text
+
+    target_set = {
+        re.sub(r'^[^\w]+|[^\w]+$', '', t).lower()
+        for t in (target_terms or [])
+        if t and t.strip()
+    }
+
+    import difflib
+
+    def _replace_tok(match: re.Match) -> str:
+        tok = match.group(0)
+        low = tok.lower()
+        if low in canonical_lows or low in _PHONETIC_SAFE_STOPWORDS:
+            return tok
+        if target_set and low not in target_set:
+            return tok
+        pk = phonetic_key(tok)
+        cand = unique_pk.get(pk)
+        if not cand:
+            return tok
+        cand_low = cand.lower()
+        # Require same initial letter (or c/k, f/ph equivalents), close length, and high lexical similarity
+        same_initial = (low[0] == cand_low[0]) or ({low[0], cand_low[0]} in ({"c", "k"}, {"f", "p"}))
+        if not same_initial or abs(len(cand_low) - len(low)) > 2:
+            return tok
+        min_ratio = 0.62 if target_set else 0.70
+        if difflib.SequenceMatcher(None, low, cand_low).ratio() >= min_ratio:
+            return cand
+        return tok
+
+    return re.sub(r'\b[A-Za-z][A-Za-z0-9]{3,}\b', _replace_tok, text)

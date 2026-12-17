@@ -1,10 +1,16 @@
 """
-Auto-Learning Dictionary Engine for Gemini Flow (Wispr Flow Parity).
-Passively monitors post-paste user corrections using a hybrid strategy:
-1. Editable-control text-snapshot diffing (via CaretContextReader, never on password fields)
-   to catch selection-overwrite, Ctrl+Backspace, Delete, and in-place character edits.
-2. Smart keystroke fallback (modifier-safe, word-boundary aware, suffix-reconstructing,
-   fuzzy-similarity scored, and idle-debounced) for apps where WM_GETTEXT is unavailable.
+Universal Hybrid Auto-Learning Dictionary & Grammar Engine for Gemini Flow.
+
+Combines:
+1. Multi-Word Phrase & Grammar Diffing (2-4 word spans alongside single-word fixes)
+2. Confidence & Confirmation Gating (instant learn for high-similarity/case fixes, >=2 confirmations for low-similarity/phrase edits)
+3. Phonetic Scoring & Priority ASR Prompt Biasing (e.g. kubernetis -> Kubernetes)
+4. App-Scoped Learning Rules ('code' vs 'prose' vs 'global')
+5. Reversible Undo Safety Net + Strict Privacy & Secret Rejection Guards
+
+Monitors post-paste edits using:
+- Primary: Editable-control text-snapshot diffing (CaretContextReader, never on password fields)
+- Fallback: Modifier-safe, word-boundary & multi-word-aware keystroke monitor
 """
 import re
 import time
@@ -49,6 +55,25 @@ _MODIFIER_KEYS = {
 if hasattr(keyboard.Key, "alt_gr"):
     _MODIFIER_KEYS[keyboard.Key.alt_gr] = "alt"
 
+# Security & Privacy patterns: NEVER persist secrets, credentials, or PII tokens
+_SECRET_PREFIX_RE = re.compile(
+    r'(?:gsk_[A-Za-z0-9_]{8,}|AIza[A-Za-z0-9_\-]{12,}|sk-[A-Za-z0-9_\-]{10,}|'
+    r'ghp_[A-Za-z0-9]{12,}|xox[baprs]-[A-Za-z0-9\-]{10,}|Bearer\s+\S+|eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+)',
+    re.IGNORECASE,
+)
+_PII_PATTERN_RE = re.compile(
+    r'(?:\b\d{3}-\d{2}-\d{4}\b|\b(?:\d[ -]*?){13,19}\b)',
+)
+_CODE_APP_HINTS = (
+    "code", "cursor", "windsurf", "antigravity", "zed", "cline", "continue",
+    "visual studio", "terminal", "powershell", "pwsh", "windowsterminal",
+    "cmd", "pycharm", "intellij", "clion", "webstorm", "sublime", "neovim", "vim",
+)
+_PROSE_APP_HINTS = (
+    "gmail", "outlook", "mail", "slack", "whatsapp", "discord", "teams",
+    "telegram", "notion", "docs", "google docs", "word", "notepad", "obsidian", "linkedin",
+)
+
 
 def _get_foreground_hwnd() -> Optional[int]:
     try:
@@ -58,15 +83,120 @@ def _get_foreground_hwnd() -> Optional[int]:
         return None
 
 
+def _phonetic_similarity(a: str, b: str) -> Tuple[bool, float]:
+    """Computes normalized phonetic key match + SequenceMatcher similarity."""
+    a_clean = (a or "").strip()
+    b_clean = (b or "").strip()
+    sim = difflib.SequenceMatcher(None, a_clean.lower(), b_clean.lower()).ratio()
+    if " " not in a_clean and " " not in b_clean:
+        try:
+            from app.vocabulary.vocab_engine import phonetic_key
+            pk_a = phonetic_key(a_clean)
+            pk_b = phonetic_key(b_clean)
+            if pk_a and pk_b and pk_a == pk_b:
+                return True, max(sim, 0.78)
+        except Exception:
+            pass
+    return False, sim
+
+
 class AutoLearner:
     _active_monitor_thread: Optional[threading.Thread] = None
     _stop_monitor_event = threading.Event()
     _last_learned_pair: Optional[Tuple[str, str]] = None
+    _learned_history: List[Tuple[str, str, str]] = []  # [(spoken, replacement, app_scope), ...]
+    _pending_candidates: Dict[str, Dict[str, Any]] = {}
+    _state_lock = threading.RLock()
 
     @classmethod
     def stop_monitor(cls) -> None:
         """Signals any active post-paste monitor thread to stop."""
         cls._stop_monitor_event.set()
+
+    @staticmethod
+    def is_sensitive_correction(spoken: str, replacement: str) -> bool:
+        """
+        Strict Security & Privacy Gate:
+        Rejects API keys, tokens, JWTs, SSN/card numbers, or high-entropy secrets
+        so sensitive material is never stored in config.json or vocabulary.json.
+        """
+        for val in (spoken or "", replacement or ""):
+            s = val.strip()
+            if not s:
+                return True
+            if _SECRET_PREFIX_RE.search(s) or _PII_PATTERN_RE.search(s):
+                return True
+            # Reject long unbroken high-entropy tokens (e.g. 24+ alphanumeric/symbol secret without spaces)
+            if " " not in s and len(s) >= 24 and sum(c.isdigit() for c in s) >= 4 and sum(c.isalpha() for c in s) >= 4:
+                return True
+        return False
+
+    @staticmethod
+    def resolve_app_scope(
+        app_name: str = "",
+        app_category: str = "",
+        spoken: str = "",
+        replacement: str = "",
+    ) -> str:
+        """
+        Determines app scope ('code', 'prose', or 'global') for a learned rule:
+        - Code identifiers (camelCase, snake_case, CLI flags, dot-paths) or multi-word
+          edits inside IDE/terminal apps -> 'code'
+        - Multi-word grammar/phrase edits inside prose/chat/email apps -> 'prose'
+        - Single-word natural spelling/proper-noun fixes -> 'global'
+        """
+        cat_low = str(app_category or "").strip().lower()
+        name_low = str(app_name or "").strip().lower()
+
+        is_code_app = (
+            cat_low in ("dev", "code", "ide", "terminal", "developer")
+            or any(h in name_low for h in _CODE_APP_HINTS)
+        )
+        is_prose_app = (
+            cat_low in ("email", "messaging", "chat", "communication", "personal", "docs", "document", "writing")
+            or any(h in name_low for h in _PROSE_APP_HINTS)
+        )
+
+        rep_clean = (replacement or "").strip()
+        sp_clean = (spoken or "").strip()
+        is_code_token = bool(
+            re.search(r'^[a-z]+[A-Z][A-Za-z0-9]*$|_|^--?[a-zA-Z]|^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$', rep_clean)
+        )
+        is_multi_word = (" " in sp_clean or " " in rep_clean)
+
+        if is_code_app and (is_code_token or is_multi_word):
+            return "code"
+        if is_code_token and not is_prose_app:
+            return "code"
+        if is_multi_word and is_prose_app:
+            return "prose"
+        return "global"
+
+    @staticmethod
+    def score_correction(spoken: str, replacement: str) -> Tuple[float, int]:
+        """
+        Scores a correction pair and determines required confirmations:
+        - Exact case fix or high-similarity/phonetic single-word spelling fix (score >= 0.72) -> 1 confirmation (instant)
+        - Low-similarity single-word edits (0.45..0.71) or multi-word phrase/grammar edits -> 2 confirmations
+        Returns (confidence_score, required_confirmations).
+        """
+        sp = (spoken or "").strip()
+        rep = (replacement or "").strip()
+        if not sp or not rep:
+            return 0.0, 99
+
+        is_multi_word = (" " in sp or " " in rep)
+        if not is_multi_word:
+            if sp.lower() == rep.lower():
+                return 1.0, 1
+            phon_match, sim = _phonetic_similarity(sp, rep)
+            if sim >= 0.72 or (phon_match and sim >= 0.65):
+                return round(sim, 4), 1
+            return round(sim, 4), 2
+
+        # Multi-word phrase / grammar correction: require >= 2 confirmations to avoid false positives
+        sim = difflib.SequenceMatcher(None, sp.lower(), rep.lower()).ratio()
+        return round(sim, 4), 2
 
     @classmethod
     def evaluate_correction(
@@ -79,13 +209,14 @@ class AutoLearner:
         cursor_moved: bool = False,
     ) -> Optional[Tuple[str, str]]:
         """
-        Pure evaluation logic for detecting manual word corrections:
+        Pure evaluation logic for detecting manual word & multi-word phrase corrections:
         - Requires delete/backspace activity (backspace_count + delete_count + word_deleted >= 1).
         - Handles trailing punctuation, Space-separated continuation, and control-char filtering.
-        - Uses difflib.SequenceMatcher similarity + case/prefix/length bonuses to avoid false positives.
-        - Supports partial suffix reconstruction (e.g. backspacing 'vas' and typing 'was' on 'srinivas').
+        - Uses phonetic key + difflib.SequenceMatcher similarity + case/prefix/length bonuses.
+        - Supports partial suffix reconstruction (e.g. backspacing 'tis' and typing 'tes' on 'kubernetes').
+        - Supports multi-word trailing phrase replacement when >= 2 words were deleted and retyped.
         - Guards against mid-word cursor navigation corruption when no snapshot diff is available.
-        Returns (target_word, new_word) or None.
+        Returns (target_word_or_phrase, new_word_or_phrase) or None.
         """
         bs_count = int(backspace_count or 0)
         del_count = int(delete_count or 0)
@@ -99,8 +230,6 @@ class AutoLearner:
         ]
         raw_typed = "".join(cleaned_chars)
         tokens = raw_typed.split()
-        # If user deleted a word and typed a short honorific prefix before the corrected name
-        # (e.g. Ctrl+Backspace -> "Mr. Sriniwas"), evaluate the corrected name token.
         if (
             len(tokens) >= 2
             and tokens[0].lower() in _TITLE_PREFIXES
@@ -118,7 +247,6 @@ class AutoLearner:
             return None
 
         # 1. Partial suffix reconstruction on the trailing pasted word
-        #    (e.g. 'srinivas' - 3 backspaces + 'was' -> 'sriniwas', or - 5 + 'niwas' -> 'sriniwas')
         suffix_pair: Optional[Tuple[str, str]] = None
         suffix_sim: float = -1.0
         if not word_deleted and del_count == 0 and not cursor_moved and bs_count >= 1:
@@ -141,16 +269,20 @@ class AutoLearner:
                             candidate_cuts.append(bs_count - trailing_punct_len)
 
                     for cut in candidate_cuts:
+                        # Reject noisy short fragments (<3 typed chars) unless it's an exact-width <=2 char typo repair (e.g. 1 backspace + 1 char)
+                        if len(new_word) < 3 and not (cut == len(new_word) and cut <= 2):
+                            continue
                         if 1 <= cut < len(w_clean) and len(new_word) <= cut + 2:
                             reconstructed = w_clean[:-cut] + new_word
                             if len(reconstructed) >= 3 and reconstructed != w_clean:
-                                sim = difflib.SequenceMatcher(None, w_clean.lower(), reconstructed.lower()).ratio()
-                                if sim >= 0.70:
+                                _, sim = _phonetic_similarity(w_clean, reconstructed)
+                                min_suffix_sim = 0.80 if len(new_word) < 3 else 0.70
+                                if sim >= min_suffix_sim:
                                     suffix_pair = (w_clean, reconstructed)
                                     suffix_sim = sim
                                     break
 
-        # 2. Full-word / case-fix matching (when typed replacement has >= 3 chars)
+        # 2. Full-word / case-fix / phonetic matching (when typed replacement has >= 3 chars)
         full_pair: Optional[Tuple[str, str]] = None
         full_raw_sim: float = -1.0
         if len(new_word) >= 3:
@@ -164,18 +296,19 @@ class AutoLearner:
                     continue
                 if w_clean == new_word:
                     continue
-                # Exact case fix (e.g. 'wisper' -> 'Wisper', 'srinivas' -> 'Srinivas')
                 if w_clean.lower() == new_word.lower():
                     best_candidate = w_clean
                     best_score = 2.0
                     best_raw_sim = 1.0
                     break
 
-                sim = difflib.SequenceMatcher(None, w_clean.lower(), new_word.lower()).ratio()
-                if sim < 0.55:
+                phon_match, sim = _phonetic_similarity(w_clean, new_word)
+                if sim < 0.55 and not phon_match:
                     continue
 
                 score = sim
+                if phon_match:
+                    score += 0.12
                 if len(w_clean) >= 2 and len(new_word) >= 2 and w_clean[:2].lower() == new_word[:2].lower():
                     score += 0.05
                 if abs(len(w_clean) - len(new_word)) <= 1:
@@ -187,7 +320,6 @@ class AutoLearner:
                     best_raw_sim = sim
 
             if best_candidate is not None:
-                # When cursor moved via navigation keys without a snapshot diff, reject fragment matches
                 if cursor_moved and not word_deleted and (bs_count + del_count) < (len(best_candidate) - 1):
                     best_candidate = None
                 else:
@@ -199,7 +331,26 @@ class AutoLearner:
                 return full_pair
             return suffix_pair
 
-        return full_pair
+        if full_pair is not None:
+            return full_pair
+
+        # 3. Multi-word trailing phrase fallback (keystroke-only apps when 2-4 words deleted & retyped)
+        clean_paste_words = [re.sub(r'^[^\w]+|[^\w]+$', '', str(w or "")) for w in words_in_paste]
+        clean_paste_words = [w for w in clean_paste_words if w]
+        clean_typed_words = [t.strip(_PUNCT_STRIP) for t in tokens if t.strip(_PUNCT_STRIP)]
+        if len(clean_paste_words) >= 2 and len(clean_typed_words) >= 2 and (word_deleted or bs_count >= 8):
+            for span_len in (2, 3, 4):
+                if len(clean_paste_words) >= span_len and len(clean_typed_words) >= span_len:
+                    old_phr = " ".join(clean_paste_words[-span_len:])
+                    new_phr = " ".join(clean_typed_words[:span_len])
+                    if old_phr.lower() != new_phr.lower() and not cursor_moved:
+                        sim_p = difflib.SequenceMatcher(None, old_phr.lower(), new_phr.lower()).ratio()
+                        shared = set(w.lower() for w in clean_paste_words[-span_len:]) & set(w.lower() for w in clean_typed_words[:span_len])
+                        exact_len_match = (len(clean_typed_words) == span_len and abs(bs_count - len(old_phr)) <= 2)
+                        if sim_p >= 0.55 or (shared and sim_p >= 0.45) or (exact_len_match and word_deleted):
+                            return (old_phr, new_phr)
+
+        return None
 
     @classmethod
     def diff_snapshots(
@@ -209,9 +360,10 @@ class AutoLearner:
         pasted_text: str,
     ) -> Optional[Tuple[str, str]]:
         """
-        Extracts a word-level correction pair (old_word, new_word) from before/after
-        control text snapshots, anchored around words present in pasted_text.
-        Handles selection-overwrite (0 backspaces), Delete, Ctrl+Backspace, and in-place edits.
+        Extracts a word-level or 2-4 word phrase/grammar correction pair (old, new)
+        from before/after control text snapshots, anchored around words in pasted_text.
+        Handles selection-overwrite (0 backspaces), Delete, Ctrl+Backspace, in-place edits,
+        and 2-4 word grammatical/tense span fixes.
         """
         if not before_text or not after_text or before_text == after_text or not pasted_text:
             return None
@@ -241,28 +393,100 @@ class AutoLearner:
                 old_w = before_tokens[i1]
                 if len(old_w) < 2 or old_w.lower() not in paste_words:
                     continue
+                has_unchanged_context = (len(before_tokens) >= 3 and (i1 > 0 or i2 < len(before_tokens)))
                 for cand_new in after_tokens[j1:j2]:
                     if len(cand_new) < 3 or cand_new == old_w or not any(c.isalnum() for c in cand_new):
                         continue
                     if old_w.lower() == cand_new.lower():
                         return (old_w, cand_new)
-                    sim = difflib.SequenceMatcher(None, old_w.lower(), cand_new.lower()).ratio()
+                    phon_match, sim = _phonetic_similarity(old_w, cand_new)
                     min_sim = 0.45 if (j2 - j1) == 1 else 0.55
-                    if sim >= min_sim and sim >= best_score:
-                        best_score = sim
+                    # Allow 1-to-1 tense/lexical replacement (e.g. 'go' -> 'went') when anchored by unchanged context
+                    context_ok = ((j2 - j1) == 1 and has_unchanged_context and sim >= 0.0 and len(after_tokens) >= len(before_tokens) - 1)
+                    if (sim >= min_sim or phon_match or context_ok) and max(sim, 0.45 if context_ok else 0.0) >= best_score:
+                        best_score = max(sim, 0.45 if context_ok else 0.0)
                         best_pair = (old_w, cand_new)
 
-            elif (i2 - i1) == 2 and (j2 - j1) == 1:
-                w1, w2 = before_tokens[i1], before_tokens[i1 + 1]
-                cand_new = after_tokens[j1]
-                if w1.lower() in paste_words and w2.lower() in paste_words and len(cand_new) >= 3:
-                    old_phrase = f"{w1} {w2}"
-                    sim = difflib.SequenceMatcher(None, old_phrase.lower().replace(" ", ""), cand_new.lower()).ratio()
-                    if sim >= 0.65 and sim >= best_score:
-                        best_score = sim
-                        best_pair = (old_phrase, cand_new)
+            elif 2 <= (i2 - i1) <= 4 and 1 <= (j2 - j1) <= 4:
+                old_slice = before_tokens[i1:i2]
+                new_slice = after_tokens[j1:j2]
+                has_unchanged_context = (len(before_tokens) >= (i2 - i1) + 2 and (i1 > 0 or i2 < len(before_tokens)))
+                if all(tok.lower() in paste_words or len(tok) == 1 for tok in old_slice):
+                    old_phrase = " ".join(old_slice)
+                    new_phrase = " ".join(new_slice)
+                    if old_phrase.lower() != new_phrase.lower() and len(new_phrase) >= 3:
+                        sim = difflib.SequenceMatcher(None, old_phrase.lower(), new_phrase.lower()).ratio()
+                        compact_sim = difflib.SequenceMatcher(None, old_phrase.lower().replace(" ", ""), new_phrase.lower().replace(" ", "")).ratio()
+                        eff_sim = max(sim, compact_sim)
+                        if (eff_sim >= 0.45 or has_unchanged_context) and max(eff_sim, 0.50 if has_unchanged_context else 0.0) >= best_score:
+                            best_score = max(eff_sim, 0.50 if has_unchanged_context else 0.0)
+                            best_pair = (old_phrase, new_phrase)
 
         return best_pair
+
+    @classmethod
+    def _record_or_confirm(
+        cls,
+        spoken: str,
+        replacement: str,
+        app_scope: str,
+        config_manager: Any,
+    ) -> Tuple[bool, int]:
+        """
+        Enforces Confirmation Threshold Gate (#2):
+        - High-confidence word fixes (required_confirmations == 1) promote immediately.
+        - Low-similarity or multi-word phrase/grammar edits require >= 2 confirmations.
+        Returns (promoted_to_dictionary, current_count).
+        """
+        _, req_confs = cls.score_correction(spoken, replacement)
+        if req_confs <= 1:
+            return True, 1
+
+        cand_key = f"{app_scope}|{spoken.strip().lower()}|{replacement.strip()}"
+        with cls._state_lock:
+            pending_map: Dict[str, Dict[str, Any]] = {}
+            try:
+                if config_manager and hasattr(config_manager, "get"):
+                    stored = config_manager.get("auto_learn_pending", {})
+                    if isinstance(stored, dict):
+                        pending_map = dict(stored)
+            except Exception:
+                pending_map = dict(cls._pending_candidates)
+
+            if not pending_map and cls._pending_candidates:
+                pending_map = dict(cls._pending_candidates)
+
+            entry = pending_map.get(cand_key) or {
+                "spoken": spoken.strip(),
+                "replacement": replacement.strip(),
+                "app_scope": app_scope,
+                "count": 0,
+            }
+            entry["count"] = int(entry.get("count", 0)) + 1
+            entry["last_seen"] = time.time()
+
+            if entry["count"] >= req_confs:
+                pending_map.pop(cand_key, None)
+                cls._pending_candidates.pop(cand_key, None)
+                try:
+                    if config_manager and hasattr(config_manager, "set"):
+                        config_manager.set("auto_learn_pending", pending_map)
+                except Exception:
+                    pass
+                return True, entry["count"]
+
+            # Bound pending cache size to 100 entries (LRU eviction)
+            pending_map[cand_key] = entry
+            if len(pending_map) > 100:
+                oldest_k = min(pending_map.keys(), key=lambda k: pending_map[k].get("last_seen", 0.0))
+                pending_map.pop(oldest_k, None)
+            cls._pending_candidates = pending_map
+            try:
+                if config_manager and hasattr(config_manager, "set"):
+                    config_manager.set("auto_learn_pending", pending_map)
+            except Exception:
+                pass
+            return False, entry["count"]
 
     @classmethod
     def start_post_paste_monitor(
@@ -272,10 +496,12 @@ class AutoLearner:
         on_learned_callback: Optional[Callable[[str, str], None]] = None,
         timeout_seconds: float = 10.0,
         idle_debounce_seconds: float = 1.2,
+        app_name: str = "",
+        app_category: str = "",
     ):
         """
         Starts an asynchronous hybrid post-paste listener (snapshot diff + smart keystroke monitor)
-        watching for immediate manual word corrections without stealing focus.
+        watching for immediate manual word & phrase corrections without stealing focus.
         """
         if not pasted_text or len(pasted_text.strip()) < 2:
             return
@@ -453,7 +679,6 @@ class AutoLearner:
                 while not stop_evt.is_set():
                     now = time.time()
                     if (now - start_ts) >= timeout_seconds:
-                        # If user is actively mid-typing past 5s, allow a short grace up to +3s if timeout >= 5s
                         with state_lock:
                             still_typing = (
                                 has_edit_activity
@@ -465,7 +690,6 @@ class AutoLearner:
                         if not still_typing:
                             break
 
-                    # Check foreground window switch
                     if initial_fg_hwnd:
                         curr_fg = _get_foreground_hwnd()
                         if curr_fg and curr_fg != initial_fg_hwnd:
@@ -484,7 +708,6 @@ class AutoLearner:
                         break
 
                     if is_idle:
-                        # Check if snapshot diff or keystroke evaluator already sees a valid correction
                         if initial_snapshot and (now - last_snapshot_probe_ts) >= effective_debounce:
                             last_snapshot_probe_ts = now
                             if _try_snapshot_pair() is not None:
@@ -503,7 +726,13 @@ class AutoLearner:
                     if focus_switched and not boundary_ready:
                         return
 
-                # Evaluate snapshot diff first (catches selection-overwrite, in-place edits, Ctrl+Backspace)
+                # Final password-field verification before evaluating captured edits
+                try:
+                    if CaretContextReader.is_password_field():
+                        return
+                except Exception:
+                    pass
+
                 pair = _try_snapshot_pair()
                 if pair is None:
                     with state_lock:
@@ -521,6 +750,28 @@ class AutoLearner:
                     if target_word.strip() == new_word.strip():
                         return
 
+                    # Security & Privacy Reject Filter
+                    if cls.is_sensitive_correction(target_word, new_word):
+                        logger.info("[AUTO-LEARNER] Skipped sensitive/credential-like correction.")
+                        return
+
+                    app_scope = cls.resolve_app_scope(
+                        app_name=app_name,
+                        app_category=app_category,
+                        spoken=target_word,
+                        replacement=new_word,
+                    )
+
+                    promoted, conf_count = cls._record_or_confirm(
+                        target_word, new_word, app_scope=app_scope, config_manager=config_manager
+                    )
+                    if not promoted:
+                        logger.info(
+                            f"[AUTO-LEARNER] Staged candidate '{target_word}' -> '{new_word}' "
+                            f"(scope={app_scope}, confirmation {conf_count}/2)."
+                        )
+                        return
+
                     # Check if identically present already
                     already_exact = False
                     try:
@@ -530,33 +781,57 @@ class AutoLearner:
                                     isinstance(d, dict)
                                     and (d.get("spoken") or "").strip().lower() == target_word.strip().lower()
                                     and (d.get("replacement") or "").strip() == new_word.strip()
+                                    and str(d.get("app_scope", "global") or "global").lower() == app_scope
                                 ):
                                     already_exact = True
                                     break
                     except Exception:
                         pass
 
-                    logger.info(f"[AUTO-LEARNER] Detected manual correction: '{target_word}' -> '{new_word}'")
-                    cls._last_learned_pair = (target_word, new_word)
+                    logger.info(
+                        f"[AUTO-LEARNER] Learned correction: '{target_word}' -> '{new_word}' (scope={app_scope})"
+                    )
+                    with cls._state_lock:
+                        cls._last_learned_pair = (target_word, new_word)
+                        cls._learned_history.append((target_word, new_word, app_scope))
+                        if len(cls._learned_history) > 50:
+                            cls._learned_history = cls._learned_history[-50:]
 
                     # Persist to custom dictionary & VocabEngine
                     try:
                         if config_manager and hasattr(config_manager, "add_dictionary_pair"):
-                            config_manager.add_dictionary_pair(target_word, new_word)
+                            try:
+                                config_manager.add_dictionary_pair(
+                                    target_word, new_word, app_scope=app_scope, auto_learned=True
+                                )
+                            except TypeError:
+                                config_manager.add_dictionary_pair(target_word, new_word)
                         elif config_manager and hasattr(config_manager, "set_dictionary"):
                             curr_dict = list(config_manager.get_dictionary() or [])
-                            curr_dict.append({"spoken": target_word, "replacement": new_word})
+                            item = {"spoken": target_word, "replacement": new_word, "auto_learned": True}
+                            if app_scope != "global":
+                                item["app_scope"] = app_scope
+                            curr_dict.append(item)
                             config_manager.set_dictionary(curr_dict)
                         elif config_manager and hasattr(config_manager, "get_dictionary"):
                             curr_dict = list(config_manager.get_dictionary() or [])
-                            curr_dict.append({"spoken": target_word, "replacement": new_word})
+                            item = {"spoken": target_word, "replacement": new_word, "auto_learned": True}
+                            if app_scope != "global":
+                                item["app_scope"] = app_scope
+                            curr_dict.append(item)
                             if hasattr(config_manager, "set"):
                                 config_manager.set("dictionary", curr_dict)
                             if hasattr(config_manager, "save_config"):
                                 config_manager.save_config()
 
                         from app.vocabulary.vocab_engine import VocabEngine
-                        VocabEngine.get_instance().add_pair(target_word, new_word)
+                        VocabEngine.get_instance().add_pair(
+                            target_word,
+                            new_word,
+                            category=("Programming" if app_scope == "code" else "Technical"),
+                            app_scope=app_scope,
+                            auto_learned=True,
+                        )
                     except Exception as ex:
                         logger.debug(f"Auto-learn persistence error: {ex}")
 
@@ -568,6 +843,8 @@ class AutoLearner:
             except Exception as e:
                 logger.debug(f"AutoLearner error: {e}")
             finally:
+                with state_lock:
+                    typed_chars.clear()
                 try:
                     listener.stop()
                 except Exception:
@@ -580,10 +857,18 @@ class AutoLearner:
 
     @classmethod
     def undo_last_learned(cls, config_manager: Any) -> bool:
-        """Reverts the last auto-learned dictionary entry if user clicks Undo."""
-        if not cls._last_learned_pair:
-            return False
-        target_word, new_word = cls._last_learned_pair
+        """Reverts the most recent auto-learned dictionary & vocabulary entry."""
+        with cls._state_lock:
+            if not cls._last_learned_pair and not cls._learned_history:
+                return False
+            if cls._last_learned_pair:
+                target_word, new_word = cls._last_learned_pair
+                if cls._learned_history and cls._learned_history[-1][:2] == (target_word, new_word):
+                    cls._learned_history.pop()
+            else:
+                target_word, new_word, _ = cls._learned_history.pop()
+            cls._last_learned_pair = (cls._learned_history[-1][0], cls._learned_history[-1][1]) if cls._learned_history else None
+
         try:
             if config_manager and hasattr(config_manager, "remove_dictionary_pair"):
                 config_manager.remove_dictionary_pair(target_word, new_word)
@@ -599,7 +884,6 @@ class AutoLearner:
                 if hasattr(config_manager, "save_config"):
                     config_manager.save_config()
 
-            # Revert from in-memory and on-disk VocabEngine
             try:
                 from app.vocabulary.vocab_engine import VocabEngine
                 ve = VocabEngine.get_instance()
@@ -611,8 +895,64 @@ class AutoLearner:
                 logger.debug(f"AutoLearner VocabEngine undo note: {ve_err}")
 
             logger.info(f"[AUTO-LEARNER] Reverted learned pair: '{target_word}' -> '{new_word}'")
-            cls._last_learned_pair = None
             return True
         except Exception as e:
             logger.debug(f"Error reverting auto-learned pair: {e}")
+            return False
+
+    @classmethod
+    def learn_explicit_pair(
+        cls,
+        spoken_term: str,
+        replacement: str,
+        config_manager: Any = None,
+        app_scope: str = "global",
+    ) -> bool:
+        """
+        Immediately teaches a 1-click user-confirmed correction (e.g. from FloatingHUD review chip)
+        into ConfigManager dictionary and VocabEngine without waiting for keystroke monitoring.
+        """
+        src = re.sub(r'^[^\w]+|[^\w]+$', '', str(spoken_term or "").strip())
+        dst = str(replacement or "").strip()
+        if not src or not dst or src.lower() == dst.lower():
+            return False
+        if cls.is_sensitive_correction(src, dst):
+            return False
+
+        try:
+            with cls._state_lock:
+                cls._last_learned_pair = (src, dst)
+                cls._learned_history.append((src, dst, app_scope or "global"))
+                if len(cls._learned_history) > 50:
+                    cls._learned_history = cls._learned_history[-50:]
+
+            if config_manager:
+                if hasattr(config_manager, "add_dictionary_pair"):
+                    config_manager.add_dictionary_pair(src, dst, auto_learned=True)
+                elif hasattr(config_manager, "get_dictionary"):
+                    curr = list(config_manager.get_dictionary() or [])
+                    if not any(
+                        isinstance(d, dict) and str(d.get("spoken", "")).lower() == src.lower()
+                        for d in curr
+                    ):
+                        curr.append({"spoken": src, "replacement": dst, "auto_learned": True})
+                        if hasattr(config_manager, "set_dictionary"):
+                            config_manager.set_dictionary(curr)
+                        elif hasattr(config_manager, "set"):
+                            config_manager.set("dictionary", curr)
+                        if hasattr(config_manager, "save_config"):
+                            config_manager.save_config()
+
+            try:
+                from app.vocabulary.vocab_engine import VocabEngine
+                VocabEngine.get_instance().learn_correction_pair(
+                    src, dst, app_scope=app_scope or "global", auto_learned=True
+                )
+            except Exception as ve_err:
+                logger.debug(f"Explicit learn VocabEngine note: {ve_err}")
+
+            logger.info(f"[AUTO-LEARNER] Explicit 1-click fix learned: '{src}' -> '{dst}' (scope={app_scope})")
+            return True
+        except Exception as exc:
+            logger.debug(f"learn_explicit_pair error: {exc}")
             return False

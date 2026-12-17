@@ -50,18 +50,18 @@ AUDIO_FALLBACK_CHAINS = {
     "gemini-3.5-flash-lite": ["gemini-3.5-flash-lite", "gemini-2.5-flash", "offline-whisper"],
     "auto": ["gemini-2.5-flash", "gemini-3.5-flash-lite", "offline-whisper"],
     "offline-whisper": ["offline-whisper"],
-    "ollama-qwen2.5": ["ollama-qwen2.5", "offline-whisper"],
-    "ollama-gemma2": ["ollama-qwen2.5", "offline-whisper"]
+    "ollama-qwen3": ["ollama-qwen3", "offline-whisper"],
+    "ollama-gemma2": ["ollama-qwen3", "offline-whisper"]
 }
 
 TEXT_FALLBACK_CHAINS = {
-    "gemini-2.5-flash": ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-2.5-flash", "ollama-qwen2.5"],
-    "gemini-3.5-flash": ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-2.5-flash", "ollama-qwen2.5"],
-    "gemini-3.5-flash-lite": ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-2.5-flash", "ollama-qwen2.5"],
-    "auto": ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-2.5-flash", "ollama-qwen2.5"],
+    "gemini-2.5-flash": ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-2.5-flash", "ollama-qwen3"],
+    "gemini-3.5-flash": ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-2.5-flash", "ollama-qwen3"],
+    "gemini-3.5-flash-lite": ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-2.5-flash", "ollama-qwen3"],
+    "auto": ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-2.5-flash", "ollama-qwen3"],
     "offline-whisper": ["offline-whisper"],
-    "ollama-qwen2.5": ["ollama-qwen2.5"],
-    "ollama-gemma2": ["ollama-qwen2.5"]
+    "ollama-qwen3": ["ollama-qwen3"],
+    "ollama-gemma2": ["ollama-qwen3"]
 }
 
 MODEL_FALLBACK_CHAINS = AUDIO_FALLBACK_CHAINS
@@ -105,7 +105,7 @@ class FallbackHandler:
         elif status_code in (401, 403) or "api_key_invalid" in lower_err or "api key not valid" in lower_err or "unauthenticated" in lower_err or ("api_key" in lower_err and status_code == 400):
             return (
                 APIErrorType.INVALID_KEY,
-                "API key is invalid or lacks access. Expected valid Gemini API key from https://aistudio.google.com/app/apikey"
+                "Invalid API key: The current API key is not recognized or lacks access. Update it in Settings."
             )
         elif "connection" in lower_err or "failed to establish" in lower_err:
             return (

@@ -274,8 +274,15 @@ class Test10CycleComprehensiveAudit(unittest.TestCase):
 
         # 2. Network failover & fallback routing
         engine = UnifiedTranscriptionEngine(config_manager=self.config)
-        # Simulate failed Gemini response -> verify automatic fallback to faster-whisper
-        dummy_wav = b"RIFF" + b"\x00" * 3200
+        # Build valid 0.5s 16kHz mono PCM WAV so audio duration validation passes
+        import wave
+        wav_bio = io.BytesIO()
+        with wave.open(wav_bio, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(b"\x10\x00" * 8000)
+        dummy_wav = wav_bio.getvalue()
         with patch.object(engine, "_transcribe_single_gemini", return_value=Transcript(
             text="",
             segments=[],
@@ -310,9 +317,17 @@ class Test10CycleComprehensiveAudit(unittest.TestCase):
         self.assertTrue(VisionEngine.is_enabled())
 
         from PIL import Image
+        from types import SimpleNamespace
         dummy_img = Image.new("RGB", (640, 480), color=(100, 150, 200))
-        with patch("app.intelligence.vision_engine.ImageGrab.grab", return_value=dummy_img):
-            b64_shot = VisionEngine.capture_active_screen(max_dim=640)
+        import app.intelligence.vision_engine as ve_mod
+        with patch.object(VisionEngine, "_get_window_title_and_process", return_value=("Untitled - Notepad", "notepad.exe")), \
+             patch.object(ve_mod, "RECT", return_value=SimpleNamespace(left=0, top=0, right=640, bottom=480)), \
+             patch.object(ve_mod, "byref", side_effect=lambda x: x), \
+             patch.object(ve_mod.user32, "GetAncestor", return_value=12345), \
+             patch.object(ve_mod.user32, "IsIconic", return_value=0), \
+             patch.object(ve_mod.user32, "GetWindowRect", return_value=1), \
+             patch("app.intelligence.vision_engine.ImageGrab.grab", return_value=dummy_img):
+            b64_shot = VisionEngine.capture_active_screen(hwnd=12345, max_dim=640)
             self.assertIsNotNone(b64_shot)
             self.assertTrue(len(b64_shot) > 50)
 
@@ -326,7 +341,14 @@ class Test10CycleComprehensiveAudit(unittest.TestCase):
             model="gemini-2.5-flash",
             success=True
         )) as mock_single:
-            dummy_wav = b"RIFF" + b"\x00" * 3200
+            import wave
+            wav_bio = io.BytesIO()
+            with wave.open(wav_bio, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(b"\x10\x00" * 8000)
+            dummy_wav = wav_bio.getvalue()
             res = engine.transcribe(
                 dummy_wav,
                 model_name="gemini-2.5-flash",

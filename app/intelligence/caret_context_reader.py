@@ -12,7 +12,7 @@ import ctypes
 from ctypes import wintypes, byref, Structure, sizeof
 import logging
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
 logger = logging.getLogger("GeminiFlow.CaretContextReader")
 
@@ -24,6 +24,19 @@ EM_GETPASSWORDCHAR = 0x00D2
 EM_GETSEL = 0x00B0
 WM_GETTEXT = 0x000D
 WM_GETTEXTLENGTH = 0x000E
+SMTO_ABORTIFHUNG = 0x0002
+
+
+def _send_message_timeout(hwnd: int, msg: int, wparam: Any = 0, lparam: Any = 0, timeout_ms: int = 40) -> Optional[int]:
+    """Non-blocking SendMessageTimeoutW wrapper so hung or slow target windows never stall hotkey startup."""
+    try:
+        res = ctypes.c_size_t(0)
+        ok = user32.SendMessageTimeoutW(hwnd, msg, wparam, lparam, SMTO_ABORTIFHUNG, timeout_ms, byref(res))
+        if ok:
+            return int(res.value)
+    except Exception:
+        pass
+    return None
 
 
 class GUITHREADINFO(Structure):
@@ -106,9 +119,9 @@ class CaretContextReader:
             if style and (style & ES_PASSWORD):
                 return True
 
-            # 2. Check EM_GETPASSWORDCHAR message
-            pwd_char = user32.SendMessageW(hwnd, EM_GETPASSWORDCHAR, 0, 0)
-            if pwd_char != 0:
+            # 2. Check EM_GETPASSWORDCHAR message with non-blocking timeout
+            pwd_char = _send_message_timeout(hwnd, EM_GETPASSWORDCHAR, 0, 0, timeout_ms=30)
+            if pwd_char:
                 return True
 
             return False
@@ -134,20 +147,19 @@ class CaretContextReader:
         following = ""
 
         try:
-            # Query standard Win32 edit control caret position
+            # Query standard Win32 edit control caret position with non-blocking timeout
             start = wintypes.DWORD()
             end = wintypes.DWORD()
-            res = user32.SendMessageW(target_hwnd, EM_GETSEL, byref(start), byref(end))
-            caret_pos = start.value
-
-            text_len = user32.SendMessageW(target_hwnd, WM_GETTEXTLENGTH, 0, 0)
-            if text_len > 0:
-                buf = ctypes.create_unicode_buffer(text_len + 1)
-                user32.SendMessageW(target_hwnd, WM_GETTEXT, text_len + 1, buf)
-                full_text = buf.value
-                if 0 <= caret_pos <= len(full_text):
-                    preceding = full_text[max(0, caret_pos - max_chars):caret_pos]
-                    following = full_text[caret_pos:min(len(full_text), caret_pos + max_chars)]
+            if _send_message_timeout(target_hwnd, EM_GETSEL, byref(start), byref(end), timeout_ms=40) is not None:
+                caret_pos = start.value
+                text_len = _send_message_timeout(target_hwnd, WM_GETTEXTLENGTH, 0, 0, timeout_ms=40) or 0
+                if 0 < text_len <= 65536:
+                    buf = ctypes.create_unicode_buffer(text_len + 1)
+                    if _send_message_timeout(target_hwnd, WM_GETTEXT, text_len + 1, buf, timeout_ms=40) is not None:
+                        full_text = buf.value
+                        if 0 <= caret_pos <= len(full_text):
+                            preceding = full_text[max(0, caret_pos - max_chars):caret_pos]
+                            following = full_text[caret_pos:min(len(full_text), caret_pos + max_chars)]
         except Exception as e:
             logger.debug(f"Direct edit buffer inspection note: {e}")
 

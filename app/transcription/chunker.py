@@ -286,4 +286,52 @@ def detect_hallucination_loop(text: str) -> bool:
                 if top_freq >= 4 and (top_freq * n) / total_tok >= 0.40:
                     return True
 
+    # 6. Whisper prompt-echo leaks (initial_prompt / system-prompt regurgitation on silent audio)
+    prompt_echoes = (
+        "properly punctuated grammatically correct english dictation",
+        "with commas periods and question marks",
+        "transcribe speech accurately without adding",
+        "all 12 grammatical tenses",
+    )
+    if len(tokens) <= 20 and any(pe in " ".join(tokens) for pe in prompt_echoes):
+        return True
+
+    # 7. Unrelated URL / random data-subdomain hallucinations
+    # Catches isolated Whisper web/subdomain hallucinations (e.g. 'sub.domain.example.com',
+    # 'node1.us-east-1.amazonaws.com') while preserving legitimate prose that references a URL/domain.
+    url_or_subdomain_re = re.compile(
+        r'(?:https?://\S+|www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+|'
+        r'\b(?:[a-z0-9-]+\.){2,}(?:com|org|net|io|dev|edu|gov|co|info|biz|xyz|ai|app|cloud|site|online|tech|uk|de|fr|in)\b(?:/\S*)?)',
+        re.IGNORECASE,
+    )
+    matched_urls = url_or_subdomain_re.findall(lower)
+    if matched_urls:
+        ghost_domains = (
+            "amara.org",
+            "youtu.be",
+            "youtube.com",
+            "amazonaws.com",
+            "googleapis.com",
+            "subtitles.",
+            "blogspot.",
+        )
+        if len(tokens) <= 12 and any(gd in lower for gd in ghost_domains):
+            return True
+        stripped_prose = url_or_subdomain_re.sub(" ", lower)
+        prose_words = [
+            re.sub(r"[^\w]", "", w)
+            for w in stripped_prose.split()
+        ]
+        prose_words = [w for w in prose_words if len(w) >= 2]
+        intent_verbs = {
+            "open", "visit", "check", "go", "see", "browse", "url", "link",
+            "domain", "server", "host", "endpoint", "deploy", "curl", "fetch",
+            "ping", "upload", "download", "connect", "api", "use", "using",
+        }
+        # Reject if the utterance is essentially just an unprompted domain/subdomain ghost
+        if len(prose_words) <= 1:
+            return True
+        if len(matched_urls) >= 2 and len(prose_words) <= 3 and not (set(prose_words) & intent_verbs):
+            return True
+
     return False

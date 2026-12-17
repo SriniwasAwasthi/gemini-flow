@@ -70,6 +70,8 @@ class DeepgramProvider(ASRProvider):
             lang_code = language.lower().split("-")[0].strip()
             if len(lang_code) == 2:
                 params["language"] = lang_code
+        else:
+            params["detect_language"] = "true"
 
         # Inject Custom Dictionary as Deepgram keyterms
         if dictionary_terms:
@@ -98,10 +100,18 @@ class DeepgramProvider(ASRProvider):
                         transcript = alts[0].get("transcript", "").strip()
                         confidence = alts[0].get("confidence", 1.0)
                         words = alts[0].get("words", [])
+                        low_conf_words = [
+                            str(w.get("punctuated_word") or w.get("word") or "").strip()
+                            for w in words
+                            if isinstance(w, dict) and float(w.get("confidence", 1.0)) < 0.75 and (w.get("punctuated_word") or w.get("word"))
+                        ]
+                        detected_lang = str(channels[0].get("detected_language", "") or "").strip()
                         return True, transcript, {
                             "latency_sec": latency,
                             "confidence": confidence,
                             "words_count": len(words),
+                            "low_confidence_words": low_conf_words,
+                            "detected_language": detected_lang,
                             "provider": self.provider_name
                         }
                 return True, "", {"latency_sec": latency, "provider": self.provider_name}

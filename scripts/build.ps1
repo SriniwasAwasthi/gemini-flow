@@ -115,7 +115,7 @@ AUDIO PIPELINE:
 - Resampling: High-fidelity polyphase filter (scipy.signal.resample_poly) to 16 kHz mono
 - Buffering: Continuous streaming PCM16 WAV writer (producer/consumer queue)
 - Truncation Protection: Silence-aligned chunking <=25s with 1.5s overlap deduplication
-- DSP: 80Hz gentle high-pass + peak normalization (OFF by default for pristine WER)
+- DSP: 85Hz Butterworth high-pass + RMS noise gate + Whisper Mode (+10.5dB soft limiter)
 
 PROFILES & 16 COMMANDS:
 - 16 unified categories with strict trigger-at-start matching
@@ -139,6 +139,12 @@ if (-not $SkipZip) {
     & python (Join-Path $ProjectRoot "scripts\package_release.py")
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Failed to package release archive."
+        exit 1
+    }
+    Write-Host "[6b/6] Building Single-File Standalone Executable: dist/Gemini_Flow_Standalone.exe..." -ForegroundColor Yellow
+    & python (Join-Path $ProjectRoot "scripts\build_single_exe.py")
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Failed to build single-file standalone executable."
         exit 1
     }
 } else {

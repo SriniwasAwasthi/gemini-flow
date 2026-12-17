@@ -11,6 +11,13 @@ CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 if CURRENT_DIR not in sys.path:
     sys.path.insert(0, CURRENT_DIR)
 
+# Set Windows AppUserModelID BEFORE any GUI/Qt initialization so taskbar displays app_icon.ico
+try:
+    import ctypes
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("GeminiFlow.VoiceAI.Assistant.1.0")
+except Exception:
+    pass
+
 # Configure crash-safe log capture for pythonw
 log_dir = Path(os.environ.get("APPDATA", Path.home())) / "GeminiFlow"
 log_dir.mkdir(parents=True, exist_ok=True)

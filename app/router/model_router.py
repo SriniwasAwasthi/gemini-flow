@@ -78,19 +78,19 @@ MODEL_REGISTRY: Dict[str, ModelMetadata] = {
         technical_capability="high",
         recommended_tasks=["Offline dictation", "Airplane mode", "Zero latency local notes"]
     ),
-    "ollama-qwen2.5": ModelMetadata(
-        model_name="ollama-qwen2.5",
-        display_name="Ollama Qwen 2.5 3B (100% Local GPU Offline Brain)",
+    "ollama-qwen3": ModelMetadata(
+        model_name="ollama-qwen3",
+        display_name="Ollama Qwen 3 1.7B (100% Local GPU Offline Brain)",
         speed_rating=5,
-        typical_latency="~0.4s – 1.2s",
-        punctuation_style="Direct local LLM text refinement + on-device AI Polish Brain fallback, 100% offline privacy",
+        typical_latency="< 0.20s",
+        punctuation_style="Direct local Qwen 3 1.7B (think: false) grammar, tense & punctuation refinement + on-device AI Polish Brain fallback",
         reasoning_capability="high",
         technical_capability="high",
         recommended_tasks=["100% Offline Dictation", "Local AI Polish", "Zero API Key"]
     ),
     "ollama-gemma2": ModelMetadata(
         model_name="ollama-gemma2",
-        display_name="Ollama Qwen 2.5 3B (100% Local GPU Offline Brain)",
+        display_name="Ollama Gemma 2B (100% Local GPU Offline Brain)",
         speed_rating=5,
         typical_latency="~0.4s – 1.2s",
         punctuation_style="Direct local LLM text refinement + on-device AI Polish Brain fallback, 100% offline privacy",
@@ -166,6 +166,8 @@ class ModelRouter:
         text_meta = self.model_registry.get("gemini-3.5-flash-lite", speech_meta)
 
         # 1. Check explicit manual override if not 'auto'
+        if manual_override and manual_override == "ollama-qwen2.5":
+            manual_override = "ollama-qwen3"
         if manual_override and manual_override != "auto" and manual_override in self.model_registry:
             return RoutingResult(
                 model_name=manual_override,

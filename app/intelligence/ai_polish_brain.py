@@ -107,7 +107,7 @@ class AIPolishBrain:
     )
     _LIST_NUM_SPLIT_RE = re.compile(r'(?<=[a-zA-Z])\s+(?=(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)', re.IGNORECASE)
     _LIST_PARTS_SPLIT_RE = re.compile(r'[,;]|\s+and\s+|\.\s+')
-    _LIST_QUICK_GUARD_RE = re.compile(r':|\b(?:buy|pack|need|bring|agenda|items|deliverables|priorities|bugs|steps|includes?|following|purchased|bought)\b', re.IGNORECASE)
+    _LIST_QUICK_GUARD_RE = re.compile(r'(?<!\d):(?=\s)|\b(?:buy|pack|need|bring|agenda|items|deliverables|priorities|bugs|steps|includes?|following|purchased|bought)\b', re.IGNORECASE)
 
     @classmethod
     def format_list_items(cls, text: str) -> str:
@@ -118,15 +118,19 @@ class AIPolishBrain:
         """
         if not text or "\u2022" in text or "\n" in text:
             return text
+        has_header_colon = bool(re.search(r'(?<![\d/:]):(?=\s)', text))
+        # Multi-sentence prose without an explicit colon header should not be torn mid-clause
+        if ". " in text and not has_header_colon:
+            return text
         if not cls._LIST_QUICK_GUARD_RE.search(text):
             return text
 
         prefix = ""
         rest = ""
-        if ":" in text:
-            prefix, rest = text.split(":", 1)
-            prefix = prefix.strip() + ":"
-            rest = rest.strip()
+        if has_header_colon:
+            m_hdr = re.search(r'(?<![\d/:]):(?=\s)', text)
+            prefix = text[:m_hdr.start()].strip() + ":"
+            rest = text[m_hdr.end():].strip()
         else:
             m = cls._LIST_PREFIX_RE.match(text)
             if not m:
@@ -199,17 +203,17 @@ class AIPolishBrain:
                 flags=re.IGNORECASE,
             ),
             "pat_meeting": re.compile(
-                r'\b((?:the\s+)?(?:meeting|call|event|flight|session|interview|sync|appointment)\s+is\s+at\s+)'
-                r'(\d+(?::\d+)?\s*(?:p\.?m\.?|a\.?m\.?|o\'?clock)?)[,\.]?\s*'
-                + cue_pat +
-                r'[\s,\.]+(?:(?:the\s+)?(?:meeting|call|event|flight|session|interview|sync|appointment)?\s*is\s*at\s*)?'
-                r'(\d+(?::\d+)?\s*(?:p\.?m\.?|a\.?m\.?|o\'?clock)?)\b',
+                r'\b((?:the\s+)?(?:meeting|call|event|flight|session|interview|sync|appointment)\s+(?:is|was|will\s+be)\s+at\s+)'
+                r'(\d+(?:[:.]\d+)?\s*(?:p\.?\s*m\.?|a\.?\s*m\.?|o\'?clock)?)(?:[\s,\.\…\—\-])*'
+                + nar_cue_pat +
+                r'(?:[\s,\.\…\—\-])+(?:(?:the\s+)?(?:meeting|call|event|flight|session|interview|sync|appointment)?\s*(?:is|was|will\s+be)?\s*at\s*)?'
+                r'(\d+(?:[:.]\d+)?\s*(?:p\.?\s*m\.?|a\.?\s*m\.?|o\'?clock)?)\b',
                 flags=re.IGNORECASE,
             ),
             "pat_time_gen": re.compile(
-                r'\b(at\s+)?(\d+(?::\d+)?\s*(?:p\.?[mM]\.?|a\.?[mM]\.?|o\'?clock)?)[,\.]?\s*'
-                + cue_pat +
-                r'[\s,\.]+(?:at\s+)?(\d+(?::\d+)?\s*(?:p\.?[mM]\.?|a\.?[mM]\.?|o\'?clock))\b',
+                r'\b(at\s+)?(\d+(?:[:.]\d+)?\s*(?:p\.?\s*[mM]\.?|a\.?\s*[mM]\.?|o\'?clock)?)(?:[\s,\.\…\—\-])*'
+                + nar_cue_pat +
+                r'(?:[\s,\.\…\—\-])+(?:at\s+)?(\d+(?:[:.]\d+)?\s*(?:p\.?\s*[mM]\.?|a\.?\s*[mM]\.?|o\'?clock)?)\b',
                 flags=re.IGNORECASE,
             ),
             "pat_duration": re.compile(
@@ -452,7 +456,7 @@ class AIPolishBrain:
                             for cue in ('sorry', 'wait', 'no', 'mean', 'rather', 'actually', 'correction', 'instead', 'my bad', 'not')
                         )
 
-                        # 2. Trailing clause duplicate collapse (e.g. "So, I am Sriniwas Awasthi, and today is Tuesday. Today is a Tuesday.")
+                        # 2. Trailing clause duplicate collapse (e.g. "So, I am Alex, and today is Tuesday. Today is a Tuesday.")
                         if len(next_words) >= 2 and curr_words[-len(next_words):] == next_words:
                             skip_next = True
                             filtered.append((curr_s, curr_p))
@@ -515,6 +519,12 @@ class AIPolishBrain:
 
         if result and result[0].islower() and not result.startswith("http"):
             result = result[0].upper() + result[1:]
+
+        try:
+            from app.intelligence.post_processing import normalize_time_expressions
+            result = normalize_time_expressions(result)
+        except Exception:
+            pass
 
         return result
 
@@ -702,8 +712,9 @@ class AIPolishBrain:
         ]
 
         yest_rules = [
-            (_c(r'\b(yesterday)\s+([iI])\s+go\s+(?:to\s+)?(?:the\s+)?office\s+and\s+submit\s+(?:the\s+)?report\b'), r'\1 I went to the office and submitted the report'),
-            (_c(r'\b(yesterday)\s+([iI])\s+go\b'), r'\1 I went'),
+            (_c(r'\b(yesterday),?\s+([iI])\s+go\s+(?:to\s+)?(?:the\s+)?office\s+and\s+submit\s+(?:the\s+)?report\b'), r'\1 I went to the office and submitted the report'),
+            (_c(r'\b(yesterday),?\s+([iI]|we|they|he|she)\s+go\b'), r'\1 \2 went'),
+            (_c(r'\b(yesterday),?\s+([iI]|we|they|he|she)\s+come\b'), r'\1 \2 came'),
             (_c(r'\bgo\s+to\s+office\b'), 'went to the office'),
             (_c(r'\band\s+submit\s+report\b'), 'and submitted the report'),
         ]
@@ -766,23 +777,66 @@ class AIPolishBrain:
             ("nothing", _c(r'\b(don\'?t|doesn\'?t|didn\'?t|won\'?t|can\'?t|couldn\'?t|hasn\'?t|haven\'?t)\s+know\s+nothing\b'), r'\1 know anything'),
             ("nothing", _c(r'\b(don\'?t|doesn\'?t|didn\'?t|won\'?t|can\'?t|couldn\'?t|hasn\'?t|haven\'?t)\s+see\s+nothing\b'), r'\1 see anything'),
             ("have no", _c(r'\b(don\'?t|doesn\'?t|didn\'?t|won\'?t|can\'?t|couldn\'?t|hasn\'?t|haven\'?t)\s+have\s+no\b'), r'\1 have any'),
+            ("don't", _c(r'\b(he|she|it)\s+don\'?t\b'), r"\1 doesn't"),
+            ("do not", _c(r'\b(he|she|it)\s+do\s+not\b'), r'\1 does not'),
+            ("doesn't", _c(r'\b([iI]|we|they|you)\s+doesn\'?t\b'), r"\1 don't"),
+            ("does not", _c(r'\b([iI]|we|they|you)\s+does\s+not\b'), r'\1 do not'),
+            ("haven't", _c(r'\b(he|she|it)\s+haven\'?t\b'), r"\1 hasn't"),
+            ("have not", _c(r'\b(he|she|it)\s+have\s+not\b'), r'\1 has not'),
+            ("have ", _c(r'\b(he|she|it)\s+have\s+(been|gone|done|made|taken|seen|written|finished|worked|tried|said)\b'), r'\1 has \2'),
+            ("has ", _c(r'(?<!of\s)\b([iI]|we|they|you)\s+has\b'), r'\1 have'),
+            ("was you", _c(r'\b([iI]f)\s+([iI]|he|she)\s+was\s+you\b'), r'\1 \2 were you'),
+            ("to office", _c(r'\b(went|go|going|came|come|heading|headed)\s+to\s+office\b'), r'\1 to the office'),
+            (("why ", "where ", "when ", "how "), _c(r'^(why|where|when|how)\s+(you|they|we)\s+(?:are\s+not|aren\'?t)\b([^?!.]*\?)'), lambda m: f"{m.group(1)} aren't {m.group(2).lower()}{m.group(3)}"),
+            (("why ", "where ", "when ", "how "), _c(r'^(why|where|when|how)\s+(he|she|it)\s+(?:is\s+not|isn\'?t)\b([^?!.]*\?)'), lambda m: f"{m.group(1)} isn't {m.group(2).lower()}{m.group(3)}"),
+            (" was", _c(r'\b(they|we|you)\s+was\b'), r'\1 were'),
+            (" seen ", _c(r'\b([iI]|we|they|you|he|she)\s+seen\s+(him|her|them|it|that|this|the|a|an)\b'), r'\1 saw \2'),
+            (None, _c(r'(?<=\s)i(?=\s|[\'.,!?])'), 'I'),
         ]
 
+        _YOO_U_PREFIXES = (
+            'user', 'unit', 'one', 'univ', 'util', 'uniq',
+            'euro', 'eulogy', 'ukulele', 'ubiquit', 'uniform', 'union', 'unanimous', 'usab',
+            'url', 'uri', 'usb', 'uuid', 'uart',
+        )
+        _VOWEL_ACRONYMS = {
+            'html', 'http', 'https', 'hdd', 'hr', 'hrm', 'sql', 'ssh', 'ssl', 'sso', 'sdk', 's3',
+            'llm', 'lsp', 'lts', 'mba', 'ml', 'mp3', 'mp4', 'mvp', 'ngo', 'nlp', 'npm', 'nvm',
+            'fps', 'faq', 'fbi', 'fda', 'rdp', 'rgb', 'rpm', 'rsa', 'rtx', 'ncaa', 'nfl', 'nba',
+            'xml', 'xss', 'xray',
+        }
+
+        def _is_vowel_sound(word: str) -> bool:
+            low_w = word.lower()
+            if (word.isupper() and word[0] == 'U') or low_w in ('url', 'uri', 'usb', 'uuid', 'uart') or low_w.startswith(_YOO_U_PREFIXES):
+                return False
+            if word[0].lower() in 'aeiou':
+                return True
+            if low_w.startswith(('hour', 'honest', 'honor', 'heir', 'x-ray', 'xray')):
+                return True
+            if word.isupper() and len(word) >= 2 and word[0] in ('F', 'H', 'L', 'M', 'N', 'R', 'S', 'X'):
+                return True
+            if low_w in _VOWEL_ACRONYMS:
+                return True
+            return False
+
         def _fix_a_to_an(m):
-            lead = 'A ' if m.group(0)[0].isupper() else 'a '
-            lead_an = 'An ' if m.group(0)[0].isupper() else 'an '
             word = m.group(1)
-            return (lead + word) if word.lower().startswith(('user', 'unit', 'one', 'univ', 'util', 'uniq')) else (lead_an + word)
+            if _is_vowel_sound(word):
+                lead_an = 'An ' if m.group(0)[0].isupper() else 'an '
+                return lead_an + word
+            return m.group(0)
 
         def _fix_an_to_a(m):
-            lead = 'A ' if m.group(0)[0].isupper() else 'a '
-            lead_an = 'An ' if m.group(0)[0].isupper() else 'an '
             word = m.group(1)
-            return (lead_an + word) if word.lower().startswith(('hour', 'honest', 'honor', 'heir')) else (lead + word)
+            if _is_vowel_sound(word):
+                return m.group(0)
+            lead = 'A ' if m.group(0)[0].isupper() else 'a '
+            return lead + word
 
         art_rules = [
-            ("a ", _c(r'\ba\s+([aeiouAEIOU]\w*|hour\w*|honest\w*|honor\w*|heir\w*)\b'), _fix_a_to_an),
-            ("an ", _c(r'\ban\s+([bcdfghjklmnpqrstvwxyzBCDFGHJKLMNPQRSTVWXYZ]\w*)\b'), _fix_an_to_a),
+            ("a ", _c(r'\ba\s+([a-zA-Z][\w\-]*)\b'), _fix_a_to_an),
+            ("an ", _c(r'\ban\s+([a-zA-Z][\w\-]*)\b'), _fix_an_to_a),
             (("period", "full stop"), _c(r'(?<=[a-zA-Z0-9])\s+(?:period|full stop)\b'), '.'),
             ("comma", _c(r'(?<=[a-zA-Z0-9])\s+comma\b'), ','),
             ("question mark", _c(r'(?<=[a-zA-Z0-9])\s+question mark\b'), '?'),
@@ -795,6 +849,378 @@ class AIPolishBrain:
         cached = (fixed_rules, yest_rules, last_go_pat, tail_rules, art_rules)
         cls._compiled_grammar_rules = cached
         return cached
+
+    # Morphological Verb Lexicon: base -> (3sg, past_simple, past_participle, gerund)
+    _VERB_FORMS = {
+        "analyze": ("analyzes", "analyzed", "analyzed", "analyzing"),
+        "ask": ("asks", "asked", "asked", "asking"),
+        "be": ("is", "was", "been", "being"),
+        "begin": ("begins", "began", "begun", "beginning"),
+        "break": ("breaks", "broke", "broken", "breaking"),
+        "bring": ("brings", "brought", "brought", "bringing"),
+        "build": ("builds", "built", "built", "building"),
+        "buy": ("buys", "bought", "bought", "buying"),
+        "call": ("calls", "called", "called", "calling"),
+        "catch": ("catches", "caught", "caught", "catching"),
+        "change": ("changes", "changed", "changed", "changing"),
+        "check": ("checks", "checked", "checked", "checking"),
+        "choose": ("chooses", "chose", "chosen", "choosing"),
+        "clean": ("cleans", "cleaned", "cleaned", "cleaning"),
+        "close": ("closes", "closed", "closed", "closing"),
+        "come": ("comes", "came", "come", "coming"),
+        "compile": ("compiles", "compiled", "compiled", "compiling"),
+        "complete": ("completes", "completed", "completed", "completing"),
+        "configure": ("configures", "configured", "configured", "configuring"),
+        "connect": ("connects", "connected", "connected", "connecting"),
+        "create": ("creates", "created", "created", "creating"),
+        "debug": ("debugs", "debugged", "debugged", "debugging"),
+        "delete": ("deletes", "deleted", "deleted", "deleting"),
+        "deploy": ("deploys", "deployed", "deployed", "deploying"),
+        "design": ("designs", "designed", "designed", "designing"),
+        "develop": ("develops", "developed", "developed", "developing"),
+        "dictate": ("dictates", "dictated", "dictated", "dictating"),
+        "discuss": ("discusses", "discussed", "discussed", "discussing"),
+        "do": ("does", "did", "done", "doing"),
+        "draw": ("draws", "drew", "drawn", "drawing"),
+        "drink": ("drinks", "drank", "drunk", "drinking"),
+        "drive": ("drives", "drove", "driven", "driving"),
+        "eat": ("eats", "ate", "eaten", "eating"),
+        "evaluate": ("evaluates", "evaluated", "evaluated", "evaluating"),
+        "explain": ("explains", "explained", "explained", "explaining"),
+        "fail": ("fails", "failed", "failed", "failing"),
+        "fall": ("falls", "fell", "fallen", "falling"),
+        "feel": ("feels", "felt", "felt", "feeling"),
+        "find": ("finds", "found", "found", "finding"),
+        "finish": ("finishes", "finished", "finished", "finishing"),
+        "fix": ("fixes", "fixed", "fixed", "fixing"),
+        "fly": ("flies", "flew", "flown", "flying"),
+        "forget": ("forgets", "forgot", "forgotten", "forgetting"),
+        "get": ("gets", "got", "gotten", "getting"),
+        "give": ("gives", "gave", "given", "giving"),
+        "go": ("goes", "went", "gone", "going"),
+        "grow": ("grows", "grew", "grown", "growing"),
+        "handle": ("handles", "handled", "handled", "handling"),
+        "hear": ("hears", "heard", "heard", "hearing"),
+        "help": ("helps", "helped", "helped", "helping"),
+        "hold": ("holds", "held", "held", "holding"),
+        "implement": ("implements", "implemented", "implemented", "implementing"),
+        "improve": ("improves", "improved", "improved", "improving"),
+        "install": ("installs", "installed", "installed", "installing"),
+        "keep": ("keeps", "kept", "kept", "keeping"),
+        "know": ("knows", "knew", "known", "knowing"),
+        "lead": ("leads", "led", "led", "leading"),
+        "learn": ("learns", "learned", "learned", "learning"),
+        "leave": ("leaves", "left", "left", "leaving"),
+        "listen": ("listens", "listened", "listened", "listening"),
+        "load": ("loads", "loaded", "loaded", "loading"),
+        "lose": ("loses", "lost", "lost", "losing"),
+        "make": ("makes", "made", "made", "making"),
+        "mean": ("means", "meant", "meant", "meaning"),
+        "meet": ("meets", "met", "met", "meeting"),
+        "monitor": ("monitors", "monitored", "monitored", "monitoring"),
+        "move": ("moves", "moved", "moved", "moving"),
+        "need": ("needs", "needed", "needed", "needing"),
+        "open": ("opens", "opened", "opened", "opening"),
+        "optimize": ("optimizes", "optimized", "optimized", "optimizing"),
+        "pay": ("pays", "paid", "paid", "paying"),
+        "plan": ("plans", "planned", "planned", "planning"),
+        "prepare": ("prepares", "prepared", "prepared", "preparing"),
+        "present": ("presents", "presented", "presented", "presenting"),
+        "process": ("processes", "processed", "processed", "processing"),
+        "push": ("pushes", "pushed", "pushed", "pushing"),
+        "receive": ("receives", "received", "received", "receiving"),
+        "record": ("records", "recorded", "recorded", "recording"),
+        "refactor": ("refactors", "refactored", "refactored", "refactoring"),
+        "remove": ("removes", "removed", "removed", "removing"),
+        "report": ("reports", "reported", "reported", "reporting"),
+        "resolve": ("resolves", "resolved", "resolved", "resolving"),
+        "restart": ("restarts", "restarted", "restarted", "restarting"),
+        "review": ("reviews", "reviewed", "reviewed", "reviewing"),
+        "ride": ("rides", "rode", "ridden", "riding"),
+        "ring": ("rings", "rang", "rung", "ringing"),
+        "rise": ("rises", "rose", "risen", "rising"),
+        "run": ("runs", "ran", "run", "running"),
+        "say": ("says", "said", "said", "saying"),
+        "see": ("sees", "saw", "seen", "seeing"),
+        "sell": ("sells", "sold", "sold", "selling"),
+        "send": ("sends", "sent", "sent", "sending"),
+        "show": ("shows", "showed", "shown", "showing"),
+        "sing": ("sings", "sang", "sung", "singing"),
+        "sit": ("sits", "sat", "sat", "sitting"),
+        "sleep": ("sleeps", "slept", "slept", "sleeping"),
+        "solve": ("solves", "solved", "solved", "solving"),
+        "speak": ("speaks", "spoke", "spoken", "speaking"),
+        "spend": ("spends", "spent", "spent", "spending"),
+        "stand": ("stands", "stood", "stood", "standing"),
+        "start": ("starts", "started", "started", "starting"),
+        "steal": ("steals", "stole", "stolen", "stealing"),
+        "stop": ("stops", "stopped", "stopped", "stopping"),
+        "study": ("studies", "studied", "studied", "studying"),
+        "submit": ("submits", "submitted", "submitted", "submitting"),
+        "support": ("supports", "supported", "supported", "supporting"),
+        "swim": ("swims", "swam", "swum", "swimming"),
+        "take": ("takes", "took", "taken", "taking"),
+        "talk": ("talks", "talked", "talked", "talking"),
+        "teach": ("teaches", "taught", "taught", "teaching"),
+        "tell": ("tells", "told", "told", "telling"),
+        "test": ("tests", "tested", "tested", "testing"),
+        "think": ("thinks", "thought", "thought", "thinking"),
+        "throw": ("throws", "threw", "thrown", "throwing"),
+        "transcribe": ("transcribes", "transcribed", "transcribed", "transcribing"),
+        "try": ("tries", "tried", "tried", "trying"),
+        "understand": ("understands", "understood", "understood", "understanding"),
+        "update": ("updates", "updated", "updated", "updating"),
+        "use": ("uses", "used", "used", "using"),
+        "validate": ("validates", "validated", "validated", "validating"),
+        "verify": ("verifies", "verified", "verified", "verifying"),
+        "visit": ("visits", "visited", "visited", "visiting"),
+        "wait": ("waits", "waited", "waited", "waiting"),
+        "wake": ("wakes", "woke", "woken", "waking"),
+        "want": ("wants", "wanted", "wanted", "wanting"),
+        "watch": ("watches", "watched", "watched", "watching"),
+        "wear": ("wears", "wore", "worn", "wearing"),
+        "win": ("wins", "won", "won", "winning"),
+        "work": ("works", "worked", "worked", "working"),
+        "write": ("writes", "wrote", "written", "writing"),
+    }
+
+    _OVERREGULARIZED_PAST = {
+        "breaked": "broke", "bringed": "brought", "builded": "built", "buyed": "bought",
+        "catched": "caught", "choosed": "chose", "drawed": "drew", "drinked": "drank",
+        "drived": "drove", "eated": "ate", "falled": "fell", "finded": "found",
+        "flyed": "flew", "gived": "gave", "goed": "went", "holded": "held",
+        "keeped": "kept", "knowed": "knew", "leaved": "left", "losed": "lost",
+        "maked": "made", "meeted": "met", "readed": "read", "rided": "rode",
+        "runned": "ran", "selled": "sold", "sended": "sent", "sitted": "sat",
+        "sleeped": "slept", "speaked": "spoke", "spended": "spent", "standed": "stood",
+        "stealed": "stole", "swimmed": "swam", "taked": "took", "teached": "taught",
+        "telled": "told", "thinked": "thought", "throwed": "threw",
+        "understanded": "understood", "weared": "wore", "winned": "won", "writed": "wrote",
+    }
+
+    # Verbs that are unambiguous in continuous aspect after am/is/are/was/were without object-noun collisions
+    _PURE_ACTION_VERBS = {
+        "analyze", "ask", "begin", "break", "bring", "build", "buy", "catch", "choose",
+        "come", "compile", "configure", "connect", "create", "debug", "delete", "deploy",
+        "develop", "dictate", "discuss", "draw", "drink", "drive", "eat", "evaluate",
+        "explain", "fail", "fall", "find", "finish", "fix", "fly", "forget", "get",
+        "give", "go", "grow", "handle", "hear", "implement", "improve", "install",
+        "keep", "learn", "leave", "listen", "load", "lose", "make", "meet", "monitor",
+        "move", "optimize", "pay", "prepare", "process", "push", "receive", "record",
+        "refactor", "remove", "resolve", "restart", "ride", "ring", "rise", "run",
+        "say", "see", "sell", "send", "show", "sing", "sit", "sleep", "solve", "speak",
+        "spend", "stand", "start", "steal", "study", "submit", "swim", "take", "talk",
+        "teach", "tell", "think", "throw", "transcribe", "try", "update", "use",
+        "validate", "verify", "visit", "wait", "wake", "watch", "wear", "win", "write",
+    }
+
+    # Verbs where base == past_simple or noun collision is high -> exclude from bare singular subj -> 3sg auto-upgrade
+    _AMBIGUOUS_BASE_3SG = {
+        "be", "do", "have", "can", "may", "will", "call", "change", "check", "clean",
+        "close", "complete", "design", "open", "plan", "present", "process", "push",
+        "record", "report", "review", "start", "stop", "support", "test", "use", "watch",
+    }
+
+    @classmethod
+    def _get_morph_tables(cls):
+        cached = getattr(cls, "_compiled_morph_tables", None)
+        if cached is not None:
+            return cached
+
+        past_to_pp = {}
+        base_to_pp = {}
+        base_to_gerund = {}
+        inflected_to_base = {}
+        base_to_3sg = {}
+        sg3_to_base = {}
+
+        for base, (v3sg, past, pp, ger) in cls._VERB_FORMS.items():
+            if past != pp and past not in past_to_pp:
+                past_to_pp[past] = pp
+            if base != pp and base not in ("be", "do", "have", "go", "come", "run", "get"):
+                base_to_pp[base] = pp
+            base_to_gerund[base] = ger
+            if v3sg != base:
+                inflected_to_base[v3sg] = base
+                sg3_to_base[v3sg] = base
+            if past != base:
+                inflected_to_base[past] = base
+            if base not in cls._AMBIGUOUS_BASE_3SG:
+                base_to_3sg[base] = v3sg
+
+        overreg_pat = re.compile(r'\b(' + '|'.join(sorted(cls._OVERREGULARIZED_PAST.keys())) + r')\b', re.IGNORECASE)
+        past_pp_pat = re.compile(
+            r'\b(have|has|had)\s+((?:already|just|never|always|actually|really|recently)\s+)?('
+            + '|'.join(sorted(past_to_pp.keys())) + r')\b',
+            re.IGNORECASE,
+        )
+        # Modal/had + base -> past participle (e.g., "will have finish", "had already finish", "will have test")
+        have_base_pat = re.compile(
+            r'\b((?:had|will\s+have|would\s+have|could\s+have|should\s+have|must\s+have))\s+'
+            r'((?:already|just|never|always|recently)\s+)?('
+            + '|'.join(sorted(base_to_pp.keys())) + r')\b',
+            re.IGNORECASE,
+        )
+        # Continuous: "been <verb>" / "will be <verb>" / "am|is|are|was|were <pure_action_verb>"
+        been_cont_pat = re.compile(
+            r'\b((?:been|(?:will|would|can|could|should|must)\s+be))\s+((?:already|currently|still|just)\s+)?('
+            + '|'.join(sorted(base_to_gerund.keys())) + r')\b',
+            re.IGNORECASE,
+        )
+        aux_cont_pat = re.compile(
+            r'\b(am|is|are|was|were)\s+((?:currently|still|already)\s+)?('
+            + '|'.join(sorted(cls._PURE_ACTION_VERBS)) + r')\b'
+            r'(?=\s+(?:the|a|an|my|our|your|his|her|their|this|that|it|them|him|her|to|on|in|for|with|at|from|all|every|new|clean|audio|speech|models?)\b|$|[.,?!])',
+            re.IGNORECASE,
+        )
+        modal_inf_pat = re.compile(
+            r'\b(will|would|can|could|shall|should|may|might|must|did|didn\'?t|does|doesn\'?t|don\'?t)\s+'
+            r'((?:not|never|also|just|probably)\s+)?('
+            + '|'.join(sorted(inflected_to_base.keys())) + r')\b',
+            re.IGNORECASE,
+        )
+        plural_subj_3sg_pat = re.compile(
+            r'(?<!\w)(I|we|they|you)\s+(' + '|'.join(sorted(sg3_to_base.keys())) + r')\b',
+            re.IGNORECASE,
+        )
+        sing_subj_base_pat = re.compile(
+            r'(?<!will\s)(?<!would\s)(?<!can\s)(?<!could\s)(?<!should\s)(?<!must\s)'
+            r'(?<!did\s)(?<!does\s)(?<!to\s)(?<!let\s)(?<!make\s)(?<!made\s)(?<!help\s)(?<!helped\s)'
+            r'(?<!see\s)(?<!saw\s)(?<!watch\s)(?<!hear\s)'
+            r'\b(he|she|it|everyone|everybody|someone|somebody|anyone|anybody|nobody|every\s+[a-z]+|each\s+[a-z]+|the\s+model|the\s+server|the\s+app|the\s+system)\s+('
+            + '|'.join(sorted(base_to_3sg.keys())) + r')\b',
+            re.IGNORECASE,
+        )
+        every_have_pat = re.compile(
+            r'\b(everyone|everybody|someone|somebody|anyone|anybody|nobody|every\s+[a-z]+|each\s+[a-z]+)\s+(have|were|are)\b',
+            re.IGNORECASE,
+        )
+
+        cached = {
+            "overreg_pat": overreg_pat,
+            "past_to_pp": past_to_pp,
+            "past_pp_pat": past_pp_pat,
+            "base_to_pp": base_to_pp,
+            "have_base_pat": have_base_pat,
+            "base_to_gerund": base_to_gerund,
+            "been_cont_pat": been_cont_pat,
+            "aux_cont_pat": aux_cont_pat,
+            "inflected_to_base": inflected_to_base,
+            "modal_inf_pat": modal_inf_pat,
+            "sg3_to_base": sg3_to_base,
+            "plural_subj_3sg_pat": plural_subj_3sg_pat,
+            "base_to_3sg": base_to_3sg,
+            "sing_subj_base_pat": sing_subj_base_pat,
+            "every_have_pat": every_have_pat,
+        }
+        cls._compiled_morph_tables = cached
+        return cached
+
+    @classmethod
+    def _match_case(cls, orig: str, repl: str) -> str:
+        if not orig:
+            return repl
+        if orig.isupper() and len(orig) > 1:
+            return repl.upper()
+        if orig[0].isupper():
+            return repl[0].upper() + repl[1:]
+        return repl
+
+    @classmethod
+    def apply_morphological_tense_rules(cls, text: str) -> str:
+        """
+        Applies general morphological and irregular-verb rules across all 12 English tenses:
+        - Over-regularized irregular past forms (goed -> went, writed -> wrote, ...)
+        - Perfect auxiliary + wrong verb form (have/has/had + past_simple/base -> past_participle)
+        - Continuous auxiliary + base verb (am/is/are/was/were/been/will be + base -> gerund)
+        - Modal / do-support + inflected verb (will/can/must/did/doesn't + 3sg/past -> base)
+        - General subject-verb agreement across pronouns and singular quantifiers
+        """
+        if not text or not text.strip():
+            return text
+        tb = cls._get_morph_tables()
+        t = text
+
+        # 1. Unambiguous over-regularized irregular past typos
+        t = tb["overreg_pat"].sub(
+            lambda m: cls._match_case(m.group(1), cls._OVERREGULARIZED_PAST[m.group(1).lower()]),
+            t,
+        )
+
+        # 2. have/has/had + past_simple -> past_participle (e.g. "had wrote" -> "had written")
+        t = tb["past_pp_pat"].sub(
+            lambda m: f"{m.group(1)} {m.group(2) or ''}{cls._match_case(m.group(3), tb['past_to_pp'][m.group(3).lower()])}",
+            t,
+        )
+
+        # 3. had / will have / would have / could have / should have + base -> past_participle
+        t = tb["have_base_pat"].sub(
+            lambda m: f"{m.group(1)} {m.group(2) or ''}{cls._match_case(m.group(3), tb['base_to_pp'][m.group(3).lower()])}",
+            t,
+        )
+
+        # 4. Continuous aspects: been / will be / am / is / are / was / were + base -> gerund
+        t = tb["been_cont_pat"].sub(
+            lambda m: f"{m.group(1)} {m.group(2) or ''}{cls._match_case(m.group(3), tb['base_to_gerund'][m.group(3).lower()])}",
+            t,
+        )
+        t = tb["aux_cont_pat"].sub(
+            lambda m: f"{m.group(1)} {m.group(2) or ''}{cls._match_case(m.group(3), tb['base_to_gerund'][m.group(3).lower()])}",
+            t,
+        )
+
+        # 5. Modal / do-support + inflected verb -> base (e.g. "will visited" -> "will visit")
+        t = tb["modal_inf_pat"].sub(
+            lambda m: f"{m.group(1)} {m.group(2) or ''}{cls._match_case(m.group(3), tb['inflected_to_base'][m.group(3).lower()])}",
+            t,
+        )
+
+        # 6. Subject-verb agreement (plural/I + 3sg -> base; singular + base/have/are/were -> 3sg/has/is/was)
+        t = tb["plural_subj_3sg_pat"].sub(
+            lambda m: f"{m.group(1)} {cls._match_case(m.group(2), tb['sg3_to_base'][m.group(2).lower()])}",
+            t,
+        )
+        t = tb["every_have_pat"].sub(
+            lambda m: f"{m.group(1)} { {'have': 'has', 'were': 'was', 'are': 'is'}[m.group(2).lower()] }",
+            t,
+        )
+        # Only convert bare singular subject + base -> present 3sg when clause doesn't have an explicit past-time anchor
+        has_past_anchor = bool(re.search(r'\b(?:yesterday|ago|earlier|last\s+(?:night|week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b', t, re.IGNORECASE))
+        if not has_past_anchor:
+            t = tb["sing_subj_base_pat"].sub(
+                lambda m: f"{m.group(1)} {cls._match_case(m.group(2), tb['base_to_3sg'][m.group(2).lower()])}",
+                t,
+            )
+        else:
+            # Coordinated base verb after an explicit past-time anchor: "Yesterday I went to office and deploy..."
+            # Stop before any explicit present/future shift (today/now/tomorrow/will/going to).
+            shift_m = re.search(r'\b(?:today|now|currently|tomorrow|tonight|next\s+\w+|will|won\'?t|going\s+to)\b', t, re.IGNORECASE)
+            head_t = t[:shift_m.start()] if shift_m else t
+            tail_t = t[shift_m.start():] if shift_m else ""
+            coord_base_pat = getattr(cls, "_compiled_coord_past_re", None)
+            if coord_base_pat is None:
+                base_keys = sorted(
+                    (k for k in cls._VERB_FORMS if k not in ("be", "do", "have", "read", "put", "set", "cut", "hit", "let")),
+                    key=len,
+                    reverse=True,
+                )
+                coord_base_pat = re.compile(
+                    r'\b(and|then)\s+(?:(I|we|they|he|she)\s+)?(' + '|'.join(base_keys) + r')\b(?!\s+(?:to|ing))',
+                    re.IGNORECASE,
+                )
+                cls._compiled_coord_past_re = coord_base_pat
+            head_t = coord_base_pat.sub(
+                lambda m: f"{m.group(1)} {m.group(2) + ' ' if m.group(2) else ''}{cls._match_case(m.group(3), cls._VERB_FORMS[m.group(3).lower()][1])}",
+                head_t,
+            )
+            if tail_t:
+                tail_t = tb["sing_subj_base_pat"].sub(
+                    lambda m: f"{m.group(1)} {cls._match_case(m.group(2), tb['base_to_3sg'][m.group(2).lower()])}",
+                    tail_t,
+                )
+            t = head_t + tail_t
+
+        return t
 
     @classmethod
     def correct_grammar(cls, text: str) -> str:
@@ -819,6 +1245,7 @@ class AIPolishBrain:
         elif "last " in low:
             t = last_go_pat.sub(lambda m: f"{m.group(1)} {m.group(2)} went", t)
 
+        t = cls.apply_morphological_tense_rules(t)
         low = t.lower()
         for guard, pat, repl in tail_rules:
             if guard is None or (any(g in low for g in guard) if isinstance(guard, tuple) else guard in low):
@@ -894,16 +1321,18 @@ class AIPolishBrain:
         return "Key Vocabulary & Terms Extracted:\n" + "\n".join(bullets)
 
     @classmethod
-    def polish_speech(cls, text: str) -> str:
+    def polish_speech(cls, text: str, cleanup_level: str = "medium", writing_style: str = "auto") -> str:
         """
-        Runs the full sub-millisecond AI Polish Brain pipeline:
-        1. Resolve self-corrections and speech overrides
-        2. Correct grammar and preserve all 12 tenses
-        3. Apply intelligent structure and paragraph breaks
-        4. Format bullet points if sequential or listed with stripped ordinals
+        Runs the sub-millisecond AI Polish Brain pipeline respecting cleanup_level & writing_style:
+        - 'none': verbatim preservation (only VocabEngine normalization)
+        - 'light': self-corrections, fillers, 12-tense grammar (skips aggressive paragraph/bullet rewrites)
+        - 'medium' / 'auto': full grammar + intelligent paragraph breaks & list formatting
         """
         if not text or not text.strip():
             return text
+
+        lvl = (cleanup_level or "medium").strip().lower()
+        style = (writing_style or "auto").strip().lower()
 
         try:
             from app.vocabulary.vocab_engine import VocabEngine
@@ -911,16 +1340,33 @@ class AIPolishBrain:
         except Exception:
             pass
 
+        if lvl == "none":
+            return text
+
         t = cls.resolve_self_corrections(text)
         t = cls.strip_verbal_fillers(t)
         t = cls.correct_grammar(t)
-        t = cls.intelligent_structure_formatting(t)
-        t = cls.smart_bullet_formatter(t)
-        t = cls.format_list_items(t)
+
+        if lvl != "light" and style != "code":
+            t = cls.intelligent_structure_formatting(t)
+            t = cls.smart_bullet_formatter(t)
+            t = cls.format_list_items(t)
+            # Ensure consecutive bullet items always start on separate lines
+            if "\u2022 " in t:
+                t = re.sub(r'[ \t]+(\u2022 )', r'\n\1', t)
+        elif style != "code" and re.search(r'\b(?:first\s+is|firstly)\b', t, re.IGNORECASE):
+            t = cls.smart_bullet_formatter(t)
+            if "\u2022 " in t:
+                t = re.sub(r'[ \t]+(\u2022 )', r'\n\1', t)
 
         try:
             from app.vocabulary.vocab_engine import VocabEngine
             t = VocabEngine.normalize_text(t)
+        except Exception:
+            pass
+        try:
+            from app.intelligence.post_processing import normalize_time_expressions
+            t = normalize_time_expressions(t)
         except Exception:
             pass
         return t
@@ -929,3 +1375,4 @@ class AIPolishBrain:
 # Pre-warm compiled regex tables at module import so first runtime call stays sub-millisecond
 AIPolishBrain._get_grammar_rules()
 AIPolishBrain._get_correction_pats()
+AIPolishBrain._get_morph_tables()

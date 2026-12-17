@@ -292,7 +292,8 @@ class TestAcceptanceChunkingAndFallback(IsolatedE2ETestCase):
 
         cfg_local = self.workspace.create_config({"whisper_model": "tiny.en"})
         engine_local = UnifiedTranscriptionEngine(config_manager=cfg_local)
-        t_ms = engine_local.transcribe(wav_bytes, model_name="moonshine-onnx")
+        with unittest.mock.patch.object(UnifiedTranscriptionEngine, "_find_moonshine_model_dir", return_value=None):
+            t_ms = engine_local.transcribe(wav_bytes, model_name="moonshine-onnx")
         t_sh = engine_local.transcribe(wav_bytes, model_name="sherpa-onnx")
         self.assertTrue(t_ms.success)
         self.assertEqual(t_ms.model, "offline-whisper")
@@ -313,7 +314,7 @@ class TestAcceptanceChunkingAndFallback(IsolatedE2ETestCase):
         engine = UnifiedTranscriptionEngine(config_manager=cfg)
         with unittest.mock.patch("app.intelligence.ollama_engine.OllamaEngine.ensure_daemon_running", return_value=False):
             with unittest.mock.patch("app.intelligence.ollama_engine.OllamaEngine.is_available", return_value=False):
-                t = engine.transcribe(wav_bytes, model_name="ollama-qwen2.5")
+                t = engine.transcribe(wav_bytes, model_name="ollama-qwen3")
         self.assertTrue(t.success)
         self.assertIn("Windows-11-Enterprise", t.text)
         self.assertIn("OLLAMA_FALLBACK_SNIPPET", t.text)
