@@ -34,8 +34,6 @@ if exist ".\runtime\pythonw.exe" (
     set "PYTHONW_BIN=.\venv\Scripts\pythonw.exe"
 ) else if exist ".\.venv\Scripts\pythonw.exe" (
     set "PYTHONW_BIN=.\.venv\Scripts\pythonw.exe"
-) else if exist "E:\PYTHON\pythonw.exe" (
-    set "PYTHONW_BIN=E:\PYTHON\pythonw.exe"
 )
 
 if "%PYTHONW_BIN%"=="" (

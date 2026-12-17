@@ -1,39 +1,50 @@
 {
-  "model_name": "gemini-2.5-flash",
-  "model_mode": "gemini-2.5-flash",
-  "active_profile": "ai_dictations",
-  "mode_preset": "clean_dictation",
-  "gemini_api_key": "",
+  "model_name": "groq-whisper-turbo",
+  "model_mode": "groq-whisper-turbo",
+  "whisper_model": "small.en",
+  "ollama_model": "qwen3:1.7b",
+  "active_profile": "casual",
+  "mode_preset": "quick_grammar",
   "api_key": "",
+  "groq_api_key": "",
+  "deepgram_api_key": "",
+  "asr_provider": "auto",
+  "cleanup_level": "auto",
+  "writing_style": "auto",
   "input_device_index": null,
   "input_device_name": "Default System Microphone",
   "auto_paste": true,
+  "auto_learn_enabled": true,
   "play_sounds": true,
   "hud_position": "bottom_center",
   "hud_custom_x": null,
   "hud_custom_y": null,
-  "hud_opacity": 0.85,
+  "hud_opacity": 0.2,
   "hud_theme": "dark_glass",
   "start_with_windows": false,
   "history_limit": 5000,
-  "max_recording_seconds": 1800,
+  "max_recording_seconds": 600,
   "auto_cost_mode": true,
   "auto_prompt_conversion": false,
+  "whisper_mode": false,
+  "vision_guided_enabled": false,
   "dsp_fan_filter_enabled": false,
   "dsp_noise_gate_enabled": false,
-  "dsp_noise_gate_threshold_db": -42.0,
+  "dsp_noise_gate_threshold_db": -52.0,
   "offline_fallback_enabled": true,
+  "enable_marathon_streaming": true,
   "selected_languages": [
     "English"
   ],
   "custom_vocabulary": [
     "Gemini Flow",
-    "Python",
-    "PyQt6",
-    "Whisper",
-    "CTranslate2",
-    "TypeScript",
-    "GitHub"
+    "Faster-Whisper",
+    "Ollama",
+    "Wispr Flow",
+    "localhost",
+    "PyTorch",
+    "LeetCode",
+    "TypeScript"
   ],
   "dictionary": [
     {
@@ -51,12 +62,18 @@
   ],
   "snippets": [
     {
-      "trigger": "my email signature",
-      "content": "Best regards,\nEngineering Team\nGitHub: https://github.com/your-username"
+      "trigger": "my developer bio",
+      "triggers": [
+        "my developer bio"
+      ],
+      "content": "AI Engineer & Systems Architect"
     },
     {
-      "trigger": "meeting template",
-      "content": "Agenda:\n1. Project Status & Sprint Updates\n2. Key Blockers & Technical Risks\n3. Action Items & Deadlines"
+      "trigger": "license header",
+      "triggers": [
+        "license header"
+      ],
+      "content": "// Licensed under the MIT License."
     }
   ],
   "security": {

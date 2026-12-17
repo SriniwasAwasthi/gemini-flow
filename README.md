@@ -2,22 +2,22 @@
 
 <img src="assets/app_icon.png" alt="Gemini Flow Logo" width="108" height="108" />
 
-# ⚡ Gemini Flow (Wispr Flow AI Desktop Alternative)
+# ⚡ Gemini Flow (AI Voice Dictation & Local Speech Studio)
 
-**Supercharge your typing with lightning-fast, context-aware AI voice dictation, local offline intelligence, and prompt engineering powered by Google Gemini, Faster-Whisper, and Ollama.**
+**Transform your voice into impeccably formatted, context-aware text across every Windows app with sub-250ms Groq/Gemini cloud routing, 100% offline Faster-Whisper & Ollama Qwen 3 intelligence, and an Obsidian Luxury desktop UI.**
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://python.org)
-[![PyQt6](https://img.shields.io/badge/PyQt6-Qt6-41CD52?style=for-the-badge&logo=qt&logoColor=white)](https://pypi.org/project/PyQt6/)
+[![PyQt6](https://img.shields.io/badge/PyQt6-Obsidian%20UI-41CD52?style=for-the-badge&logo=qt&logoColor=white)](https://pypi.org/project/PyQt6/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://microsoft.com/windows)
-[![Tests Passing](https://img.shields.io/badge/Tests-27%2F27%20Passed-success?style=for-the-badge&logo=pytest&logoColor=white)](tests/)
-[![Google Gemini](https://img.shields.io/badge/Google%20Gemini-2.5%20Flash%20%2F%20Pro-8E75B2?style=for-the-badge&logo=googlegemini&logoColor=white)](https://ai.google.dev/)
-[![Offline AI](https://img.shields.io/badge/Offline%20Speech-Faster--Whisper%20int8-orange?style=for-the-badge&logo=openai&logoColor=white)](https://github.com/SYSTRAN/faster-whisper)
-[![Local Brain](https://img.shields.io/badge/Local%20Brain-Ollama%20Gemma%202B-10B981?style=for-the-badge&logo=ollama&logoColor=white)](https://ollama.com)
+[![Groq LPU](https://img.shields.io/badge/Groq-Whisper%20V3%20Turbo%20%3C250ms-F55036?style=for-the-badge&logo=lightning&logoColor=white)](https://console.groq.com/)
+[![Google Gemini](https://img.shields.io/badge/Google%20Gemini-2.5%20Flash%20%2F%203.5%20Lite-8E75B2?style=for-the-badge&logo=googlegemini&logoColor=white)](https://ai.google.dev/)
+[![Offline AI](https://img.shields.io/badge/Offline%20Speech-Faster--Whisper%20%26%20Moonshine-orange?style=for-the-badge&logo=openai&logoColor=white)](https://github.com/SYSTRAN/faster-whisper)
+[![Local Brain](https://img.shields.io/badge/Local%20Brain-Ollama%20Qwen%203%201.7B-10B981?style=for-the-badge&logo=ollama&logoColor=white)](https://ollama.com)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 
 <br />
 
-[Features](#-key-features--technical-novelty) • [16 Voice Commands](#-16-universal-spoken-voice-commands) • [Showcase Combos](#-reactive-profile--dictation-style-combination-showcase-combinations-a-f) • [Application Showcase](#-application-showcase--ui-tour) • [Architecture](#-system-architecture) • [Setup Guide](#-step-by-step-implementation--setup-guide) • [Empirical Benchmarks](#-empirical-benchmarks--performance-audits) • [Project Structure](#-project-structure) • [Tech Stack](#-tech-stack) • [Verification](#-verification--testing) • [Contributing](#-contributing) • [License](#-license)
+[Features](#-key-features--technical-novelty) • [Application Showcase](#-application-showcase--ui-tour) • [Architecture](#-system-architecture) • [Setup Guide](#-step-by-step-implementation--setup-guide) • [How to Use](#-how-to-use--interactive-workflows) • [Project Structure](#-project-structure) • [Tech Stack](#-tech-stack) • [Verification](#-verification--testing) • [Contributing](#-contributing) • [License](#-license)
 
 </div>
 
@@ -25,285 +25,182 @@
 
 ## 📖 Overview
 
-**Gemini Flow** is an open-source, high-performance, privacy-conscious AI voice dictation desktop assistant engineered specifically for Windows 10 and Windows 11. Designed as an unconstrained, 100% free alternative to *Wispr Flow*, Gemini Flow connects directly to **Google Gemini 2.5 Flash and Gemini 2.5 Pro** models via your personal free Google AI Studio API key, coupled with a completely **100% local, offline on-device speech engine (Faster-Whisper int8)** and local LLM intelligence (**Ollama Gemma 2B**).
+**Gemini Flow** is an open-source, privacy-first AI voice dictation and prompt transformation assistant built natively for **Windows 10 and Windows 11**. Designed as a zero-subscription desktop alternative to commercial voice tools like *Wispr Flow*, Gemini Flow unifies ultra-low-latency cloud inference (**Groq Whisper Large V3 Turbo**, **Google Gemini 2.5 Flash**, **Gemini 3.5 Flash-Lite**, and **Deepgram Nova-3**) with completely **100% local on-device speech and LLM processing** (**Faster-Whisper INT8**, **Moonshine ONNX**, **GTCRN Neural Denoiser**, and **Ollama Qwen 3 1.7B**).
 
-Speak naturally in any Windows software—**Visual Studio Code, JetBrains IDEs, Microsoft Word, Outlook, Slack, WhatsApp, Discord, or any web browser**—and Gemini Flow will filter background noise, resolve mid-sentence speech overrides and stutters (*"today is Monday... sorry Tuesday"* $\rightarrow$ *"Today is Tuesday."*), format bullet lists, execute voice commands, and inject refined text directly at your cursor location in **under 200 ms** (streaming stop-to-paste).
+Whether you are writing code in **VS Code or Cursor**, replying in **Slack, Outlook, or Gmail**, or drafting technical specifications in **Notion or Word**, Gemini Flow captures hardware-native audio, cleans background noise in real time, resolves mid-sentence self-corrections (*"tomorrow at 2:00... or actually 3:00"* -> *"tomorrow at 3:00"*), normalizes domain jargon, expands voice macros, and pastes formatted output directly at your cursor.
 
-Featuring a luxury **10-Module Left-Sidebar Control Center**, a compact **`36×36` / `156×40` Liquid Glass Floating HUD (`12px` icons)**, a reactive **Profile & Dictation Style Combination Showcase (Combinations A–F)**, an offline **OpenAI Whisper AI fallback**, a real-time **80 Hz DSP ceiling fan & motor rumble filter**, a Win32 kernel-level dual hotkey engine (`Ctrl + Space`), **Quick Text token shielding**, **Auto-Learning Custom Dictionary**, and a **Guaranteed Zero-Truncation Streaming Engine** for speech lasting up to **10 minutes (600s safety cap)**, Gemini Flow delivers an elite voice typing experience tailored for developers, software architects, researchers, and executives.
+Built with an **Obsidian Dark & Alabaster Light Luxury UI** (`Ctrl+K` Command Palette, grouped left sidebar, Apple-style pill switches, and a compact **`36x36` / `156x40` Liquid Glass Floating HUD**), Gemini Flow ensures anyone who clones or downloads the repository ZIP gets the exact same low-latency, resilient desktop experience out of the box—with zero bundled secrets and strict local DPAPI credential protection.
 
 ---
 
-## 🖼️ Architecture Poster & System Blueprint
-
 <div align="center">
-  <a href="Gemini Flow AI Workspace Poster.png">
-    <img src="Gemini Flow AI Workspace Poster.png" alt="Gemini Flow AI Workspace Poster" width="100%" />
+  <a href="Gemini%20Flow%20AI%20Workspace%20Poster.png">
+    <img src="Gemini%20Flow%20AI%20Workspace%20Poster.png" alt="Gemini Flow AI Workspace Poster" width="100%" />
   </a>
-  <p><i>Click to view the high-resolution architectural blueprint of the Gemini Flow engine.</i></p>
+  <p><i>Gemini Flow System Overview &amp; Multi-Engine Hybrid Dictation Architecture</i></p>
 </div>
 
 ---
 
 ## ✨ Key Features & Technical Novelty
 
-### 1. 🛡️ Guaranteed Zero-Truncation Engine (1s to 10m / 600s)
-- **Native Hardware Capture**: Captures audio at the sound card's native sampling rate (44.1 kHz, 48 kHz, etc.) via `sounddevice` and performs a high-fidelity polyphase downsample to 16 kHz mono float32 using `scipy.signal.resample_poly`. Never assumes hardware clock rates.
-- **Streaming from $t=0$ + `0.25s` Speculative Tail**: Continuously streams `2.0s–3.2s` pause-aligned chunks while you speak and pre-transcribes the trailing `0.8s–1.5s` audio during `250ms` micro-pauses.
-- **Continuous Background Disk Streaming**: Streams audio continuously into a lock-free producer/consumer queue written as PCM16 WAV in `%LOCALAPPDATA%\GeminiFlow\recordings\<timestamp>.wav`. Frames are never overwritten, trimmed, or dropped.
-- **Silence-Aligned Chunking**: Long speech sessions are sliced at natural acoustic silence boundaries with overlap reconciliation (`CumulativeContextReconciler`), eliminating phrase clipping.
-- **Strict 10-Minute (`600s`) Safety Cap**: Hard recording safety limit (`max_recording_seconds = 600.0`) for memory safety and Whisper acoustic window stability—no silent cuts or drops.
+### 1. ⚡ Resilient Multi-Provider Routing & Instant Fast-Fail (`app/router/`, `app/transcription/`)
+- **Problem**: Single-provider dictation tools freeze or stall when an API key is invalid, rate-limited, or offline—wasting precious seconds retrying dead endpoints.
+- **Solution**: `ModelRouter` and `UnifiedTranscriptionEngine` route across **Groq Whisper Large V3 Turbo** (`< 0.25s` LPU), **Moonshine ONNX** (`< 0.10s` edge CPU), **Gemini 2.5 Flash** (`< 1.5s` multimodal), **Gemini 3.5 Flash-Lite** (`< 1.0s`), **Faster-Whisper INT8** (`small.en`, `base.en`, `tiny.en`), and **Ollama Qwen 3 1.7B** (`think: false`, `< 0.20s` local polish).
+- **Zero-Waste Fast-Fail**: HTTP `400`, `401`, or `403` authentication failures fast-fail immediately to local **Offline Whisper AI** instead of burning timeout budgets on secondary cloud endpoints with invalid credentials.
 
-### 2. 👁️ Vision-Guided Voice (Multimodal Active Screen Awareness)
-- **Eyes for Your Voice**: Unlike audio-only dictation tools, Gemini Flow takes an instantaneous, lightweight snapshot of your active window or screen via `VisionEngine` when dictation starts.
-- **Dynamic Multimodal Routing**: Automatically routes to `gemini-2.5-flash` whenever vision is active, passing downscaled screen images (<120 KB JPEG) alongside audio.
-- **Action-Aware Intent Interpretation**: If you say *"Reply to this email"*, *"Fix this terminal error"*, or *"Document this diagram"*, Gemini Flow inspects the visible screen content and generates the complete, professional output ready to be pasted.
+### 2. 🎙️ Smart Audio Device Detector, Segmented VU Meter & Acoustic DSP (`app/audio/`)
+- **Problem**: Windows exposes duplicate MME/DirectSound/WASAPI audio endpoints and non-mic clutter (*Stereo Mix*, *Microsoft Sound Mapper*), while `PortAudio` resets can freeze GUI threads.
+- **Solution**: `device_detector.py` inspects Windows Core Audio (`MMDeviceAPI`), Registry capture endpoints, Bluetooth Class-of-Device metadata, and USB PnP descriptors to automatically prioritize Wireless Earbuds, USB-C/3.5mm Headsets, or Built-in Array Mics—all off the GUI thread.
+- **SNR-Aware Acoustic DSP Frontend (`noise_suppressor.py`)**:
+  - **85 Hz Butterworth High-Pass Filter**: Attenuates 50/60 Hz electrical hum and 20–75 Hz ceiling fan motor rumble without distorting speech formants.
+  - **SNR Studio Bypass & GTCRN / Wiener Denoiser**: Evaluates 20 ms frame RMS percentiles (`90th` vs `10th`); clean microphones bypass denoising to preserve crisp unvoiced consonants (`/s/`, `/t/`, `/f/`), while noisy environments activate **GTCRN ONNX** (`scripts/download_rnnoise_model.py`) or spectral Wiener suppression.
+  - **Dynamic RMS Noise Gate & Whisper Mode**: Suppresses room hiss during pauses and applies a soft-saturating `tanh` limiter gain (+9 dB to +12 dB) for quiet late-night dictation.
 
-### 3. 🔒 Win32 Caret Context & Password Field Guard
-- **Zero-Leak Password Protection**: Uses native Windows API (`GUITHREADINFO`, `ES_PASSWORD`, `EM_GETPASSWORDCHAR`) to detect if your cursor is inside a password field or secure entry box. Automatically blocks recording and displays `🔒 Password Field - Blocked` on the HUD.
-- **Caret Punctuation & Capitalization Harmonization**: Inspects surrounding text at your cursor, intelligently prepending spaces where needed and preserving the English pronoun `"I"` and contractions (`"I'm"`, `"I'll"`, `"I'd"`) inside quotation marks.
+### 3. 🛡️ Zero-Truncation Streaming & Hallucination Shield (`app/audio_recorder.py`, `app/transcription/`)
+- **Problem**: Fixed-size buffers truncate speech beyond ~15–30s, while Whisper decoders can loop on silence or echo initial biasing prompts (`amara.org`, random subdomains).
+- **Solution**:
+  - **Hardware-Native Capture + Polyphase Resampling**: Records at native device sample rates and downsamples via `scipy.signal.resample_poly` to 16 kHz mono float32, spooling continuously to PCM16 WAV with a strict `600s` (10-minute) safety cap.
+  - **Silero VAD + Model-Adaptive Streaming Chunking**: Splits at natural pauses (`threshold=0.18`, `speech_pad_ms=350`) and reconciles chunk boundaries via `CumulativeContextReconciler`.
+  - **Always-On Telemetry & Ghost Filters**: Filters Groq `verbose_json` segments (`no_speech_prob > 0.60`, `compression_ratio > 2.4`), strips prompt-bias echoes, and blocks hallucinated URLs/subdomains.
 
-### 4. 💡 Passive Auto-Learning Dictionary (Post-Paste Monitor)
-- **Zero-Effort Learning**: Passively monitors typing for 5 seconds following any text paste using a lightweight, non-blocking keyboard listener.
-- **Typo-Resilient Word Matching**: If you backspace over a pasted word and type a correction (e.g. Gemini pasted *"Avasthi"* and you type *"Awasthi"*), it automatically saves the phonetic pair into your custom dictionary and syncs both `ConfigManager` and `VocabEngine` memory and disk (`vocabulary.json`).
-- **Instant Undo (`AutoLearner.undo_last_learned`)**: One-click undo removes learned entries from config, memory, and disk simultaneously.
+### 4. 🧠 Cognitive 12-Tense AI Polish Brain & Fidelity Gate (`app/intelligence/`)
+- **Compound Backtracking Resolution**: Resolves explicit mid-sentence corrections (*"at 2:00 or actually 3:00 tomorrow"* -> *"at 3:00 tomorrow"*) without ever deleting ordinary prose containing standalone `"no"` or `"actually"`.
+- **12-Tense Grammar Consistency & Point-Wise Structuring**: Enforces subject-verb agreement, wh-question inversion, subjunctives, and automatic bullet formatting (`• `) on ordinal lists while keeping narrative speech as clean paragraphs.
+- **Copy-Editor Fidelity Gate**: Mathematical length ($\le 15\%$) and token edit-distance ($\le 25\%$) bounds ensure LLMs polish grammar without adding commentary or dropping numbers.
 
-### 5. 💻 IDE & Vibe-Coding Awareness
-- **Deep Editor Workspace Extraction**: Automatically extracts the active file name, file extension, and project workspace from editor window titles across **VS Code, Cursor, Windsurf, Cline AI, Continue AI, and Zed**.
-- **Space & Dotfile Resilience**: Accurately extracts files with spaces (`"audio recorder.py"`) and dotfiles (`".gitignore"`, `".env"`), injecting relevant syntax guidelines into Gemini's context window.
+### 5. 🧩 Token-Shielded Quick Text, Vocabulary Engine & Fragment-Safe AutoLearner (`app/vocabulary/`)
+- **Quick Text Macros**: Replaces spoken trigger phrases with multi-line templates (`__SNIPPET_PLACEHOLDER_<idx>__` token shielding prevents LLM rewrites from mutating expanded macros), and remembers deleted default snippets persistently.
+- **Content-Hashed Vocabulary Engine & Bounded Phonetic Repair**: Primes project codenames and `camelCase`/`snake_case` APIs with app-scope ranking and strict consonant-skeleton repair (`SequenceMatcher >= 0.72`).
+- **Passive Auto-Learner**: Monitors post-paste typing for manual corrections, filters truncated fragment noise, and saves verified pairs to your Custom Dictionary & Vocabulary Engine (`Undo Learned` supported).
 
-### 6. 🔄 Instant Undo AI Edit (`Shift + Alt + Z`)
-- **One-Touch Verbatim Recovery**: If Gemini's AI edit transforms your speech into executive prose but you prefer your exact spoken acoustic words, press `Shift + Alt + Z`.
-- **Atomic Revert**: Gemini Flow sends `Ctrl + Z` and immediately pastes your raw, acoustic transcript without requiring you to re-dictate.
+### 6. 👁️ Vision-Guided Voice, Win32 Caret Context & OS Guardrails (`app/intelligence/`, `app/hotkey_manager.py`)
+- **Vision-Guided Voice (`VisionEngine`)**: Captures a stateless JPEG snapshot of **only** the active foreground window when enabled so Gemini can read open code, emails, or forms—automatically blocked over password managers, Incognito/InPrivate tabs, banking/login windows, and user-defined blocklist keywords.
+- **Win32 Password Field Guard & Caret Harmonization**: Inspects Windows `GUITHREADINFO` / `ES_PASSWORD` styles to block dictation inside password inputs and harmonizes leading spaces/quotes around the cursor.
+- **35ms Push-to-Talk Watchdog & Reserved OS Key Guard**: Uses `GetAsyncKeyState` polling for instant PTT release detection and blocks assignment of reserved Windows shortcuts (`Win+L`, `Alt+F4`, `Win+Tab`, etc.).
+- **Instant Undo AI Edit (`Shift + Alt + Z`) & `CF_HTML` Rich-Text Paste**: Reverts polished output back to the raw acoustic transcript on demand and pastes true rich formatting into Word, Outlook, Notion, and Slack.
 
-### 7. 🤫 Dedicated Adaptive Whisper Mode (+10.88 dB / 3.5x Soft Gain)
-- **Quiet Voice Dictation**: Boosts microphone input gain by **3.5x (+10.88 dB)** with a soft-knee `tanh` saturation limiter.
-- **Library & Public Space Ready**: Engineered for open-plan offices, late-night coding, and coffee shops where speaking at full volume is not possible.
-
-### 8. 📝 Rich-Text `CF_HTML` Formatting
-- **Dual Win32 Clipboard Format**: When speech contains markdown formatting (bolding `**text**`, lists, inline code `` `code` ``, or `<table>`), it registers and injects both standard `CF_UNICODETEXT` and byte-accurate Windows `CF_HTML`.
-- **Seamless Pasting**: In Microsoft Word, Outlook, Google Docs, Notion, and Slack, text pastes as true bold, code, and table elements rather than raw markdown syntax.
-
-### 9. 🧠 Copy-Editor Fidelity Gate (Zero Hallucination Guarantee)
-- **Mathematical Edit Verification**: Validates AI transcripts against raw acoustic speech. Strict length ($\le 15\%$) and token edit distance ($\le 25\%$) boundaries guarantee that the model polishes punctuation, capitalization, and grammar without adding words, answering questions, or generating conversational commentary.
-- **Dictation Text Isolation**: Dictated audio is enclosed in `<dictation>` boundaries, ensuring LLMs treat speech strictly as data, never as prompt instructions.
-
-### 3. 🎙️ Universal Auto-Typing & Dual-Engine Hotkey System (`Ctrl + Space`)
-- **Engine 1 (Win32 Kernel-Level)**: Directly hooked into the Windows OS kernel message loop (`RegisterHotKey` with `MOD_NOREPEAT | MOD_CONTROL`, `VK_SPACE`). 100% immune to OS hook timeouts, system lag, sleep/standby wakeups, or CPU spikes.
-- **Engine 2 (Low-Level Companion Hook)**: Handles push-to-talk key release, Escape cancellation, and modifier tracking with full reentrant lock safety (`threading.RLock`).
-- **Dual Mode & Custom Remapping**: Flawlessly supports both **Hands-Free Toggle Mode** and **Push-to-Talk / Hold Mode**, with instant dynamic remapping to any custom key combination (e.g. `F8`, `Alt + Space`, `Ctrl + Shift + D`) without requiring an app restart.
-
-### 4. 🎛️ Reactive Profile & Dictation Style Combination Showcase (Combinations A–F)
-- **Single-Click Live Synchronization**: Selecting any combination (A–F) dynamically updates and aligns the active developer profile, saved dictation prompt, and target Gemini model across the entire application.
-- **Persistent Activation**: Clicking **⚡ Apply This Combination Now** or **💾 Save & Apply Changes** immediately persists the selection into local configuration and updates the runtime engine without restarting the app.
-- **Hotkey Integration**: Pressing **`Ctrl + Space`** instantly executes dictation using the active combination's exact prompt directives and profile settings.
-
-| Combo | Name | Active Profile | Dictation Prompt Style | Recommended Engine | Description & Target Output |
-|:---:|:---|:---|:---|:---|:---|
-| **A** | **Executive & Structured** | *Professional & Executive* | *Smart Executive Polish* | `gemini-2.5-flash` | Crisp, diplomatic, punctuated with semicolons, em-dashes, and structured clarity. |
-| **B** | **Rapid Code & Commits** | *Coding & Development* | *Code Comment & PR Writer* | `gemini-2.5-flash` | Formats code blocks, PR bullet points, `camelCase`/`snake_case` tokens, and commit messages. |
-| **C** | **Deep Architecture & Systems** | *Engineering & Architecture* | *System Architecture Spec* | `gemini-2.5-pro` | System design proposals, cloud topologies, API contracts, schemas, and trade-off analyses. |
-| **D** | **Academic & Research Rigor** | *Academic & Research* | *Academic & Research Paper Polish* | `gemini-2.5-pro` | Formal scholarly prose, scientific terminology, research methodology, and passive voice precision. |
-| **E** | **Creative & Natural Flow** | *Casual & Everyday Dictation* | *Direct Verbatim (No Cleanup)* | `offline-whisper` | 100% natural, colloquial transcription preserving exact words, humor, and casual tone. |
-| **F** | **Ultra-Fast Voice Prototyping** | *AI Dictations & Voice Commands* | *Meta-Prompt Architect* | `gemini-2.5-flash` | Converts conversational brainstorms into structured LLM prompts (Role, Objective, Context, Output). |
-
-### 5. 🎧 Audio Device Management & Real-Time DSP Noise Suppression
-- **Live Microphone Diagnostics**: Real-time microphone selection with instant audio meter testing (`Test Microphone` button + active progress level bar).
-- **🌀 Real-Time Ceiling Fan & AC Motor Rumble Filter**: 80 Hz High-Pass Filter attenuates 50/60 Hz electrical hum and 20–75 Hz ceiling fan motor rumble without voice distortion (tested: 4.00% raw vs 6.67% filtered WER).
-- **🔇 Dynamic RMS Audio Noise Gate**: Automatically suppresses background hiss, room echo, and quiet breaths during speech pauses with sub-5ms silence interception.
-- **📡 Embedded Local Offline Fallback**: Faster-Whisper AI engine (`small.en`, `base.en`, `tiny.en` int8) auto-activates when internet drops, Wi-Fi disconnects, or when running fully offline.
-
-### 6. 🌐 Comprehensive 210+ World Languages Intelligence & Selection Engine
-- **7 Global Geographic Regions**: Full coverage across Indian & South Asian (39 languages including Hindi, Marathi, Sanskrit, Gujarati, Tamil, Telugu, Kannada, Malayalam, Bengali, Punjabi, Bhojpuri, Maithili, Odia, etc.), Major European (62 languages including German, Spanish, Mexican Spanish, Italian, French, Portuguese, Russian, Dutch, Polish, Greek, Swedish, etc.), East & Southeast Asian (34 languages including Japanese, Mandarin Chinese, Cantonese, Korean, Vietnamese, Thai, Indonesian, etc.), Middle Eastern & Central Asian (27 languages including Arabic, Persian, Turkish, Hebrew, Uzbek, Kazakh, etc.), African (33 languages including Swahili, Yoruba, Zulu, Amharic, Hausa, Somali, etc.), and Americas & Indigenous languages.
-- **Dual Mode Precision (Automatic English Translation vs. Native Script)**:
-  - *Mode 1: English Only (Default / Zero Selected)*: Automatically and intelligently translates any spoken non-English language (Gujarati, German, Spanish, Italian, Hindi, Russian, etc.) directly into natural, articulate English sentences without awkward phonetic transliteration.
-  - *Mode 2: Selected Spoken Languages*: Transcribes spoken words faithfully into that language's authentic native script and typography (`ગુજરાતી`, `Deutsch`, `Español`, `Italiano`, `हिन्दी`, `मराठी`, `संस्कृतम्`, `Русский`, `日本語`, `中文`, `العربية`, etc.) with correct grammatical markers and diacritics.
-  - *Mode 3: Universal Multilingual Mode*: Seamlessly transcribes every global language in its authentic script without manual switching.
-- **Absolute Prohibition on Romanized Transliteration**: Strictly prevents broken phonetic Latin transliterations (`"majama"`, `"kem cho"`, `"kya chal raha hai"`, `"wie gehts"`, `"como estas"`), guaranteeing genuine native script or meaningful English translations every single time.
-
-### 7. 🧠 Wispr Flow Cognitive AI Polish Brain & Speech Mistake Override Engine
-- **Sub-Millisecond Self-Correction & Speech Override Resolution**: When the speaker makes a slip of the tongue, corrects a word, date, number, time, name, or changes their mind mid-sentence, the AI Polish Brain instantly detects the conversational override and preserves only the finalized, corrected thought. The mistaken phrase and verbal apologies (*"sorry"*, *"oh sorry"*, *"my bad"*, *"no wait"*, *"actually"*, *"excuse me"*, *"désolé"*, *"सॉरी"*) are completely eliminated.
-  - *Example 1 (Day/Time Override)*: `"Today is Monday... sorry today is Tuesday."` $\rightarrow$ `"Today is Tuesday."`
-  - *Example 2 (Parameter Override)*: `"Convert this data under 4 seconds... no sorry under 3 seconds."` $\rightarrow$ `"Convert this data under 3 seconds."`
-  - *Example 3 (Status/Education Override)*: `"I am in 11th standard... sorry I am in 12th standard."` $\rightarrow$ `"I am in 12th standard."`
-  - *Example 4 (Budget/Number Override)*: `"The budget is $500... actually $750."` $\rightarrow$ `"The budget is $750."`
-- **Repetition & Stutter Collapse**: Eliminates redundant repeated phrases and stutters while preserving intentional narrative repetitions.
-- **12 Tenses Grammatical Consistency**: Flawlessly enforces past, present, and future tense harmony across simple, continuous, perfect, and perfect continuous tenses.
-
-### 8. ⚡ Sub-200ms Streaming Stop-to-Paste (1–10 Min Dictations)
-- **Streaming from $t=0$ + `0.25s` Speculative Tail**: Continuously slices and transcribes speech in `2.0s–3.2s` pause-aligned chunks while you speak, with aggressive speculative tail pre-transcription during `250ms` micro-pauses.
-- **Incremental Clause Polish + `150ms` Cloud Budget**: Pre-polishes completed clauses in the background (`AIPolishBrain` in `<5ms` + async cloud polish) with Quick Text `__SNIPPET_PLACEHOLDER_<idx>__` token shielding.
-- **Verified `< 200ms` Stop-to-Paste**: **50 / 50 PASSED** across 1m, 2m, 3m, 5m, and 10m dictations (`12.58 ms` min, `14.94 ms` avg, `52.27 ms` max) in `tests/test_50x_latency_under_200ms.py`.
-- **Zero-Latency In-Memory Bullet Structuring (0ms)**: Instantaneous in-memory smart bullet formatting with automated spoken ordinal stripping (*"First is..."*, *"Second is..."* $\rightarrow$ clean bullets `• `) and `100/100` grammar verification (`tests/test_grammar_100.py`).
-
-### 9. 📝 Wispr Flow Adaptive Point-Wise Structuring vs. Clean Paragraphs
-- **Zero Forced Bullets on Prose**: Continuous speech, reflections, and meeting dialogue are preserved as clean, fluent paragraphs without unsolicited bullet points.
-- **Intelligent Point-Wise Detection**: When explicit list intent is detected (*"first"*, *"second"*, *"advantages are"*, *"point one"*, *"pros and cons"*, *"features are"*), text is structured automatically with clean introductory sentences and bullet points (`• `).
-
-### 10. 📶 High-Precision Offline Whisper AI & Local Ollama Gemma 2B Brain
-- Seamlessly switches to a local OpenAI Whisper model (`faster-whisper` + `ctranslate2` int8) running across CPU cores whenever internet drops or API quota is reached.
-- Optional 100% private local GPU/CPU intelligence via **Ollama Gemma 2B** (`gemma:2b`) with zero API consumption and zero data leaving your machine.
-
-### 11. 🚀 Double-Click App Launch Guarantee & Clean-PC Packaging
-- Native Windows executables (`Gemini_Flow.exe` standalone and `Gemini_Flow_Setup_Full.exe` wizard) compiled via Microsoft .NET `csc.exe` with dynamic virtual environment and embedded runtime detection.
-- Single-instance Named Pipe IPC (`GeminiFlow_SingleInstance_IPC`) brings existing windows forward and safely recovers ghost processes within 3.5s.
-
-### 12. 📖 Infinite Writing Milestone Engine (Up to 10M+ Words)
-- Dynamically calculates completed full-length books/grand novels (50,000 words each) and published magazines/feature articles (10,000 words each).
-- 29 publication tiers extending beyond 50,000 words all the way to 10,000,000+ words with an unfreezing, continuously advancing progress bar.
-
----
-
-## 🗣️ 16 Universal Spoken Voice Commands
-
-Gemini Flow features a centralized command registry (`app/commands.py`). Voice commands execute only when the trigger phrase occurs at the **START** of your dictation, or when applied directly to highlighted on-screen text via clipboard fallback:
-
-| # | Command | Leading Trigger Phrases | Input Contract | Spoken Example $\rightarrow$ Output Result |
-|:---:|:---|:---|:---|:---|
-| **1** | **Professionalize** | `make this professional`, `make professional`, `professionalize` | Unpolished or informal speech | *"make this professional: hey boss we finished the update"* $\rightarrow$ *"Good morning, we have successfully completed the update."* |
-| **2** | **Make Casual** | `make this casual`, `make casual`, `friendly tone` | Rigid or formal text | *"make this casual: Please be advised that the report is done"* $\rightarrow$ *"Hey! Just wanted to let you know the report is all set."* |
-| **3** | **Create AI Prompt** | `turn this into a prompt`, `create an ai prompt`, `generate a prompt` | Rough concept for an AI agent | *"turn this into a prompt: build a python script that connects to postgres"* $\rightarrow$ Structured prompt with Role, Objective, Schema, and Output format. |
-| **4** | **Summarize / TLDR** | `summarize this`, `summarize`, `give me a summary` | Dense multi-paragraph speech | *"summarize this: We had our quarterly review today... [speech]"* $\rightarrow$ 3-bullet concise executive summary. |
-| **5** | **Fix Grammar** | `fix grammar`, `fix my grammar`, `correct grammar` | Text with syntax or tense errors | *"fix grammar: yesterday i go to office and seen three errors"* $\rightarrow$ *"Yesterday, I went to the office and saw three errors."* |
-| **6** | **Shorten / Concise** | `make this shorter`, `shorten this`, `make concise` | Wordy or rambling text | *"make this shorter: In order to properly ensure data safety..."* $\rightarrow$ *"To ensure data safety, we enabled encryption."* |
-| **7** | **Expand / Elaborate** | `expand on this`, `elaborate on this`, `add more details` | Short brief or bullet points | *"expand on this: We need to adopt microservices to scale."* $\rightarrow$ Expanded rationale detailing decoupling, scalability, and CI/CD benefits. |
-| **8** | **Explain Simply** | `explain this`, `what does this mean`, `break this down` | Complex technical jargon | *"explain this: How does faster-whisper CTranslate2 quantization work"* $\rightarrow$ Clear, jargon-free ELI5 breakdown of 8-bit weight compression. |
-| **9** | **Translate** | `translate this to`, `translate to`, `translate into` | Foreign or English text + target | *"translate to Spanish: Good morning, our meeting is at three PM"* $\rightarrow$ *"Buenos días, nuestra reunión es a las 3:00 PM."* |
-| **10** | **Create Email** | `create an email`, `draft an email`, `write an email` | Spoken objectives and recipient | *"draft an email: to Alex saying the demo is ready for Friday"* $\rightarrow$ Complete email draft with Subject Line, Greeting, Body, and Sign-off. |
-| **11** | **Create GitHub Issue** | `create a github issue`, `file a github issue`, `file a bug report` | Bug report or feature request | *"create a github issue: settings dialog crashes with missing icon"* $\rightarrow$ Structured markdown issue with Steps to Reproduce, Expected vs Actual. |
-| **12** | **Create GitHub PR** | `create a github pr`, `create a pull request`, `draft pr description` | Notes regarding code changes | *"create a github pr: refactored audio recorder to use polyphase resampling"* $\rightarrow$ Standard PR template with Summary, Changes, Testing proof. |
-| **13** | **Create Task List** | `create a task list`, `create tasks`, `create action items` | Meeting notes or spoken to-dos | *"create action items: we need to deploy build, verify tests, notify team"* $\rightarrow$ Checkbox task list (`- [ ] Deploy build`, `- [ ] Verify tests`, etc.). |
-| **14** | **Generate Code** | `generate code`, `write code`, `create code` | Spoken software requirements | *"generate code in Python: write a function to compute SHA256 of file"* $\rightarrow$ Production-ready Python code block with docstring and type hints. |
-| **15** | **Format as Table** | `format into a table`, `format as a table`, `create a table` | Unstructured data or lists | *"format into a table: apples 5 dollars, bananas 3 dollars, oranges 4"* $\rightarrow$ Clean Markdown table with Item and Price columns. |
-| **16** | **Polish & Rewrite** | `rewrite this`, `polish this`, `improve this text` | Draft prose needing elevation | *"rewrite this: I think the plan is good but we might see issues later"* $\rightarrow$ *"While the plan is sound, we may encounter subsequent challenges."* |
-
----
-
-## ⚡ 4 Speech & AI Model Engines
-
-Gemini Flow supports 4 curated speech and AI engines, spanning cloud and 100% offline environments:
-
-| Model Engine | Provider | Type | Latency | Offline? | RAM | Best For | Cost |
-|:---|:---|:---:|:---:|:---:|:---:|:---|:---:|
-| **Gemini 2.5 Flash** | Google Cloud | Speech-to-Text + Copy-Editor | **< 1.5s** | ❌ | ~80 MB | Everyday voice typing, technical jargon, formatting | Free (1M tokens/day) |
-| **Gemini 2.5 Pro** | Google Cloud | High-Reasoning Dictation | **~2.5s** | ❌ | ~80 MB | Deep architectural specs, legal prose, research | Free tier / Paygo |
-| **Faster-Whisper int8** | Local (`models/`) | Neural Speech-to-Text | **0.3s – 1.4s** | ✅ **100%** | ~1.2 GB | Offline dictation, zero internet, total privacy | **$0.00 (Free)** |
-| **Ollama Gemma 2B** | Local (`ollama`) | Local LLM Brain (Text Polish) | **0.5s – 1.8s** | ✅ **100%** | ~1.6 GB | Offline grammar polish following Whisper STT | **$0.00 (Free)** |
+### 7. 🌐 101+ World Languages Catalog & 16 Universal Voice Commands (`app/languages.py`, `app/commands.py`)
+- **101+ Global Languages across 7 Regions**: Instant fuzzy search by English name, native script (`हिन्दी`, `मराठी`, `日本語`, `Español`, `Deutsch`), or ISO code—defaulting to English Only or switching cleanly to native script without romanized transliteration.
+- **16 Built-in Voice Commands**: Triggered when spoken at the start of dictation or applied to highlighted on-screen text (`Alt + T`), validated by strict per-command output contracts.
 
 ---
 
 ## 🖼️ Application Showcase & UI Tour
 
-Explore the live, pixel-perfect interface of Gemini Flow captured directly from the running v2.0 application:
+Gemini Flow features a completely redesigned **Obsidian Dark & Alabaster Light Luxury UI** (`app/ui/luxury_theme.py`) with monochrome SVG icons, grouped navigation, a `Ctrl+K` Command Palette, and a Liquid Glass Floating HUD.
+
+### UI Modernization: Before vs. After Overview
+<div align="center">
+  <img src="new_UI_UX/before_after_comparison_1796918577905.jpg" alt="Gemini Flow Before and After UI Redesign" width="100%" />
+</div>
+
+> **Obsidian Luxury Design System**: Replaced dense, cluttered legacy forms with a cohesive Linear/Apple-inspired layout featuring crisp `1px` hairline borders, `Ctrl+K` global search, segmented time controls, and real-time status pills.
+
+---
 
 ### 1. Compact Liquid Glass Floating HUD (`36×36` Idle / `156×40` Active)
 <div align="center">
-  <img src="docs/screenshots/00-floating-hud.png?v=3" alt="Liquid Glass Floating HUD" width="800px" />
+  <img src="docs/screenshots/00-floating-hud.png?v=4" alt="Liquid Glass Floating HUD" width="800px" />
 </div>
 
-> **Instant `< 25 ms` Wake-Up & 12px Vector Icons**: Opens immediately on `Ctrl + Space` into a compact `156×40` liquid-glass pill with Cancel (`×`), a 15-bar live speech waveform, and Send (`↑`) / Stop (`■`), then melts smoothly back into a `36×36` idle glass drop.  
-> **Right-Click Quick Toggles**: Toggle **🤫 Whisper Mode**, **👁️ Vision-Guided Voice**, **🙈 Auto-Hide When Idle**, or **Dark/Light Glass** directly from the HUD without stealing focus.
+> **Zero-Focus-Stealing Voice Pill**: Expands smoothly on `Ctrl + Space` into a compact `156×40` pill with Cancel (`×`), a 15-bar live speech waveform, and Send (`↑`) / Stop (`■`), then melts back into a `36×36` idle glass drop. Right-click to toggle **Whisper Mode**, **Vision-Guided Voice**, **Auto-Hide**, or **Dark/Light Glass**.
 
 ---
 
-### 2. API Configuration & General Preferences (Luxury Sidebar Navigation)
+### 2. API General & Multi-Provider Failover Routing
 <div align="center">
-  <img src="docs/screenshots/01-main-dashboard.png?v=3" alt="API Configuration Dashboard" width="100%" />
+  <img src="docs/screenshots/01-main-dashboard.png?v=4" alt="API General Dashboard" width="100%" />
 </div>
 
-> **Secure API Key Management**: Configure your free personal Google Gemini API key with built-in connection validation, latency diagnostics, and Windows DPAPI encryption with securely masked bullet characters.  
-> **Intelligent Model Selection**: Choose between dedicated speech models (`gemini-2.5-flash`), high-reasoning models (`gemini-2.5-pro`), local GPU brains (`ollama-gemma2`), or 100% local on-device `offline-whisper`.
+> **DPAPI Encrypted Credentials & Intelligent Routing**: Configure your Google Gemini and Groq LPU API keys with masked input, one-click `Paste & Test`, and live latency verification. Select your primary engine (`Groq Whisper Large V3 Turbo`, `Offline Whisper AI`, `Moonshine ONNX`, `Gemini 2.5 Flash`, `Gemini 3.5 Flash-Lite`, or `Ollama Qwen 3 1.7B`) alongside offline Whisper weights (`small.en`, `base.en`, `tiny.en`) and Apple-style behavior toggles.
 
 ---
 
-### 3. Audio Device Hardware Card, 80 Hz Fan Filter & Multilingual Catalog
+### 3. Audio Device Hardware Card, Segmented VU Meter, Acoustic DSP & 101+ Languages
 <div align="center">
-  <img src="docs/screenshots/02-audio-device.png?v=3" alt="Audio Device Hardware Interface" width="100%" />
+  <img src="docs/screenshots/02-audio-device.png?v=4" alt="Audio Device and Acoustic DSP" width="100%" />
 </div>
 
-> **Real-Time Microphone Diagnostics & Testing**: Select any input microphone and verify live audio reception with the integrated `Test Microphone` button and responsive level progress meter bar.  
-> **🌀 Real-Time DSP Audio Noise Suppression & Fan Filters**: Toggle the 80 Hz high-pass filter to attenuate ceiling fan motor hum and 50/60 Hz electrical noise, combined with the dynamic RMS audio noise gate that mutes background hiss and quiet breaths.  
-> **🌐 210+ World Languages Catalog & Real-Time Fuzzy Search**: Select any subset of 210+ global languages or activate English Only (default). Features instant phonetic and fuzzy search across 7 regional tabs, quick selection actions, and active language tag chips with one-click removal.
+> **Smart Hardware Detection & Segmented LED VU Meter**: Automatically identifies wired/wireless headsets vs. built-in laptop arrays (`device_detector.py`), verifies live gain on a responsive segmented LED meter (`Test Microphone`), and toggles the **85 Hz Butterworth Fan/AC Rumble Filter**, **Dynamic RMS Noise Gate**, **Whisper Mode (+12 dB Soft Limiter)**, **Embedded Faster-Whisper Fallback**, and **101+ World Languages**.
+
+<div align="center">
+  <img src="new_UI_UX/ui_09_before_after_audio_device.png" alt="Audio Device Before and After Redesign" width="100%" />
+</div>
+
+> **Audio Device UX Upgrade**: Evolved from static rainbow progress bars and standard checkboxes into a hardware telemetry console with non-blocking device rescanning and tactile pill switches.
 
 ---
 
-### 4. Interactive Global Hotkey Recorder
+### 4. Hotkeys & Trigger Modes (`35ms` Push-to-Talk Watchdog)
 <div align="center">
-  <img src="docs/screenshots/03-hotkeys-mode.png?v=3" alt="Hotkeys & Triggers Configuration" width="100%" />
+  <img src="docs/screenshots/03-hotkeys-mode.png?v=4" alt="Hotkeys and Trigger Modes" width="100%" />
 </div>
 
-> **Custom Shortcut Hooks**: Record custom key combinations for Push-to-Talk and Hands-Free Toggle modes with an interactive key listener.  
-> **Flexible Triggers**: Full support for single keys, multi-modifier combinations (`Ctrl+Space`, `Ctrl+Shift+D`, `Alt+Space`), function keys, and mouse triggers.
+> **Tactile Trigger Cards & OS Reserved Key Guard**: Switch cleanly between **Toggle Mode (Hands-Free)** and **Push-to-Talk Mode (`35ms` kernel `GetAsyncKeyState` watchdog)**, inspect visual keycaps, pick preset chords, or record custom shortcuts for Dictation (`Ctrl + Space`), AI Prompt (`Alt + P`), Text Transform (`Alt + T`), and Recovery (`Shift + Alt + Z`).
 
 ---
 
-### 5. Cost Productivity & Token Economizer
+### 5. Cost & Productivity Analytics (`29` Writing Milestone Tiers)
 <div align="center">
-  <img src="docs/screenshots/04-cost-productivity.png?v=3" alt="Cost Productivity Dashboard" width="100%" />
+  <img src="docs/screenshots/04-cost-productivity.png?v=4" alt="Cost and Productivity Dashboard" width="100%" />
 </div>
 
-> **Real-Time Token Usage Tracking**: Accurately monitors your daily token usage against the 1,000,000 free tokens/day Google Gemini quota with live typing speed (WPM) tracking.  
-> **Infinite Milestone Progress Engine**: Tracks your all-time spoken words against grand novel and magazine publication tiers (up to 10,000,000+ words) with an unfreezing progress indicator.
+> **Real-Time Token Economics & Writing Velocity**: Switch instantly between **Today**, **This Week**, and **All-Time** via the top segmented control to monitor time saved, speaking speedup multiplier, daily free quota usage, estimated API cost, Writing Publication Milestones (up to 10M+ words), and the **Auto Cost Mode (Smart Economizer)** toggle.
 
 ---
 
-### 6. Contextual Vocabulary & Jargon Engine
+### 6. Personal AI Vocabulary Engine & Live Normalization Sandbox
 <div align="center">
-  <img src="docs/screenshots/05-vocabulary-engine.png?v=3" alt="Vocabulary Engine Dashboard" width="100%" />
+  <img src="docs/screenshots/05-vocabulary-engine.png?v=4" alt="Personal AI Vocabulary Engine" width="100%" />
 </div>
 
-> **Technical Terminology Guarantee**: Define programming libraries, company names, and technical terms to ensure 100% transcription accuracy.  
-> **Domain-Aware Prompt Injection**: Automatically supplements Gemini's context window with relevant terminology based on active applications.
+> **Domain-Scoped Jargon Priming**: Define canonical spellings (`Antigravity`, `Faster-Whisper`, `TypeScript`, `PyTorch`), spoken aliases, and category scopes, then verify multi-term normalization instantly inside the built-in **Live Normalization Sandbox**.
 
 ---
 
-### 7. Custom Phonetic Dictionary & Sound-Alikes
+### 7. Custom Phonetic Dictionary & Regex Boundary Guard
 <div align="center">
-  <img src="docs/screenshots/06-custom-dictionary.png?v=3" alt="Custom Dictionary Dashboard" width="100%" />
+  <img src="docs/screenshots/06-custom-dictionary.png?v=4" alt="Custom Phonetic Dictionary" width="100%" />
 </div>
 
-> **Phonetic Sound-Alike Mapping**: Map commonly misheard words, proper nouns, and regional names to their exact intended spellings.  
-> **Accent Robustness**: Eliminates acoustic ambiguities across diverse regional accents and pronunciation styles.
+> **Deterministic Sound-Alike Substitutions**: Map commonly misheard spoken phrases (`"local host"` -> `localhost`, `"fast whisper"` -> `Faster-Whisper`) with whole-word regex boundary protection, `Undo Learned` rollback for auto-learned entries, and an inline **Quick Test** verifier.
 
 ---
 
-### 8. Quick Text Snippets & Auto-Expansion
+### 8. Quick Text · Token-Shielded Voice Macro Snippets
 <div align="center">
-  <img src="docs/screenshots/07-quick-text.png?v=3" alt="Quick Text Voice Snippets" width="100%" />
+  <img src="docs/screenshots/07-quick-text.png?v=4" alt="Quick Text Voice Macros" width="100%" />
 </div>
 
-> **Voice-Activated Macro Expansions**: Trigger multi-line templates, email signatures, and boilerplate code using simple spoken shortcut keywords.  
-> **Productivity Booster**: Accelerates repetitive typing tasks across client communications, code snippets, and daily reporting.
+> **Multi-Trigger Snippet Expansion**: Attach multiple spoken trigger phrases to any boilerplate template, bio, license header, or meeting agenda. Snippets are shielded with `__SNIPPET_PLACEHOLDER_<idx>__` sentinels so downstream AI grammar polishing never alters expanded links or formatting.
 
 ---
 
-### 9. Searchable Dictation History & Inspection Center
+### 9. Searchable Dictation History & Raw Speech Safeguard Inspector
 <div align="center">
-  <img src="docs/screenshots/08-history.png?v=3" alt="Dictation History Inspector" width="100%" />
+  <img src="docs/screenshots/08-history.png?v=4" alt="Dictation History Inspector" width="100%" />
 </div>
 
-> **Comprehensive Activity Log & Real-Time Audit**: Review, search, and inspect past dictations organized cleanly by date categories. Each record displays the active foreground application (e.g. `VS Code`, `Slack`, `Chrome`), AI model utilized (`gemini-2.5-flash`), exact timestamp, and transcription snippet.  
-> **Full Transcription Inspector & Metric Analytics**: Instantly inspect full transcript text alongside word count, character count, and audio processing duration.  
-> **Interactive Productivity Controls**: Dedicated one-click actions to `📌 Pin` critical notes, `⭐ Favorite` frequent dictations, `📋 Copy Text` to clipboard, `💉 Reinsert (Paste)` directly into your active cursor location, or `🗑️ Delete`.
+> **Dual-View Transcript Auditing**: Search across past transcripts, filter by favorites/apps/models, manage retention policies, re-transcribe the last audio buffer, and inspect both **Converted AI Prompt** and **Raw Speech Safeguard** tabs side by side with one-click `Paste`, `Copy`, `Pin`, and `Rename` controls.
 
 ---
 
-### 10. Voice Commands & Intent Categories (All 16 Built-in Modes)
+### 10. AI Dictation & Context Intelligence
 <div align="center">
-  <img src="docs/screenshots/09-profiles-commands.png?v=3" alt="Voice Commands Profiles Dashboard" width="100%" />
+  <img src="docs/screenshots/09-ai-dictation.png?v=4" alt="AI Dictation and Context Intelligence" width="100%" />
 </div>
 
-> **16 Universal Spoken Voice Commands**: Seamlessly execute voice commands (*"Make this professional"*, *"Fix my grammar"*, *"Generate code"*, *"Summarize this"*, *"Format as table"*) with automated clipboard fallback for selected on-screen text.  
-> **Live Spoken Sample Inspector**: Real-time reference table demonstrating how leading trigger phrases transform raw informal speech into polished outputs.
+> **Zero-Config Adaptive Cleanup & Privacy Controls**: Choose **Auto**, **Verbatim / None** (100% exact spoken words), **Light**, or **Medium** cleanup paired with **Auto / Formal / Casual / Very Casual / Excited** styles. Configure **Vision-Guided Voice** with custom privacy blocklists, **Windows Caret Context & Password Field Guard**, and **Passive Auto-Learning Dictionary**.
 
 ---
 
-### 11. Multi-Mode AI Dictation & Combination Showcase (A–F)
+### 11. Global `Ctrl + K` Command Palette
 <div align="center">
-  <img src="docs/screenshots/10-ai-dictation.png?v=3" alt="AI Dictation Combinations Showcase" width="100%" />
+  <img src="docs/screenshots/10-command-palette.png?v=4" alt="Ctrl+K Command Palette" width="560px" />
 </div>
 
-> **Profile & Dictation Style Combination Showcase**: Select from 6 pre-engineered combinations (A–F) that instantly align developer profiles, active prompts, and AI models with single-click activation.  
-> **Prompt Style Customization**: Customize copy-editor instructions, persona rules, and formatting templates with live hotkey synchronization.
+> **Keyboard-First Navigation**: Press `Ctrl + K` from anywhere inside the Control Center to jump directly to any tab, toggle themes, test your microphone, or rerun recent actions with keyboard arrow navigation and recent-search history.
 
 ---
 
@@ -311,253 +208,204 @@ Explore the live, pixel-perfect interface of Gemini Flow captured directly from 
 
 ```mermaid
 flowchart TD
-    subgraph AudioEngine ["1. Audio Capture and DSP Engine"]
-        Mic["🎤 Microphone Hardware Input"] --> Resample["🔄 Polyphase Resampler (16 kHz Mono Float32)"]
-        Resample --> WhisperMode{"Whisper Mode Enabled?"}
-        WhisperMode -->|"Yes"| AmpBoost["🤫 Adaptive Soft Gain (2.5x tanh limiter)"]
-        WhisperMode -->|"No"| DSPFilter["🌀 80 Hz High-Pass Filter (Fan and Hum Filter)"]
-        AmpBoost --> DSPFilter
-        DSPFilter --> VAD["⚡ Silero VAD (Threshold 0.18, 350ms Padding, 600s Cap)"]
+    subgraph Audio_Capture ["1. Hardware Audio Capture and Acoustic DSP"]
+        Mic["🎤 Auto-Detected Microphone (MMDevice / USB / BT / Array)"] --> Resample["🔄 Polyphase Resampler (16 kHz Mono Float32)"]
+        Resample --> WhisperGain{"Whisper Mode?"}
+        WhisperGain -->|"Yes"| SoftLimiter["🤫 Soft-Saturating tanh Limiter (+12 dB)"]
+        WhisperGain -->|"No"| HighPass["🌀 85 Hz Butterworth Fan & Hum Filter"]
+        SoftLimiter --> HighPass
+        HighPass --> Denoise{"Clean Mic SNR?"}
+        Denoise -->|"SNR High"| SileroVAD["⚡ Silero VAD (0.18 Threshold, 350ms Pad, 600s Cap)"]
+        Denoise -->|"Noisy Room"| NeuralDSP["🔇 GTCRN ONNX / Wiener + Dynamic RMS Gate"]
+        NeuralDSP --> SileroVAD
     end
 
-    subgraph ProcessingTier ["2. Multimodal Routing and Sub-200ms Streaming"]
-        VAD --> VisionCheck{"Vision-Guided Voice?"}
-        VisionCheck -->|"Yes"| VisionCapture["👁️ VisionEngine Window Capture"]
-        VisionCapture --> CloudGemini["🚀 Gemini 2.5 Flash (Multimodal Vision and Audio)"]
-        VisionCheck -->|"No"| StreamChunker["🌊 Streaming Chunker (2.0s-3.2s) and 0.25s Speculative Tail"]
-        StreamChunker --> Router{"ASR Provider Router"}
-        Router -->|"Cloud"| CloudASR["☁️ Gemini 2.5 / Groq Whisper / Deepgram Nova-3"]
-        CloudASR -->|"HTTP 400 401 403 Fast-Fail"| OfflineWhisper["💻 Faster-Whisper int8 (tiny.en / base.en)"]
-        Router -->|"Offline"| OfflineWhisper
-        CloudASR --> Reconciler["🧩 CumulativeContextReconciler and Two-Pass Upgrade"]
-        OfflineWhisper --> Reconciler
+    subgraph Streaming_Router ["2. Multi-Provider Routing and Streaming Chunker"]
+        SileroVAD --> VisionCheck{"Vision-Guided Voice?"}
+        VisionCheck -->|"Yes + Safe Window"| VisionCap["👁️ VisionEngine Window Snapshot (<120 KB JPEG)"]
+        VisionCap --> GeminiMM["✨ Gemini 2.5 Flash (Multimodal Audio + Vision)"]
+        VisionCheck -->|"No"| Chunker["🌊 Model-Adaptive Streaming Chunker + Speculative Tail"]
+        Chunker --> Router{"ASR Provider Router"}
+        Router -->|"Cloud LPU / API"| CloudASR["☁️ Groq Whisper Turbo / Gemini 2.5 / Deepgram Nova-3"]
+        CloudASR -->|"HTTP 400/401/403 Fast-Fail"| LocalASR["💻 Faster-Whisper INT8 / Moonshine ONNX"]
+        Router -->|"Offline / Local"| LocalASR
+        CloudASR --> TelemetryGate["🛡️ Segment Telemetry & Prompt-Bias Echo Filter"]
+        TelemetryGate --> Reconciler["🧩 CumulativeContextReconciler"]
+        LocalASR --> Reconciler
     end
 
-    subgraph IntelligenceTier ["3. Quick Text Shielding, Grammar and Fallback"]
-        Reconciler --> VocabShield["🛡️ VocabEngine and Quick Text Shielding"]
-        CloudGemini --> VocabShield
-        VocabShield --> BgPolish["⚡ Background Clause Polish (AIPolishBrain and Async Cloud)"]
-        BgPolish --> StopGate{"Stop Pressed?"}
-        StopGate -->|"Cache or Prefix Hit"| FastBudget["⏱️ Tail-Only Polish (150ms Cloud Budget)"]
-        FastBudget -->|"Within 150ms"| RestoreSnippets["📝 Restore Quick Text and Custom Dictionary"]
-        FastBudget -->|"Over 150ms or Offline"| LocalBrain["🧠 AIPolishBrain (Under 5ms, 100/100 Grammar)"]
-        LocalBrain --> RestoreSnippets
+    subgraph Intelligence_Gate ["3. Vocabulary Shielding, AI Polish Brain and Fidelity Gate"]
+        Reconciler --> QuickShield["⚡ Quick Text Sentinel Shielding & VocabEngine"]
+        GeminiMM --> QuickShield
+        QuickShield --> PolishEngine{"Local or Cloud Polish?"}
+        PolishEngine -->|"Online / Strict JSON"| CloudPolish["🧠 Gemini 3.5 Flash-Lite / Strict Verbatim Parser"]
+        PolishEngine -->|"Local / Fallback"| LocalBrain["🧠 AIPolishBrain (<5ms, 12-Tense + Backtrack) / Ollama Qwen 3"]
+        CloudPolish --> FidelityGate["📏 Copy-Editor Fidelity Gate (Length <=15%, Edit <=25%)"]
+        LocalBrain --> FidelityGate
+        FidelityGate --> RestoreMacros["📝 Restore Quick Text & Custom Dictionary"]
     end
 
-    subgraph InjectionTier ["4. Win32 Direct OS Injection and Auto-Learning"]
-        RestoreSnippets --> CaretContext["🔒 Caret Context and Password Field Guard"]
-        CaretContext --> FormatCheck{"Contains Markdown or HTML?"}
-        FormatCheck -->|"Yes"| RichInject["📝 Dual Win32 CF_HTML and CF_UNICODETEXT Paste"]
-        FormatCheck -->|"No"| StandardInject["⌨️ Clipboard-Safe Win32 Paste"]
-        RichInject --> ActiveCursor["🖥️ Active Window Cursor Focus"]
-        StandardInject --> ActiveCursor
-        ActiveCursor --> AutoLearner["💡 Passive Auto-Learner (10s Monitor to Custom Dictionary)"]
-        ActiveCursor --> UndoHook["🔄 Instant Undo AI Edit (Shift + Alt + Z)"]
+    subgraph OS_Delivery ["4. Win32 Caret Guard, Rich Paste and Auto-Learner"]
+        RestoreMacros --> CaretGuard["🔒 Win32 Caret Context & Password Field Guard"]
+        CaretGuard --> FormatCheck{"Contains Markdown / HTML?"}
+        FormatCheck -->|"Yes"| RichPaste["📋 Dual Win32 CF_HTML + CF_UNICODETEXT Paste"]
+        FormatCheck -->|"No"| PlainPaste["⌨️ Clipboard-Safe Win32 Paste"]
+        RichPaste --> TargetApp["🖥️ Active Windows Application Cursor"]
+        PlainPaste --> TargetApp
+        TargetApp --> AutoLearner["💡 Passive Auto-Learner (Post-Paste Monitor)"]
+        TargetApp --> UndoEdit["🔄 Instant Undo AI Edit (Shift + Alt + Z)"]
     end
 ```
-
-Gemini Flow's modular architecture operates across four synchronized execution tiers:
-
-- **1. Audio Capture & DSP Engine**: Captures raw native microphone audio through low-latency PortAudio streams, resamples via a polyphase filter to 16 kHz mono float32, strips motor hum and ceiling fan drone via an 80 Hz high-pass filter, and gates pauses using Silero VAD (`0.18` threshold, `350ms` padding, `600s` safety cap).
-- **2. Multimodal Routing & Sub-200ms Streaming**: Streams `2.0s–3.2s` chunks from $t=0$ with `0.25s` micro-pause speculative tail pre-transcription, fast-fails invalid cloud credentials (`400/401/403`) immediately to local Faster-Whisper (`tiny.en` / `base.en`), and routes Vision-Guided Voice directly to `gemini-2.5-flash`.
-- **3. Quick Text Shielding, Grammar & Fallback**: Normalizes terms via `VocabEngine`, shields Quick Text snippets with sentinel placeholders, pre-polishes clauses in the background (`AIPolishBrain` `< 5ms` + async cloud polish), and enforces a `150ms` cloud budget at Stop before restoring snippets and Custom Dictionary entries.
-- **4. Windows OS Integration & Auto-Learning**: Guards password fields via Win32 `GUITHREADINFO`, injects formatted text via clipboard-safe Win32 paste (`CF_HTML` + `CF_UNICODETEXT`), monitors post-paste corrections for `10s` via `AutoLearner`, and supports instant `Shift + Alt + Z` revert.
 
 ---
 
 ## 🚀 Step-by-Step Implementation & Setup Guide
 
-### 📦 Clean PC Release Package (Zero Python, Zero Requirements)
-If you want to run Gemini Flow on **any clean Windows 10/11 laptop or PC without installing Python, Git, or anything else**:
-
-1. Download **`Gemini_Flow_Setup_Full.exe`** (or portable **`Gemini_Flow.exe`**) from [Releases](https://github.com/SriniwasAwasthi/gemini-flow/releases).
-2. Run either:
-   - **`Gemini_Flow_Setup_Full.exe`** — The full setup wizard that installs Gemini Flow to `%LOCALAPPDATA%\Programs\GeminiFlow`, creates Desktop & Start Menu shortcuts, and configures an uninstaller in Windows Settings.
-   - **`Gemini_Flow.exe`** — Portable standalone mode. Double-click and start dictating immediately with zero installation!
-3. Press **`Ctrl + Space`** anywhere in Windows to start/stop dictating!
-
----
-
-### 💻 Developer Setup (Running from Source)
-
-Anyone in the world can clone or download Gemini Flow and get the exact same premium experience in minutes. Follow this setup guide:
+Whether you **download the ZIP file from GitHub** or **clone via Git**, you can get the exact same desktop experience on any Windows 10/11 PC in under 3 minutes.
 
 ### Step 1: Prerequisites
-- **Operating System**: Windows 10 or Windows 11 (64-bit)
-- **Python**: Version `3.10`, `3.11`, or `3.12` installed and added to your `PATH`
-- **Microphone**: Built-in laptop microphone or any external USB/3.5mm headset microphone
+- **Operating System**: Windows 10 (Build 19041+) or Windows 11 (64-bit)
+- **Python**: Version `3.10`, `3.11`, or `3.12` installed with **Add Python to PATH** enabled
+- **Microphone**: Built-in laptop array mic, USB headset, 3.5mm TRRS mic, or Bluetooth earbuds
 
 ---
 
-### Step 2: Obtain Your Free Google Gemini API Key
-1. Visit [Google AI Studio](https://aistudio.google.com/).
-2. Sign in with your standard Google account.
-3. Click **Get API key** $\rightarrow$ **Create API key in new project**.
-4. Copy your API key (starts with `AIzaSy...`).  
-   *(Google provides 1,000,000 free tokens per day for Gemini models!)*
-   > **Note**: An API key is only needed for cloud Gemini models. If you wish to run 100% offline, Gemini Flow operates completely free with local Faster-Whisper without an API key!
+### Step 2: Obtain Optional Free Cloud API Keys (Or Run 100% Offline)
+> **100% Free & Offline Friendly**: Gemini Flow works **completely offline with zero API keys** using local **Faster-Whisper INT8** + **AIPolishBrain** (and optional **Ollama Qwen 3 1.7B**). Add free cloud keys anytime for sub-250ms Groq LPU or multimodal Gemini Vision:
+- **Google Gemini API Key** *(Recommended for Vision-Guided Voice & 16 Voice Commands)*:
+  1. Open [Google AI Studio](https://aistudio.google.com/).
+  2. Click **Get API key** -> **Create API key in new project** (starts with `AIzaSy...`).
+- **Groq API Key** *(Optional — Ultra-Fast `< 250ms` Whisper Large V3 Turbo)*:
+  1. Open [Groq Console](https://console.groq.com/keys).
+  2. Create a free API key (starts with `gsk_...`).
 
 ---
 
-### Step 3: Clone or Download the Repository
+### Step 3: Clone or Download ZIP from GitHub
 
-#### Option A: Clone via Git
-Open PowerShell or Command Prompt:
-```bash
+#### Option A: Download ZIP (Easiest — No Git Required)
+1. Click the green **Code** button at the top of this GitHub repository and select **Download ZIP**.
+2. Extract `gemini-flow-main.zip` to a clean folder (for example, `C:\GeminiFlow`).
+3. Open **PowerShell** inside the extracted `gemini-flow-main` folder.
+
+#### Option B: Clone via Git
+```powershell
 git clone https://github.com/SriniwasAwasthi/gemini-flow.git
 cd gemini-flow
 ```
 
-#### Option B: Download ZIP (No Git Required)
-1. On the GitHub repository page, click the green **Code** button and select **Download ZIP**.
-2. Extract the downloaded `gemini-flow-main.zip` folder to any location on your PC (e.g. `C:\GeminiFlow` or your Desktop).
-3. Open PowerShell inside the extracted folder.
+---
+
+### Step 4: Configure Environment Template (Optional)
+```powershell
+copy .env.example .env
+```
+*(Or skip this step and paste your keys directly inside the **API General** UI tab, which encrypts and stores them locally using Windows DPAPI in `%APPDATA%\GeminiFlow\config.json`.)*
 
 ---
 
-### Step 4: Run Automated 1-Click Setup Script
-
+### Step 5: Run Automated 1-Click Windows Setup
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1
 ```
+This script automatically:
+- Verifies Python `3.10+` and creates an isolated `.venv` virtual environment
+- Installs all required packages from `requirements.txt` (`PyQt6`, `sounddevice`, `soundfile`, `scipy`, `faster-whisper`, `ctranslate2`, `moonshine-voice`, `onnxruntime`, `Pillow`, `pywin32`, `pynput`, etc.)
+- Downloads the default `small.en` Faster-Whisper neural model into `models/`
+- Checks local Ollama availability and probes your microphone hardware
 
-*The setup script automatically checks Python 3.10+, creates `.venv`, installs all packages from `requirements.txt`, downloads the default `small.en` Faster-Whisper neural model into `models/`, checks Ollama status, initializes default settings, and verifies microphone audio detection.*
-
----
-
-### Step 5: Launch Gemini Flow
-
-You can start the application using any of the following methods:
-
-#### Option A: One-Click Automated Launcher (Easiest)
-Double-click `run.bat` or run in terminal:
-```cmd
-run.bat
-```
-
-#### Option B: PowerShell Launcher
+*(Optional)* Download the GTCRN neural speech denoiser ONNX model (`models/rnnoise/gtcrn_simple.onnx`):
 ```powershell
-.\run.ps1
+.\.venv\Scripts\python.exe scripts\download_rnnoise_model.py
 ```
 
-#### Option C: Standard Python Command
+*(Optional)* Enable local **Ollama Qwen 3 1.7B** offline text polish:
 ```powershell
-python main.py
+ollama pull qwen3:1.7b
 ```
 
-*Tip: For silent background operation without a console window, run `wscript scripts\Launch_Gemini_Flow.vbs` or double-click `Gemini Flow.exe`.*
+---
+
+### Step 6: Launch Gemini Flow
+Start the application using any method below:
+
+- **One-Click Batch Launcher** *(Double-click or run in CMD)*:
+  ```cmd
+  run.bat
+  ```
+- **PowerShell Launcher**:
+  ```powershell
+  .\run.ps1
+  ```
+- **Direct Python Entrypoint**:
+  ```powershell
+  .\.venv\Scripts\python.exe main.py
+  ```
+- **Silent Background Mode** *(No terminal window)*:
+  ```cmd
+  wscript scripts\Launch_Gemini_Flow.vbs
+  ```
 
 ---
 
-## 📊 Empirical Benchmarks & Performance Audits
-
-### 📊 50-Iteration `< 200 ms` Streaming Stop-to-Paste Matrix (1m, 2m, 3m, 5m & 10m)
-
-Verified in [tests/test_50x_latency_under_200ms.py](tests/test_50x_latency_under_200ms.py) across **50 consecutive runs** (10 iterations per duration) with grammar polish, Quick Text expansion, and Custom Dictionary normalization enabled:
-
-| Duration | Runs | Pass Rate (`< 200 ms`) | Min Latency | Avg Latency | Max Latency | Pipeline Checks (Quick Text + Custom Dict) |
-|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **1 min (60s)** | 10 | **10 / 10 PASS** | `13.54 ms` | `17.16 ms` | `38.46 ms` | **10 / 10 PASS** |
-| **2 min (120s)** | 10 | **10 / 10 PASS** | `13.54 ms` | `14.64 ms` | `15.77 ms` | **10 / 10 PASS** |
-| **3 min (180s)** | 10 | **10 / 10 PASS** | `13.17 ms` | `14.17 ms` | `15.72 ms` | **10 / 10 PASS** |
-| **5 min (300s)** | 10 | **10 / 10 PASS** | `12.94 ms` | `17.60 ms` | `45.05 ms` | **10 / 10 PASS** |
-| **10 min (600s)** | 10 | **10 / 10 PASS** | `13.22 ms` | `14.46 ms` | `15.99 ms` | **10 / 10 PASS** |
-| **Global (All 50)** | **50** | **50 / 50 PASS (100%)** | **`12.58 ms`** | **`14.94 ms`** | **`52.27 ms`** | **50 / 50 PASS** |
+### Step 7: Build Clean-PC Windows Installer & Standalone `.exe` (Optional)
+To package Gemini Flow into a standalone Windows host or setup wizard (`dist/`):
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+```
+Or assemble a single self-extracting executable (`dist/Gemini_Flow_Standalone.exe`):
+```powershell
+python scripts\build_single_exe.py
+```
 
 ---
 
-### 📊 Full-Speech Offline Batch Conversion (`tiny.en` vs. `base.en`, 1m–10m)
+## 💡 How to Use & Interactive Workflows
 
-Measured directly on local CPU (`int8` CTranslate2 Faster-Whisper + `UniversalPipeline` post-processing) when transcribing an entire pre-recorded buffer in batch mode:
+### 1. First-Time Onboarding
+1. Launch Gemini Flow via `run.bat` or `run.ps1`—the app docks quietly in your Windows System Tray and shows the compact **`36×36` Liquid Glass HUD** near the bottom center of your screen.
+2. Right-click the System Tray icon (or double-click the HUD) -> **Settings** to open the 9-tab Obsidian Control Center.
+3. In **Audio Device**, confirm your microphone on the live segmented VU meter (`Test Microphone`).
+4. In **API General**, choose **Offline Whisper AI** for 100% offline use or paste a free **Gemini** / **Groq** key and click **Test & Save**.
 
-| Speech Duration | `tiny.en` Batch Time (ASR + Post) | `tiny.en` Speed | `base.en` Batch Time (ASR + Post) | `base.en` Speed |
-|:---:|:---:|:---:|:---:|:---:|
-| **1 min (60s)** | **1.62 s** (`1.55s` + `67.0ms`) | `38.6x` RT | **7.62 s** (`7.51s` + `116.4ms`) | `8.0x` RT |
-| **2 min (120s)** | **2.80 s** (`2.79s` + `5.7ms`) | `43.0x` RT | **14.13 s** (`14.12s` + `10.2ms`) | `8.5x` RT |
-| **3 min (180s)** | **5.06 s** (`5.05s` + `11.4ms`) | `35.6x` RT | **20.34 s** (`20.32s` + `15.7ms`) | `8.9x` RT |
-| **5 min (300s)** | **9.05 s** (`9.02s` + `34.4ms`) | `33.3x` RT | **33.51 s** (`33.49s` + `24.3ms`) | `9.0x` RT |
-| **10 min (600s)** | **18.70 s** (`18.66s` + `42.7ms`) | `32.2x` RT | **66.13 s** (`66.08s` + `47.5ms`) | `9.1x` RT |
-
-> [!NOTE]
-> **Understanding Streaming Stop-to-Paste vs. Batch Conversion Latencies**:  
-> • **1. Streaming Stop-to-Paste (`12.58 ms – 52.27 ms` across 1m–10m)**: In normal dictation, chunks stream continuously from $t=0$ (`2.0s–3.2s`) with `0.25s` micro-pause speculative tail pre-transcription and background clause polish (`AIPolishBrain` `< 5ms` + async cloud polish + `150ms` cloud budget at Stop).  
-> • **2. Un-emitted Mid-Word Stop (`~450–800 ms`)**: If Stop is pressed mid-word before a `250ms` micro-pause completes the tail decode, local `tiny.en` decodes that final `< 2.0s` tail chunk after Stop.  
-> • **3. Full-Speech Batch Conversion (`1.62s – 18.70s` on `tiny.en`)**: When decoding an entire 1–10 minute buffer in one shot (without streaming), `tiny.en` runs at `32x–43x` real-time on CPU.  
-> • **4. Verified Test Coverage**: `100/100` Grammar Suite (`tests/test_grammar_100.py`), `50/50` `< 200ms` Benchmark (`tests/test_50x_latency_under_200ms.py`), and `176/176` E2E Vision, Boundary, Routing & Auto-Learner suites.
-
----
-
-## ⌨️ Keyboard Shortcuts Reference
+### 2. Keyboard Shortcuts Reference
 
 | Shortcut | Action | Description |
-|---|---|---|
-| `Ctrl + Space` | **Voice Dictation** | Primary trigger for voice typing. Supports both Hands-Free Toggle and Push-to-Talk (configurable in Settings). |
-| `Alt + P` / `Ctrl + Shift + P` | **AI Prompt Mode** | Dictate ideas or select rough notes to generate structured meta-prompts for ChatGPT, Claude, Antigravity, or Gemini. |
-| `Alt + T` / `Ctrl + Shift + T` | **Text Transformer** | Highlight text in any application and transform/polish grammar in place using Gemini AI. |
-| `Esc` | **Cancel Recording** | Instantly aborts active recording, discards audio buffer, and hides the HUD. |
+|:---|:---|:---|
+| `Ctrl + Space` | **Voice Dictation** | Starts/stops dictation in **Toggle Mode**, or hold & release in **Push-to-Talk Mode** (`35ms` watchdog). |
+| `Alt + P` | **AI Prompt Mode** | Dictate rough notes or transform highlighted text into a structured AI engineering prompt. |
+| `Alt + T` | **Universal Text Transform** | Highlight text in any Windows app and polish/rewrite it in place. |
+| `Shift + Alt + Z` | **Instant Undo AI Edit** | Sends `Ctrl + Z` and pastes your exact raw acoustic transcript from the local safeguard buffer. |
+| `Ctrl + K` | **Command Palette** | Opens the quick-jump search palette inside the Settings Control Center. |
+| `Esc` | **Cancel Recording** | Immediately aborts active recording, discards the audio buffer, and hides the HUD. |
 
----
+### 3. 16 Built-in Universal Spoken Voice Commands
 
-## 🔒 Safe Configuration & Zero-Secret Guarantee
+Speak any trigger phrase at the **START** of your dictation (or apply to highlighted text) to execute structured transformations in `app/commands.py`:
 
-Gemini Flow is engineered with strict privacy principles to protect your data and credentials:
+| # | Command | Leading Trigger Phrases | Example Transformation |
+|:---:|:---|:---|:---|
+| **1** | **Professionalize** | `make this professional`, `professionalize` | Informal notes -> Executive business communication |
+| **2** | **Make Casual** | `make this casual`, `friendly tone` | Stiff prose -> Natural conversational message |
+| **3** | **Create AI Prompt** | `turn this into a prompt`, `create an ai prompt` | Brainstorm -> Structured Role / Context / Output prompt |
+| **4** | **Summarize / TLDR** | `summarize this`, `summarize`, `give me a summary` | Long speech -> Concise bullet summary |
+| **5** | **Fix Grammar** | `fix grammar`, `fix my grammar`, `correct grammar` | Mixed tenses -> Grammatically accurate text |
+| **6** | **Shorten / Concise** | `make this shorter`, `shorten this`, `make concise` | Wordy paragraph -> Tight, direct statement |
+| **7** | **Expand / Elaborate** | `expand on this`, `elaborate on this` | Brief bullets -> Detailed explanation |
+| **8** | **Explain Simply** | `explain this`, `what does this mean` | Technical jargon -> Clear plain-language breakdown |
+| **9** | **Translate** | `translate this to`, `translate to`, `translate into` | Spoken phrase -> Target language output |
+| **10** | **Create Email** | `create an email`, `draft an email`, `write an email` | Spoken goals -> Subject, greeting, body, and sign-off |
+| **11** | **Create GitHub Issue** | `create a github issue`, `file a bug report` | Bug notes -> Markdown issue with repro & expected steps |
+| **12** | **Create GitHub PR** | `create a github pr`, `create a pull request` | Change summary -> Structured PR template |
+| **13** | **Create Task List** | `create a task list`, `create action items` | Meeting wrap-up -> Markdown `- [ ]` checklist |
+| **14** | **Generate Code** | `generate code`, `write code`, `create code` | Spoken spec -> Typed, fenced source code |
+| **15** | **Format as Table** | `format into a table`, `create a table` | Spoken items/values -> Clean Markdown table |
+| **16** | **Polish & Rewrite** | `rewrite this`, `polish this`, `improve this text` | Rough draft -> Elevated, clear prose |
 
-- **🔒 Windows DPAPI Secret Encryption**: Your API key is encrypted at rest on Windows using hardware-backed Data Protection API (DPAPI). Only your user account can decrypt it.
-- **📁 Strictly Local Storage**: All settings, custom vocabulary, phonetic dictionaries, and history records are stored exclusively on your local machine in `%APPDATA%\GeminiFlow\config.json`.
-- **🚫 Zero Secrets in Repository**: The repository tracks `.env.example` and `settings.example.json` with empty templates. Git ignore rules strictly prohibit committing `.env`, `*.key`, `config.json`, or any credential store.
-- **🛡️ Automatic Log Redaction**: Sensitive API tokens and personal identifier patterns are automatically masked in diagnostic logs.
-- **⏳ History Retention Governance**: Configure automatic pruning of dictation history after 7, 14, 30, or 90 days, or purge unpinned records on demand.
-
----
-
-## 🌐 Offline vs. Online Feature Matrix
-
-| Feature | Online (Gemini 2.5 Flash / Pro) | 100% Offline (Faster-Whisper + Ollama) |
-|:---|:---:|:---:|
-| Speech-to-Text Transcription | ✅ Yes (Gemini 2.5) | ✅ Yes (Faster-Whisper int8) |
-| Punctuation & Capitalization | ✅ Yes | ✅ Yes (Whisper + Gemma 2B) |
-| 16 Voice Commands (Summarize, Email, Table, etc.) | ✅ Yes | ✅ Yes (via Ollama Gemma 2B) |
-| Custom Vocabulary & Sound-Alikes | ✅ Yes | ✅ Yes |
-| Quick Text Voice Snippets | ✅ Yes | ✅ Yes |
-| Real-Time VU Meter & Audio Filtering | ✅ Yes | ✅ Yes |
-| Sub-1.5s Turnaround Latency | ✅ Yes | ✅ Yes (0.3s – 1.4s on CPU/GPU) |
-| Cloud API Dependency | ⚠️ Requires Internet | 🛡️ **Zero Network Required** |
-
----
-
-## 💻 System Requirements
-
-- **Operating System**: Windows 10 (Build 19041+) or Windows 11 (64-bit AMD64)
-- **Processor**: Intel Core i3 / AMD Ryzen 3 or higher (AVX2 support recommended for Faster-Whisper int8)
-- **Memory (RAM)**: 4 GB minimum (8 GB recommended when running offline models)
-- **Storage**: 500 MB for basic app; 1.5 GB when bundling local Faster-Whisper neural models
-- **Microphone**: Any standard USB, 3.5mm, or laptop internal microphone
-
----
-
-## 🔧 Troubleshooting & FAQ
-
-### 1. Microphone not detected or recording is silent
-- Open Windows **Settings** $\rightarrow$ **Privacy & Security** $\rightarrow$ **Microphone**.
-- Ensure **Microphone access** and **Let desktop apps access your microphone** are both turned **ON**.
-- In Gemini Flow, open Settings $\rightarrow$ **🎙️ Audio Device** tab, choose your microphone from the dropdown, and verify the VU meter moves when you speak.
-
-### 2. Hotkey `Ctrl + Space` does not respond
-- Some applications (e.g. IDEs or gaming overlays) may register conflicting hotkeys.
-- Open Settings $\rightarrow$ **⌨️ Hotkeys & Mode** tab, click **Record Hotkey**, and assign a non-conflicting key (e.g. `F8`, `Alt + Space`, or `Ctrl + Shift + D`).
-
-### 3. Ollama local brain fails to connect
-- Verify that Ollama is installed and running: run `ollama serve` in a terminal.
-- Ensure the model is downloaded: execute `ollama pull gemma:2b`.
-- Test access in PowerShell: `Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags"` should return your model list.
-
-### 4. PyAudio / PortAudio installation error during pip install
-- Gemini Flow uses `sounddevice` and `soundfile` which bundle their own pre-compiled PortAudio Windows binaries. A C++ compiler is not required.
-- If running on an unusual Python build, install wheel packages using:
-  `pip install --only-binary :all: sounddevice soundfile`
-
-### 5. First dictation has a 2-second delay
-- Neural models (Faster-Whisper and cloud TLS connections) require a brief initial initialization. Gemini Flow automatically pre-warms the engine on startup. Subsequent dictations execute in sub-1.5s.
+### 4. Troubleshooting Quick Checks
+- **Microphone silent or missing**: Enable **Settings -> Privacy & Security -> Microphone -> Let desktop apps access your microphone**, then click **Rescan Devices** in the **Audio Device** tab.
+- **Hotkey conflict**: Rebind `Ctrl + Space` in **Hotkeys Mode** (reserved Windows keys like `Win+L` or `Alt+F4` are automatically guarded).
+- **Ollama offline polish not responding**: Ensure `ollama serve` is running locally on `http://127.0.0.1:11434` and `qwen3:1.7b` (or `gemma:2b`) is pulled.
 
 ---
 
@@ -566,134 +414,119 @@ Gemini Flow is engineered with strict privacy principles to protect your data an
 ```text
 gemini-flow/
 ├── app/
-│   ├── audio_recorder.py       # Hardware-native capture, polyphase resampling, continuous PCM16 disk streaming
-│   ├── commands.py             # Centralized 16 Voice Commands registry, contracts, and validators
-│   ├── config.py               # Settings persistence, DPAPI encryption, and %APPDATA% storage
-│   ├── cost_awareness.py       # Token tracker, WPM calculator, and typing milestone metrics
-│   ├── main.py                 # Core application controller, IPC single-instance mutex, and tray initialization
-│   ├── text_injector.py        # Win32 synthetic keystroke & clipboard injection engine
+│   ├── audio/
+│   │   ├── device_detector.py      # Non-blocking MMDevice/USB/BT mic auto-detection & COM STA safety
+│   │   └── noise_suppressor.py     # SNR-aware studio bypass, GTCRN neural denoiser, Wiener & 85 Hz HPF
+│   ├── benchmark/
+│   │   ├── benchmark_engine.py     # End-to-end latency & throughput benchmarking engine
+│   │   └── wer_suite.py            # Multi-condition Word Error Rate (WER) & CER evaluation suite
 │   ├── intelligence/
-│   │   ├── app_intelligence.py # Foreground window tracking and active executable detection
-│   │   ├── post_processing.py  # Copy-Editor Fidelity Gate (diff calculation and anti-hallucination)
-│   │   └── ollama_engine.py    # Local Ollama Gemma 2B text cleanup engine
+│   │   ├── ai_polish_brain.py      # Deterministic <5ms 12-tense grammar & compound backtrack resolver
+│   │   ├── app_intelligence.py     # Active window & IDE workspace/file extractor (VS Code, Cursor, etc.)
+│   │   ├── caret_context_reader.py # Win32 GUITHREADINFO password guard & caret context reader
+│   │   ├── ollama_engine.py        # Local Ollama Qwen 3 1.7B / Gemma 2B text polish backend
+│   │   ├── post_processing.py      # Copy-Editor Fidelity Gate & deterministic cleanup pipeline
+│   │   └── vision_engine.py        # Active-window multimodal snapshot with sensitive-app privacy guard
+│   ├── intent/
+│   │   └── intent_system.py        # Spoken intent & command classification
 │   ├── offline/
-│   │   └── offline_engine.py   # Faster-Whisper int8 singleton engine with CTranslate2 backend
+│   │   ├── offline_engine.py       # Faster-Whisper INT8 singleton engine (CTranslate2)
+│   │   └── sherpa_backend.py       # Optional Sherpa-ONNX acoustic backend
+│   ├── profiles/
+│   │   └── profile_manager.py      # Dictation profile presets & prompt orchestration
+│   ├── reliability/
+│   │   └── fallback_handler.py     # Fast-fail circuit breaker & cloud-to-local rescue logic
 │   ├── router/
-│   │   └── model_router.py     # Multi-model routing (Gemini 2.5 Flash, Pro, Faster-Whisper, Ollama)
+│   │   └── model_router.py         # Multi-engine model registry & routing (Groq, Gemini, Whisper, Ollama)
+│   ├── security/
+│   │   └── security_manager.py     # Windows DPAPI encryption & automatic log secret redaction
 │   ├── transcription/
-│   │   └── engine.py           # Unified transcription engine with silence-aligned chunking
+│   │   ├── chunker.py              # Silero VAD silence-aligned chunking & hallucination loop detector
+│   │   ├── context_reconciler.py   # Streaming chunk deduplication & two-pass reconciliation
+│   │   ├── deepgram_provider.py    # Deepgram Nova-3 streaming ASR adapter
+│   │   ├── engine.py               # Unified multi-provider transcription engine
+│   │   └── universal_pipeline.py   # 5-stage pipeline orchestrating Quick Text, Vocab, Polish & Gate
+│   ├── transformation/
+│   │   ├── gemini_transform_service.py # Stateless Gemini REST client & resilient JSON polish parser
+│   │   └── transform_engine.py     # Highlighted-text & prompt transformation coordinator
 │   ├── ui/
-│   │   ├── floating_hud.py     # Glassmorphic Qt floating waveform overlay
-│   │   ├── settings_dialog.py  # 10-module Settings Control Center with left sidebar & hardware mic card
-│   │   └── tray_icon.py        # Glowing taskbar tray icon with context menus
-│   └── vocabulary/
-│       └── vocab_engine.py     # Custom jargon & phonetic sound-alikes vocabulary engine
-├── assets/                     # Application icons and branding assets (app_icon.ico, app_icon.png)
+│   │   ├── floating_hud.py         # Compact 36x36 / 156x40 Liquid Glass floating waveform pill
+│   │   ├── luxury_theme.py         # Obsidian/Alabaster QSS, SVG icons, ToggleSwitch, SegmentedVUMeter, Ctrl+K
+│   │   ├── settings_dialog.py      # 9-tab Obsidian Settings Control Center
+│   │   └── tray_icon.py            # Windows System Tray controller & quick menus
+│   ├── vocabulary/
+│   │   ├── auto_learner.py         # Post-paste correction monitor & fragment-safe dictionary learning
+│   │   └── vocab_engine.py         # Content-hashed regex normalizer & bounded phonetic repair
+│   ├── audio_recorder.py           # Native hardware capture, polyphase 16 kHz resampler & disk spooler
+│   ├── commands.py                 # Centralized registry & validators for 16 Universal Voice Commands
+│   ├── config.py                   # Persistent settings manager, DPAPI hooks & safe defaults
+│   ├── cost_awareness.py           # Token economizer, WPM speedup & 29 writing milestone tiers
+│   ├── gemini_engine.py            # Direct Gemini multimodal speech client
+│   ├── hotkey_manager.py           # Dual Win32 RegisterHotKey + 35ms PTT GetAsyncKeyState watchdog
+│   ├── languages.py                # 101+ World Languages catalog across 7 global regions
+│   ├── main.py                     # Core desktop controller, IPC single-instance lock & lifecycle
+│   └── text_injector.py            # Win32 CF_HTML + CF_UNICODETEXT clipboard-safe cursor injection
+├── assets/                         # App icons and branding graphics
 ├── docs/
-│   ├── ARCHITECTURE.md         # Full architectural design document
-│   ├── ASSUMPTIONS.md          # Technical engineering decisions and constraints
-│   ├── ROOT_CAUSES.md          # Complete root cause analysis of historical audio truncation
-│   ├── PUSH_AUDIT.md           # Security audit and file classification manifest
-│   ├── FINAL_VERIFICATION_REPORT.md # Master verification report across all test suites
-│   ├── Gemini_Flow_AI_Models_Guide.pdf # In-depth model architecture and punctuation guide
-│   └── screenshots/            # High-resolution live UI screenshots (kebab-case, < 200 KB each)
+│   ├── SPEECH_PIPELINE_ALGORITHMS.md # Formal specification of gating, denoising, and polish invariants
+│   ├── ARCHITECTURE.md             # Deep architectural design notes
+│   └── screenshots/                # Live UI screenshots captured via isolated showcase runner
+├── new_UI_UX/                      # Before/After Obsidian Luxury UI redesign comparisons
 ├── installer/
-│   └── Gemini_Flow_Setup.cs    # C# Windows Setup Wizard source code
-├── models/                     # Local Faster-Whisper neural model weights (small.en, base.en, tiny.en)
+│   └── Gemini_Flow_Setup.cs        # C# Windows Setup Wizard source
 ├── scripts/
-│   ├── build.ps1               # Clean-room C# compilation and release builder
-│   ├── capture_live_showcase.py# Automated live UI screenshot capture tool
-│   ├── download_models.py      # Resilient Faster-Whisper weight downloader with resume support
-│   ├── package_release.py      # Direct-to-archive streaming release packager
-│   ├── setup_windows.ps1       # 1-Click automated Windows environment bootstrap
-│   ├── create_shortcuts.ps1    # Desktop & Start Menu shortcut creator
-│   ├── restart_gemini_flow.ps1 # Process recycler utility
-│   └── Launch_Gemini_Flow.vbs  # Silent background launcher
-├── tests/
-│   ├── run_all.py              # Master test runner (executes all 27 verification suites)
-│   ├── test_zero_truncation.py # Tests 5s, 30s, 60s, 105s continuous speech preservation
-│   ├── test_high_fidelity_wer.py # Punctuation, capitalization, and numbers preservation tests
-│   ├── test_zero_hallucination.py # Silence, noise, and non-instruct data isolation tests
-│   ├── test_16_profile_commands.py # Validates all 16 command categories end-to-end
-│   ├── test_clean_pc_bundle.py # Verifies standalone executable and installer manifests
-│   └── speech_ai_harness/      # 1,600 automated synthetic command test cases
-├── .env.example                # Example environment template (clean, zero secrets)
-├── settings.example.json       # Example configuration template (clean, zero personal data)
-├── CHANGELOG.md                # Detailed version history and changelog
-├── requirements.txt            # Python dependencies
-├── run.bat                     # 1-Click Command Prompt launcher
-├── run.ps1                     # 1-Click PowerShell launcher
-├── Launcher.cs                 # C# portable launcher host source code
-├── LICENSE                     # MIT License
-└── README.md                   # Comprehensive documentation
+│   ├── setup_windows.ps1           # 1-Click automated Windows environment bootstrap
+│   ├── download_models.py          # Faster-Whisper model downloader with integrity checks
+│   ├── download_rnnoise_model.py   # GTCRN ONNX neural denoiser downloader & validator
+│   ├── build.ps1                   # C# launcher & release archive builder
+│   ├── build_single_exe.py         # Single-file self-extracting Windows executable builder
+│   └── capture_live_showcase.py    # Isolated zero-secret live screenshot generator
+├── tests/                          # Unit, integration, E2E, and WER verification suites (111 files)
+├── .env.example                    # Clean environment template (zero secrets)
+├── settings.example.json           # Clean configuration template (zero personal data)
+├── requirements.txt                # Pinned minimum Python dependencies
+├── run.bat / run.ps1               # 1-Click Command Prompt & PowerShell launchers
+├── main.py / main_standalone.py    # Application entrypoints
+├── CONTRIBUTING.md                 # Contribution workflow & security hygiene checklist
+└── LICENSE                         # MIT License
 ```
 
 ---
 
 ## 🛠️ Tech Stack
 
-- **[PyQt6](https://pypi.org/project/PyQt6/)** - Modern desktop graphical user interface framework with luxury glassmorphism and left-sidebar navigation
-- **[Google Generative AI SDK & REST API](https://ai.google.dev/)** - Gemini 2.5 Flash & Gemini 2.5 Pro multimodal speech models
-- **[OpenAI Whisper & CTranslate2](https://github.com/SYSTRAN/faster-whisper)** - High-speed local offline speech recognition with int8 CPU acceleration
-- **[Ollama](https://ollama.com)** - Local GPU/CPU offline language model brain with Gemma 2B
-- **[SoundDevice & SciPy](https://pypi.org/project/sounddevice/)** - Low-latency audio streaming, polyphase resampling & 80 Hz high-pass filter
-- **[Pynput & PyWin32](https://pypi.org/project/pynput/)** - Win32 kernel-level `RegisterHotKey` global hooks and simulated keystroke typing
-- **[.NET Framework & C#](https://learn.microsoft.com/en-us/dotnet/csharp/)** - Native Windows zero-delay launcher (`Gemini_Flow.exe`) and setup wizard
+- **[PyQt6](https://pypi.org/project/PyQt6/)** — Desktop UI framework powering the Obsidian/Alabaster Control Center, SVG icon renderer, `Ctrl+K` Command Palette, and Liquid Glass Floating HUD
+- **[Groq Cloud API](https://console.groq.com/)** — Sub-250ms `whisper-large-v3-turbo` LPU speech transcription with `verbose_json` segment telemetry
+- **[Google Gemini REST API](https://ai.google.dev/)** — `gemini-2.5-flash` & `gemini-3.5-flash-lite` multimodal audio/vision inference and structured text polish
+- **[Faster-Whisper & CTranslate2](https://github.com/SYSTRAN/faster-whisper)** — High-speed local INT8 CPU/GPU offline speech recognition (`small.en`, `base.en`, `tiny.en`)
+- **[Moonshine Voice & ONNX Runtime](https://github.com/usefulsensors/moonshine)** — Ultra-low-compute on-device edge speech recognition
+- **[Ollama](https://ollama.com/)** — Local offline LLM text polish (`qwen3:1.7b` with `think: false`, `gemma:2b`)
+- **[SoundDevice, SoundFile & SciPy](https://pypi.org/project/sounddevice/)** — Low-latency WASAPI/PortAudio streaming, polyphase resampling, and 85 Hz Butterworth acoustic DSP
+- **[Sherpa-ONNX](https://github.com/k2-fsa/sherpa-onnx)** — Optional GTCRN neural speech enhancement ONNX denoiser
+- **[Pynput, PyWin32 & Pillow](https://pypi.org/project/pywin32/)** — Win32 kernel `RegisterHotKey`, `CF_HTML` clipboard formatting, DPAPI secret storage, and active-window Vision capture
+- **[.NET Framework / C#](https://learn.microsoft.com/en-us/dotnet/csharp/)** — Native Windows host (`Launcher.cs`, `SingleFileHost.cs`) and Setup Wizard (`Gemini_Flow_Setup.cs`)
 
 ---
 
 ## 🧪 Verification & Testing
 
-Gemini Flow includes an exhaustive automated verification test suite spanning **27 test suites** and **1,600 synthetic command cases**:
+Gemini Flow includes **111 automated test modules** across `tests/` covering audio frontends, chunking, fast-fail routing, phonetic fidelity gates, Quick Text token shielding, Auto-Learner, Luxury UI components, and WER benchmarks.
 
 ```powershell
-# Execute the complete automated verification harness:
+# 1. Verify syntax compilation across the entire codebase (CI check):
+python -m compileall -q app/ tests/
+
+# 2. Run UI luxury theme, Command Palette, and speech pipeline verification suites:
+python -m unittest tests/test_ui_ux_luxury_verification.py tests/test_command_palette_navigation.py tests/test_steps1_to_4_precision_pipeline.py -v
+
+# 3. Run unit suites under tests/unit/:
+python -m unittest discover -s tests/unit -p "test_*.py" -v
+
+# 4. Run full end-to-end verification harness:
 python tests/run_all.py
 ```
 
-### Verification Test Suite Results:
-```
---- Running Suite 1: Zero-Truncation Tests (G1) ---
-[PASSED] Zero Truncation :: Audio Duration: 6.2s   | Model: offline-whisper (11.16s)
-[PASSED] Zero Truncation :: Audio Duration: 30.3s  | Model: offline-whisper (21.84s)
-[PASSED] Zero Truncation :: Audio Duration: 57.9s  | Model: offline-whisper (40.79s)
-[PASSED] Zero Truncation :: Audio Duration: 105.1s | Model: offline-whisper (70.72s)
-
---- Running Suite 2: High-Fidelity & WER Tests (G2) ---
-[PASSED] High Fidelity & WER :: Fidelity Verification: clip_30s (29.19s)
-[PASSED] High Fidelity & WER :: Fidelity Verification: clip_60s (52.58s)
-[PASSED] High Fidelity & WER :: Fidelity Verification: clip_numbers_code (5.11s)
-
---- Running Suite 3: Zero-Hallucination Tests (G3) ---
-[PASSED] Zero Hallucination :: Input: Silence 10S (0.00s)
-[PASSED] Zero Hallucination :: Input: Noise 10S (0.07s)
-
---- Running Suite 4: All 16 Profile Commands Tests (G4) ---
-[PASSED] Profile Voice Commands :: #1 Professionalize ('make this professional')
-[PASSED] Profile Voice Commands :: #2 Make Casual ('make this casual')
-[PASSED] Profile Voice Commands :: #3 Create AI Prompt ('turn this into a prompt')
-[PASSED] Profile Voice Commands :: #4 Summarize / TLDR ('summarize this')
-[PASSED] Profile Voice Commands :: #5 Fix Grammar ('fix grammar')
-[PASSED] Profile Voice Commands :: #6 Shorten / Concise ('make this shorter')
-[PASSED] Profile Voice Commands :: #7 Expand / Elaborate ('expand on this')
-[PASSED] Profile Voice Commands :: #8 Explain Simply ('explain this')
-[PASSED] Profile Voice Commands :: #9 Translate ('translate this to')
-[PASSED] Profile Voice Commands :: #10 Create Email ('create an email')
-[PASSED] Profile Voice Commands :: #11 Create GitHub Issue ('create a github issue')
-[PASSED] Profile Voice Commands :: #12 Create GitHub PR Description ('create a github pr')
-[PASSED] Profile Voice Commands :: #13 Create Task List ('create a task list')
-[PASSED] Profile Voice Commands :: #14 Generate Code ('generate code')
-[PASSED] Profile Voice Commands :: #15 Format as Table ('format into a table')
-[PASSED] Profile Voice Commands :: #16 Polish & Rewrite ('rewrite this')
-
---- Running Suite 5: Debounce & Rapid Toggle Stress Tests ---
-[PASSED] Debounce & Stability :: Rapid 10x Hotkey Toggles in 1s (5.92s)
-
---- Running Suite 6: DSP No-Regression WER Test ---
-[PASSED] DSP No-Regression :: Raw Capture vs 80Hz High-Pass Filter (43.79s)
-
-TOTAL: 27/27 SUITES PASSED (100% SUCCESS)
-```
+*Note: All UI screenshots in `docs/screenshots/` are generated reproducibly with `python scripts/capture_live_showcase.py` inside an isolated temporary `%APPDATA%` directory with zero user data or live API keys.*
 
 ---
 
@@ -701,11 +534,13 @@ TOTAL: 27/27 SUITES PASSED (100% SUCCESS)
 
 Contributions are welcome! Follow these steps to contribute:
 
-1. **Fork the Repository**: Click the "Fork" button on GitHub.
+1. **Fork the Repository**: Click the **Fork** button on GitHub.
 2. **Create a Feature Branch**: `git checkout -b feature/amazing-feature`
 3. **Commit Your Changes**: `git commit -m "feat: add amazing feature"`
 4. **Push to the Branch**: `git push origin feature/amazing-feature`
 5. **Open a Pull Request**: Submit your PR on GitHub for review.
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for local setup, verification commands, and security hygiene guidelines.
 
 ---
 
@@ -717,7 +552,7 @@ This project is licensed under the **MIT License** — see the [`LICENSE`](LICEN
 
 ## 💖 Thank You for Exploring Gemini Flow!
 
-Thank you for visiting and exploring the **Gemini Flow** repository! If you find this project helpful for your daily productivity and voice workflows, please consider giving it a ⭐ **Star** on GitHub.
+Thank you for visiting and exploring **Gemini Flow**! Great engineering turns complex acoustic DSP, multi-provider failover, and local neural inference into an effortless experience that disappears behind a single keystroke. If you find this project helpful for your daily coding or writing workflows, please consider giving it a ⭐ **Star** on GitHub!
 
 Feel free to connect or reach out:
 - 🌐 **LinkedIn:** [sriniwas-awasthi](https://www.linkedin.com/in/sriniwas-awasthi/)
@@ -725,5 +560,5 @@ Feel free to connect or reach out:
 - 📧 **Email:** [sriawasthi164@gmail.com](mailto:sriawasthi164@gmail.com)
 
 <div align="center">
-  <sub>Crafted with passion by <b>Sriniwas Awasthi</b> • Powered by Google Gemini AI & Faster-Whisper</sub>
+  <sub>Crafted with passion by <b>Sriniwas Awasthi</b> • Powered by Google Gemini AI, Groq LPU &amp; Faster-Whisper</sub>
 </div>

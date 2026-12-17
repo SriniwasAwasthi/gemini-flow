@@ -1,5 +1,9 @@
-# Gemini Flow - PowerShell Quick Restart Script
-$currentDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+﻿# Gemini Flow - PowerShell Quick Restart Script
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$currentDir = Split-Path -Parent $scriptDir
+if (-not (Test-Path (Join-Path $currentDir "main_standalone.py"))) {
+    $currentDir = $scriptDir
+}
 Set-Location $currentDir
 
 Write-Host "================================================================" -ForegroundColor Cyan
@@ -25,8 +29,18 @@ if (Test-Path $pidFile) {
 
 # 3. Launch fresh instance
 Write-Host "[*] Starting fresh Gemini Flow background instance..." -ForegroundColor Yellow
-$pythonw = "E:\PYTHON\pythonw.exe"
-if (-not (Test-Path $pythonw)) {
+$pythonw = $null
+foreach ($cand in @(
+    (Join-Path $currentDir "runtime\pythonw.exe"),
+    (Join-Path $currentDir ".venv\Scripts\pythonw.exe"),
+    (Join-Path $currentDir "venv\Scripts\pythonw.exe")
+)) {
+    if (Test-Path $cand) {
+        $pythonw = $cand
+        break
+    }
+}
+if (-not $pythonw) {
     $pythonw = "pythonw.exe"
 }
 

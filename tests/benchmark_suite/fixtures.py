@@ -1,7 +1,7 @@
 """
 Deterministic 16 kHz Mono PCM16 Audio Fixture Generator & Manifest Builder for M1.
 Outputs fixtures + exact .txt ground truth + manifest.json (with SHA-256 hashes)
-to C:\\Users\\sriaw\\.gemini\\antigravity\\brain\\3fb0dd2b-f5ed-43b1-9ab4-8b11aab8ee00\\scratch\\m1_artifacts\\fixtures\\
+to reports/m1_artifacts/fixtures/ by default.
 
 Uses offline SAPI.SpVoice + SAPI.SpFileStream (without GetVoices()) + scipy.signal.resample_poly
 and stdlib wave + numpy (no soundfile dependency required to read or write).

@@ -17,8 +17,6 @@ if exist ".\runtime\python.exe" (
     set "PYTHON_EXE=.\.venv\Scripts\python.exe"
 ) else if exist ".\venv\Scripts\python.exe" (
     set "PYTHON_EXE=.\venv\Scripts\python.exe"
-) else if exist "E:\PYTHON\python.exe" (
-    set "PYTHON_EXE=E:\PYTHON\python.exe"
 )
 
 if "%PYTHON_EXE%"=="" (

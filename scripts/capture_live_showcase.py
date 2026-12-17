@@ -1,17 +1,26 @@
 """
 Gemini Flow - Production Live UI Showcase Capture
-Captures high-resolution, pixel-perfect screenshots of the current running application UI:
-- Luxury Left Navigation Sidebar (10 tabs)
-- Executive Brand Header & Hero Banners
-- Hardware Mic Card with live VU meter
-- Profiles tab with 16 Voice Command categories
-- Floating HUD with audio waveforms
+Captures high-resolution, pixel-perfect screenshots of the current running application UI
+using an isolated temporary configuration (zero personal data, zero real API keys):
+- Compact Liquid Glass Floating HUD (36x36 idle / 156x40 active)
+- Obsidian Luxury Top Bar + Ctrl+K Command Palette
+- Grouped Left Navigation Sidebar (WORKSPACE / INTELLIGENCE / CAPTURE)
+- All 9 Settings Control Center tabs + Audio Device Segmented VU Meter
 """
 import sys
 import os
 import time
+import shutil
+import tempfile
 import datetime
 from pathlib import Path
+
+# 1. Strictly isolate environment BEFORE importing app.config so real %APPDATA% & keys are never read
+_TEMP_APPDATA = Path(tempfile.mkdtemp(prefix="gf_showcase_"))
+os.environ["APPDATA"] = str(_TEMP_APPDATA)
+os.environ["LOCALAPPDATA"] = str(_TEMP_APPDATA)
+for _env_k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GROQ_API_KEY", "DEEPGRAM_API_KEY"):
+    os.environ.pop(_env_k, None)
 
 # Add project root to sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -20,12 +29,12 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 from PyQt6.QtWidgets import QApplication, QLineEdit
-from PyQt6.QtCore import Qt, QSize
-from PyQt6.QtGui import QPixmap, QPainter, QColor
+from PyQt6.QtCore import Qt
 
 from app.config import ConfigManager
 from app.ui.settings_dialog import SettingsDialog
 from app.ui.floating_hud import FloatingHUD
+from app.ui.luxury_theme import CommandPaletteDialog
 
 # Sample technical history records (Zero personal data, pure production showcase)
 SHOWCASE_HISTORY = [
@@ -38,10 +47,10 @@ SHOWCASE_HISTORY = [
         "prompt": "",
         "duration": 4.12,
         "mode": "clean_dictation",
-        "model": "gemini-2.5-flash",
+        "model": "groq-whisper-turbo",
         "app_name": "Visual Studio Code",
         "title": "Zero-Truncation Pipeline Refactor",
-        "api_key_tag": "GoogleAIStudio",
+        "api_key_tag": "GroqLPU",
         "is_pinned": True,
         "is_favorite": True
     },
@@ -49,8 +58,8 @@ SHOWCASE_HISTORY = [
         "id": "rec-002",
         "timestamp": (datetime.datetime.now() - datetime.timedelta(minutes=45)).isoformat(),
         "time_str": (datetime.datetime.now() - datetime.timedelta(minutes=45)).strftime("%Y-%m-%d %I:%M:%S %p"),
-        "text": "System Architecture: implemented seamless fallback between cloud Gemini 2.5 Flash and local on-device Faster-Whisper int8 engine.",
-        "raw_text": "system architecture implemented seamless fallback between cloud gemini 2.5 flash and local on device faster whisper int8 engine",
+        "text": "System Architecture: implemented seamless fallback between cloud Gemini 2.5 Flash, Groq LPU, and local on-device Faster-Whisper int8 engine.",
+        "raw_text": "system architecture implemented seamless fallback between cloud gemini 2.5 flash groq lpu and local on device faster whisper int8 engine",
         "prompt": "",
         "duration": 3.85,
         "mode": "clean_dictation",
@@ -95,111 +104,152 @@ SHOWCASE_HISTORY = [
     }
 ]
 
+
 def capture_all():
-    app = QApplication.instance() or QApplication(sys.argv)
-    
-    cfg = ConfigManager()
-    cfg.get_history = lambda: SHOWCASE_HISTORY
-
-    out_dir = PROJECT_ROOT / "docs" / "screenshots"
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    # 1. Capture Settings Dialog (Dark Mode)
-    dlg = SettingsDialog(cfg, None)
-    dlg.resize(1600, 950)
-    dlg.theme_mode = "dark"
-    dlg._apply_theme()
-
-    # Mask credentials securely
-    if hasattr(dlg, "api_key_input") and dlg.api_key_input:
-        dlg.api_key_input.setEchoMode(QLineEdit.EchoMode.Password)
-        dlg.api_key_input.setText("AIzaSy_MOCK_INVALID_KEY_DEMO_TEST_999")
-
-    if hasattr(dlg, "api_status_label") and dlg.api_status_label:
-        dlg.api_status_label.setText("✅ Connection verified! Gemini API is active (gemini-2.5-flash, latency: 1.12s) — Key secured in Windows DPAPI")
-        dlg.api_status_label.setStyleSheet("color: #10B981; font-weight: 600; border: none; font-size: 12px;")
-
-    if hasattr(dlg, "mic_level_bar") and dlg.mic_level_bar:
-        dlg.mic_level_bar.setValue(55)
-
-    dlg.show()
-    for _ in range(15):
-        app.processEvents()
-        time.sleep(0.02)
-
-    # Map tab index to target filename
-    tab_mapping = {
-        0: "01-main-dashboard.png",
-        1: "03-hotkeys-mode.png",
-        2: "04-cost-productivity.png",
-        3: "05-vocabulary-engine.png",
-        4: "06-custom-dictionary.png",
-        5: "07-quick-text.png",
-        6: "08-history.png",
-        7: "09-profiles-commands.png",
-        8: "10-ai-dictation.png",
-        9: "02-audio-device.png"
-    }
-
-    for idx, filename in tab_mapping.items():
-        # Switch tab and activate sidebar button
-        dlg.tabs.setCurrentIndex(idx)
-        if hasattr(dlg, "nav_buttons") and idx < len(dlg.nav_buttons):
-            for b in dlg.nav_buttons:
-                b.set_active(False)
-            dlg.nav_buttons[idx].set_active(True)
-
-        if idx == 6 and hasattr(dlg, "_refresh_history"):
-            dlg._refresh_history()
-
-        for _ in range(12):
-            app.processEvents()
-            time.sleep(0.02)
-
-        save_p = out_dir / filename
-        pix = dlg.grab()
-        pix.save(str(save_p), "PNG")
-        print(f"Captured Tab {idx} -> {save_p.name} [{pix.width()}x{pix.height()}]")
-
-    dlg.close()
-
-    # 2. Capture Floating HUD (00-floating-hud.png)
     try:
-        hud = FloatingHUD(cfg)
-        hud.show_state(FloatingHUD.STATE_LISTENING)
-        hud.update_volume(0.75)
-        hud.show()
+        app = QApplication.instance() or QApplication(sys.argv)
+
+        cfg = ConfigManager()
+        cfg.get_history = lambda: SHOWCASE_HISTORY
+
+        out_dir = PROJECT_ROOT / "docs" / "screenshots"
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. Capture Settings Dialog (Obsidian Dark Mode)
+        dlg = SettingsDialog(cfg, None)
+        dlg.resize(1520, 920)
+        dlg.theme_mode = "dark"
+        dlg._apply_theme()
+
+        # Mask credentials securely with mock values
+        if hasattr(dlg, "api_key_input") and dlg.api_key_input:
+            dlg.api_key_input.setEchoMode(QLineEdit.EchoMode.Password)
+            dlg.api_key_input.setText("AIzaSy_SHOWCASE_DEMO_MASKED_KEY_0000")
+        if hasattr(dlg, "api_status_label") and dlg.api_status_label:
+            dlg.api_status_label.setText(
+                "Connection verified! Gemini API is active (gemini-2.5-flash, latency: 0.92s) — Key secured in Windows DPAPI"
+            )
+            dlg.api_status_label.setStyleSheet("color: #10B981; font-weight: 600; border: none; font-size: 12px;")
+
+        if hasattr(dlg, "groq_key_input") and dlg.groq_key_input:
+            dlg.groq_key_input.setEchoMode(QLineEdit.EchoMode.Password)
+            dlg.groq_key_input.setText("gsk_SHOWCASE_DEMO_MASKED_KEY_0000000")
+        if hasattr(dlg, "groq_status_label") and dlg.groq_status_label:
+            dlg.groq_status_label.setText(
+                "Groq LPU verified! whisper-large-v3-turbo active (< 250ms) — Key secured in Windows DPAPI"
+            )
+            dlg.groq_status_label.setStyleSheet("color: #10B981; font-weight: 600; border: none; font-size: 12px;")
+
+        if hasattr(dlg, "mic_level_bar") and dlg.mic_level_bar:
+            dlg.mic_level_bar.setValue(68)
+        if hasattr(dlg, "mic_level_label") and dlg.mic_level_label:
+            dlg.mic_level_label.setText("68%")
+            dlg.mic_level_label.setStyleSheet(
+                "color: #10B981; font-size: 12px; font-weight: 700; min-width: 42px; "
+                "font-family: 'Century', 'Times New Roman', serif; border: none; background: transparent;"
+            )
+
+        dlg.show()
         for _ in range(15):
             app.processEvents()
             time.sleep(0.02)
-        hud_pix = hud.grab()
-        hud_save_p = out_dir / "00-floating-hud.png"
-        hud_pix.save(str(hud_save_p), "PNG")
-        hud.close()
 
-        # Composite onto high-resolution dark desktop showcase canvas (800x260)
+        # Map all 9 active tab indices (0..8) to showcase filenames
+        tab_mapping = {
+            0: "01-main-dashboard.png",
+            8: "02-audio-device.png",
+            1: "03-hotkeys-mode.png",
+            2: "04-cost-productivity.png",
+            3: "05-vocabulary-engine.png",
+            4: "06-custom-dictionary.png",
+            5: "07-quick-text.png",
+            6: "08-history.png",
+            7: "09-ai-dictation.png",
+        }
+
+        for idx, filename in tab_mapping.items():
+            dlg.tabs.setCurrentIndex(idx)
+            if hasattr(dlg, "nav_buttons") and idx < len(dlg.nav_buttons):
+                for b in dlg.nav_buttons:
+                    b.set_active(False)
+                dlg.nav_buttons[idx].set_active(True)
+
+            if idx == 6 and hasattr(dlg, "_refresh_history"):
+                dlg._refresh_history()
+
+            for _ in range(12):
+                app.processEvents()
+                time.sleep(0.02)
+
+            save_p = out_dir / filename
+            pix = dlg.grab()
+            pix.save(str(save_p), "PNG")
+            print(f"Captured Tab {idx} -> {save_p.name} [{pix.width()}x{pix.height()}]")
+
+        # 2. Capture Ctrl+K Command Palette overlay (10-command-palette.png)
         try:
-            from PIL import Image, ImageDraw
-            raw_hud = Image.open(str(hud_save_p))
-            canvas_w, canvas_h = 800, 260
-            canvas = Image.new("RGB", (canvas_w, canvas_h), (11, 15, 25))
-            draw = ImageDraw.Draw(canvas)
-            draw.rectangle([(0, 0), (canvas_w - 1, canvas_h - 1)], outline=(30, 41, 59), width=1)
-            glow_w, glow_h = raw_hud.width + 40, raw_hud.height + 40
-            glow_x = (canvas_w - glow_w) // 2
-            glow_y = (canvas_h - glow_h) // 2
-            draw.rounded_rectangle([(glow_x, glow_y), (glow_x + glow_w, glow_y + glow_h)], radius=24, fill=(24, 33, 56))
-            hud_x = (canvas_w - raw_hud.width) // 2
-            hud_y = (canvas_h - raw_hud.height) // 2
-            canvas.paste(raw_hud, (hud_x, hud_y), raw_hud if raw_hud.mode == "RGBA" else None)
-            canvas.save(str(hud_save_p), "PNG")
-            print(f"Captured Floating HUD -> {hud_save_p.name} [{canvas_w}x{canvas_h}] (Showcase Canvas)")
+            items = [
+                ("API General & Failover Routing", "Switch to tab: API credentials, Groq LPU, Faster-Whisper", lambda: None),
+                ("Audio Device & Acoustic DSP", "Switch to tab: Segmented VU meter, 85 Hz fan filter, 101+ languages", lambda: None),
+                ("AI Dictation & Vision-Guided Voice", "Switch to tab: Auto cleanup, writing style, password guard", lambda: None),
+                ("Hotkeys Mode & Push-to-Talk", "Switch to tab: Ctrl+Space toggle, Alt+P prompt, Alt+T transform", lambda: None),
+                ("Vocabulary Engine & Phonetic Dictionary", "Switch to tab: Technical jargon & sound-alike normalization", lambda: None),
+                ("Quick Text Voice Macros", "Switch to tab: Expand spoken triggers into reusable snippets", lambda: None),
+            ]
+            pal = CommandPaletteDialog(items, is_light=False, parent=dlg)
+            pal.show()
+            for _ in range(10):
+                app.processEvents()
+                time.sleep(0.02)
+            pal_pix = pal.grab()
+            pal_save = out_dir / "10-command-palette.png"
+            pal_pix.save(str(pal_save), "PNG")
+            pal.close()
+            print(f"Captured Command Palette -> {pal_save.name} [{pal_pix.width()}x{pal_pix.height()}]")
         except Exception as e:
-            print(f"Captured Floating HUD -> {hud_save_p.name} [{hud_pix.width()}x{hud_pix.height()}] (Fallback)")
-    except Exception as e:
-        print(f"HUD capture notice: {e}")
+            print(f"Command palette capture notice: {e}")
 
-    print("All live UI screenshots successfully captured into docs/screenshots/!")
+        dlg.close()
+
+        # 3. Capture Floating HUD (00-floating-hud.png)
+        try:
+            hud = FloatingHUD(cfg)
+            hud.show_state(FloatingHUD.STATE_LISTENING)
+            hud.update_volume(0.75)
+            hud.show()
+            for _ in range(15):
+                app.processEvents()
+                time.sleep(0.02)
+            hud_pix = hud.grab()
+            hud_save_p = out_dir / "00-floating-hud.png"
+            hud_pix.save(str(hud_save_p), "PNG")
+            hud.close()
+
+            try:
+                from PIL import Image, ImageDraw
+                raw_hud = Image.open(str(hud_save_p))
+                canvas_w, canvas_h = 800, 260
+                canvas = Image.new("RGB", (canvas_w, canvas_h), (11, 15, 25))
+                draw = ImageDraw.Draw(canvas)
+                draw.rectangle([(0, 0), (canvas_w - 1, canvas_h - 1)], outline=(30, 41, 59), width=1)
+                glow_w, glow_h = raw_hud.width + 40, raw_hud.height + 40
+                glow_x = (canvas_w - glow_w) // 2
+                glow_y = (canvas_h - glow_h) // 2
+                draw.rounded_rectangle([(glow_x, glow_y), (glow_x + glow_w, glow_y + glow_h)], radius=24, fill=(24, 33, 56))
+                hud_x = (canvas_w - raw_hud.width) // 2
+                hud_y = (canvas_h - raw_hud.height) // 2
+                canvas.paste(raw_hud, (hud_x, hud_y), raw_hud if raw_hud.mode == "RGBA" else None)
+                canvas.save(str(hud_save_p), "PNG")
+                print(f"Captured Floating HUD -> {hud_save_p.name} [{canvas_w}x{canvas_h}] (Showcase Canvas)")
+            except Exception:
+                print(f"Captured Floating HUD -> {hud_save_p.name} [{hud_pix.width()}x{hud_pix.height()}] (Fallback)")
+        except Exception as e:
+            print(f"HUD capture notice: {e}")
+
+        print("All live UI screenshots successfully captured into docs/screenshots/!")
+    finally:
+        shutil.rmtree(_TEMP_APPDATA, ignore_errors=True)
+
 
 if __name__ == "__main__":
     capture_all()
