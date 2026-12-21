@@ -2586,6 +2586,114 @@ def format_history_preview(text: str, max_chars: int = 240, max_lines: int = 3) 
     return combined
 
 
+class NavigableTableWidget(QTableWidget):
+    """
+    Keyboard-friendly QTableWidget whose Up/Down/Home/End/PageUp/PageDown keys
+    traverse strictly across visible rows in display order, keep row selection
+    synchronized, and scroll minimally within its viewport.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+
+    def visible_rows(self) -> List[int]:
+        """Returns row indices that are currently visible (not hidden by filters)."""
+        return [r for r in range(self.rowCount()) if not self.isRowHidden(r)]
+
+    def select_visible_row(self, target_row: int) -> None:
+        """Synchronizes current cell, full-row selection, and viewport visibility."""
+        if target_row < 0 or target_row >= self.rowCount():
+            return
+        self.setCurrentCell(target_row, 0)
+        self.selectRow(target_row)
+        idx = self.model().index(target_row, 0)
+        if idx.isValid():
+            self.scrollTo(idx, QAbstractItemView.ScrollHint.EnsureVisible)
+
+    def ensure_visible_selection(self) -> None:
+        """Selects the first visible row when current row is unset or filtered out."""
+        visible = self.visible_rows()
+        if not visible:
+            self.clearSelection()
+            self.setCurrentCell(-1, -1)
+            return
+        curr = self.currentRow()
+        if curr not in visible:
+            self.select_visible_row(visible[0])
+
+    def _navigate_rows(self, step: int) -> bool:
+        visible = self.visible_rows()
+        if not visible:
+            return True
+        curr = self.currentRow()
+        if curr in visible:
+            pos = visible.index(curr)
+            target = visible[max(0, min(len(visible) - 1, pos + step))]
+        else:
+            target = visible[0] if step >= 0 else visible[-1]
+        self.select_visible_row(target)
+        return True
+
+    def mousePressEvent(self, event):
+        super().mousePressEvent(event)
+        if not self.hasFocus():
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
+
+    def keyPressEvent(self, event):
+        if QApplication.activePopupWidget() is not None:
+            event.ignore()
+            return
+        if self.state() == QAbstractItemView.State.EditingState:
+            super().keyPressEvent(event)
+            return
+        key = event.key()
+        if event.modifiers() & (
+            Qt.KeyboardModifier.ControlModifier
+            | Qt.KeyboardModifier.AltModifier
+            | Qt.KeyboardModifier.MetaModifier
+        ):
+            if key in (
+                Qt.Key.Key_Down,
+                Qt.Key.Key_Up,
+                Qt.Key.Key_Home,
+                Qt.Key.Key_End,
+                Qt.Key.Key_PageDown,
+                Qt.Key.Key_PageUp,
+            ):
+                event.ignore()
+                return
+            super().keyPressEvent(event)
+            return
+        nav_steps = {
+            Qt.Key.Key_Down: 1,
+            Qt.Key.Key_Up: -1,
+            Qt.Key.Key_PageDown: 5,
+            Qt.Key.Key_PageUp: -5,
+        }
+        if key in nav_steps:
+            self._navigate_rows(nav_steps[key])
+            event.accept()
+            return
+        if key == Qt.Key.Key_Home:
+            visible = self.visible_rows()
+            if visible:
+                self.select_visible_row(visible[0])
+            event.accept()
+            return
+        if key == Qt.Key.Key_End:
+            visible = self.visible_rows()
+            if visible:
+                self.select_visible_row(visible[-1])
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class HistoryTreeWidget(QTreeWidget):
     """
     Accessible QTreeWidget for dictation history that navigates strictly across
@@ -3000,6 +3108,7 @@ class SidebarNavButton(QPushButton):
         self.icon_key = icon_key
         self.index = index
         self.setFixedHeight(34)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFont(QFont("Century", 10, QFont.Weight.Medium))
         self.setIconSize(QSize(15, 15))
@@ -3369,15 +3478,37 @@ class SettingsDialog(QDialog):
                 self._populate_languages_table()
             if "audio" not in tab_txt and (getattr(self, "_mic_test_active", False) or getattr(self, "_mic_test_starting", False) or getattr(self, "test_recorder", None) is not None):
                 self._stop_mic_test()
-            if (
-                "history" in tab_txt
-                and hasattr(self, "history_tree")
-                and self.history_tree is not None
-                and QApplication.activePopupWidget() is None
-            ):
+            if QApplication.activePopupWidget() is None:
                 fw = QApplication.focusWidget()
-                if fw is None or fw not in (getattr(self, "history_search", None), getattr(self, "history_detail_text", None), getattr(self, "history_raw_detail_text", None)):
-                    self.history_tree.setFocus(Qt.FocusReason.TabFocusReason)
+                tab_focus_targets = [
+                    (
+                        "vocabulary",
+                        getattr(self, "vocab_table", None),
+                        (getattr(self, "vocab_search", None), getattr(self, "vocab_test_input", None)),
+                    ),
+                    (
+                        "dictionary",
+                        getattr(self, "dict_table", None),
+                        (getattr(self, "dict_search", None), getattr(self, "dict_quick_test_input", None)),
+                    ),
+                    (
+                        "quick text",
+                        getattr(self, "snippet_table", None),
+                        (getattr(self, "snippet_search", None), getattr(self, "snippet_preview_text", None)),
+                    ),
+                    (
+                        "history",
+                        getattr(self, "history_tree", None),
+                        (getattr(self, "history_search", None), getattr(self, "history_detail_text", None), getattr(self, "history_raw_detail_text", None)),
+                    ),
+                ]
+                for keyword, list_widget, preserve_widgets in tab_focus_targets:
+                    if keyword in tab_txt and list_widget is not None:
+                        if isinstance(list_widget, NavigableTableWidget):
+                            list_widget.ensure_visible_selection()
+                        if fw is None or fw not in preserve_widgets:
+                            list_widget.setFocus(Qt.FocusReason.TabFocusReason)
+                        break
 
     def _open_command_palette(self):
         entries = [
@@ -4891,7 +5022,7 @@ class SettingsDialog(QDialog):
         layout.addLayout(top_box)
 
         # Borderless Modern Vocab Table (Alias chips, Category pills, Active ToggleSwitch)
-        self.vocab_table = QTableWidget(self)
+        self.vocab_table = NavigableTableWidget(self)
         self.vocab_table.setColumnCount(4)
         self.vocab_table.setHorizontalHeaderLabels(["CANONICAL TERM", "SPOKEN ALIASES / VARIANTS", "CATEGORY", "ACTIVE"])
         vh = self.vocab_table.horizontalHeader()
@@ -4905,12 +5036,9 @@ class SettingsDialog(QDialog):
         self.vocab_table.verticalHeader().setVisible(False)
         self.vocab_table.setShowGrid(False)
         self.vocab_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.vocab_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.vocab_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.vocab_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.vocab_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.vocab_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.vocab_table.customContextMenuRequested.connect(self._show_vocab_context_menu)
+        self.vocab_table.cellClicked.connect(lambda _r, _c: self.vocab_table.setFocus(Qt.FocusReason.MouseFocusReason))
         self.vocab_table.doubleClicked.connect(self._on_edit_vocab)
         layout.addWidget(self.vocab_table, 1)
 
@@ -5047,6 +5175,7 @@ class SettingsDialog(QDialog):
 
                 sw = ToggleSwitch("", act_host)
                 sw.set_theme(is_light)
+                sw.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 sw.setFixedWidth(44)
                 sw.setChecked(bool(e.enabled))
                 sw.toggled.connect(lambda checked, canon=e.canonical_term: self._on_vocab_row_toggled(canon, checked))
@@ -5054,6 +5183,7 @@ class SettingsDialog(QDialog):
 
                 btn_ed = QPushButton(act_host)
                 btn_ed.setObjectName("vocabInlineEditBtn")
+                btn_ed.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 btn_ed.setIcon(svg_icon("edit", "#475569" if is_light else "#94A3B8", 12))
                 btn_ed.setFixedSize(28, 28)
                 btn_ed.setStyleSheet(
@@ -5070,6 +5200,7 @@ class SettingsDialog(QDialog):
 
                 btn_rm = QPushButton(act_host)
                 btn_rm.setObjectName("vocabInlineRemoveBtn")
+                btn_rm.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 btn_rm.setIcon(svg_icon("trash", "#B91C1C" if is_light else "#FCA5A5", 12))
                 btn_rm.setFixedSize(28, 28)
                 btn_rm.setStyleSheet(
@@ -5086,6 +5217,10 @@ class SettingsDialog(QDialog):
                 act_lay.addStretch()
 
                 self.vocab_table.setCellWidget(row, 3, act_host)
+            if isinstance(self.vocab_table, NavigableTableWidget):
+                self.vocab_table.ensure_visible_selection()
+            elif self.vocab_table.rowCount() > 0:
+                self.vocab_table.setCurrentCell(0, 0)
         except Exception as ex:
             logger.error(f"Error refreshing vocab table: {ex}")
 
@@ -5138,6 +5273,8 @@ class SettingsDialog(QDialog):
             else:
                 cat_match = cat_filter in cat
             self.vocab_table.setRowHidden(r, not (q_match and cat_match))
+        if isinstance(self.vocab_table, NavigableTableWidget):
+            self.vocab_table.ensure_visible_selection()
 
     def _on_add_vocab(self):
         cat_filter = getattr(self, "_vocab_category_filter", "All")
@@ -5667,7 +5804,7 @@ class SettingsDialog(QDialog):
         layout.addLayout(top_box)
 
         # Borderless Phonetic Rule Mapper Table (Spoken -> Target Pill + Inline Edit/Remove)
-        self.dict_table = QTableWidget(self)
+        self.dict_table = NavigableTableWidget(self)
         self.dict_table.setColumnCount(4)
         self.dict_table.setHorizontalHeaderLabels(["SPOKEN / HEARD PHRASE", "", "TARGET REPLACEMENT SPELLING", "ACTIONS"])
         dh = self.dict_table.horizontalHeader()
@@ -5683,12 +5820,9 @@ class SettingsDialog(QDialog):
         self.dict_table.setShowGrid(False)
         self.dict_table.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.dict_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.dict_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.dict_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.dict_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.dict_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.dict_table.itemSelectionChanged.connect(self._on_dict_row_selected)
         self.dict_table.itemClicked.connect(self._on_dict_row_selected)
+        self.dict_table.cellClicked.connect(lambda _r, _c: self.dict_table.setFocus(Qt.FocusReason.MouseFocusReason))
         self.dict_table.itemDoubleClicked.connect(self._edit_dict_entry)
         layout.addWidget(self.dict_table, 1)
 
@@ -5770,7 +5904,7 @@ class SettingsDialog(QDialog):
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         splitter.setHandleWidth(6)
 
-        self.snippet_table = QTableWidget(self)
+        self.snippet_table = NavigableTableWidget(self)
         self.snippet_table.setColumnCount(2)
         self.snippet_table.setHorizontalHeaderLabels(["VOICE TRIGGER PHRASE", "PREVIEW"])
         sh = self.snippet_table.horizontalHeader()
@@ -5784,11 +5918,8 @@ class SettingsDialog(QDialog):
         self.snippet_table.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.snippet_table.setWordWrap(False)
         self.snippet_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.snippet_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.snippet_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.snippet_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.snippet_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.snippet_table.itemSelectionChanged.connect(self._on_snippet_selected)
+        self.snippet_table.cellClicked.connect(lambda _r, _c: self.snippet_table.setFocus(Qt.FocusReason.MouseFocusReason))
         self.snippet_table.doubleClicked.connect(self._edit_snippet_entry)
         splitter.addWidget(self.snippet_table)
 
@@ -7811,6 +7942,7 @@ class SettingsDialog(QDialog):
 
             btn_ed = QPushButton("Edit", act_host)
             btn_ed.setObjectName("inlineEditBtn")
+            btn_ed.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn_ed.setFixedSize(56, 28)
             btn_ed.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_ed.clicked.connect(lambda _=False, idx=row: self._edit_dict_entry_at(idx))
@@ -7818,6 +7950,7 @@ class SettingsDialog(QDialog):
 
             btn_rm = QPushButton("Remove", act_host)
             btn_rm.setObjectName("inlineRemoveBtn")
+            btn_rm.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn_rm.setFixedSize(78, 28)
             btn_rm.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_rm.clicked.connect(lambda _=False, idx=row: self._delete_dict_entry_at(idx))
@@ -7866,6 +7999,9 @@ class SettingsDialog(QDialog):
             pill = getattr(self, "_dict_target_pills", {}).get(row)
             rep = pill.text().lower() if pill else ""
             self.dict_table.setRowHidden(row, query not in spoken and query not in rep)
+        if isinstance(self.dict_table, NavigableTableWidget):
+            self.dict_table.ensure_visible_selection()
+        self._on_dict_row_selected()
 
     def _add_dict_entry(self):
         dlg = DictEditDialog(parent=self)
@@ -8076,6 +8212,9 @@ class SettingsDialog(QDialog):
             trig_haystack = " ".join(str(t) for t in triggers).lower() if triggers else (trig_item.text() if trig_item else "").lower()
             content = (self.snippet_table.item(row, 1).text() if self.snippet_table.item(row, 1) else "").lower()
             self.snippet_table.setRowHidden(row, bool(query) and (query not in trig_haystack and query not in content))
+        if isinstance(self.snippet_table, NavigableTableWidget):
+            self.snippet_table.ensure_visible_selection()
+        self._on_snippet_selected()
 
     def _add_snippet_entry(self):
         dlg = SnippetEditDialog(parent=self)
@@ -9559,15 +9698,12 @@ class SettingsDialog(QDialog):
         # Allow GUI events to process so UI never freezes or shows white screen
         QApplication.processEvents()
 
-        # Refresh lightweight / changed views immediately; avoid redundant 950-row History or 200-row Language rebuilds
+        # Refresh lightweight / changed views immediately; avoid redundant History/Language/Table rebuilds
         self._refresh_saved_prompts()
         if getattr(self, "_deferred_history_loaded", False) and hist_purged:
             self._refresh_history()
         if getattr(self, "_deferred_cost_loaded", False):
             self._refresh_cost_stats()
-        self._refresh_dictionary()
-        self._refresh_snippets()
-        self._refresh_vocab_table()
         self._on_profile_combo_changed()
         self._on_vocab_test_changed(self.vocab_test_input.text())
         if hasattr(self, "_update_lang_status_badge") and getattr(self, "_deferred_langs_loaded", False):
