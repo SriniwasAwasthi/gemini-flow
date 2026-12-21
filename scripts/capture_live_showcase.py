@@ -207,6 +207,20 @@ def capture_all():
             pix.save(str(save_p), "PNG")
             print(f"Captured Tab {idx} -> {save_p.name} [{pix.width()}x{pix.height()}]")
 
+            if idx == 8:
+                scroll_w = dlg.tabs.widget(8)
+                if hasattr(scroll_w, "verticalScrollBar"):
+                    sb = scroll_w.verticalScrollBar()
+                    sb.setValue(sb.maximum())
+                    for _ in range(10):
+                        app.processEvents()
+                        time.sleep(0.02)
+                    lang_p = out_dir / "02b-audio-languages.png"
+                    lang_pix = dlg.grab()
+                    lang_pix.save(str(lang_p), "PNG")
+                    print(f"Captured Tab {idx} (Languages) -> {lang_p.name} [{lang_pix.width()}x{lang_pix.height()}]")
+                    sb.setValue(0)
+
         # 2. Capture Ctrl+K Command Palette overlay (10-command-palette.png)
         try:
             items = [

@@ -13,6 +13,7 @@
 [![Google Gemini](https://img.shields.io/badge/Google%20Gemini-2.5%20Flash%20%2F%203.5%20Lite-8E75B2?style=for-the-badge&logo=googlegemini&logoColor=white)](https://ai.google.dev/)
 [![Offline AI](https://img.shields.io/badge/Offline%20Speech-Faster--Whisper%20%26%20Moonshine-orange?style=for-the-badge&logo=openai&logoColor=white)](https://github.com/SYSTRAN/faster-whisper)
 [![Local Brain](https://img.shields.io/badge/Local%20Brain-Ollama%20Qwen%203%201.7B-10B981?style=for-the-badge&logo=ollama&logoColor=white)](https://ollama.com)
+[![Architecture diagram](https://gitdiagram.com/diagram-badge.svg)](https://gitdiagram.com/sriniwasawasthi/gemini-flow?utm_source=readme&utm_medium=badge)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 
 <br />
@@ -90,14 +91,7 @@ Built with an **Obsidian Dark & Alabaster Light Luxury UI** (`Ctrl+K` Command Pa
 
 ## 🖼️ Application Showcase & UI Tour
 
-Gemini Flow features a completely redesigned **Obsidian Dark & Alabaster Light Luxury UI** (`app/ui/luxury_theme.py`) with monochrome SVG icons, grouped navigation, a `Ctrl+K` Command Palette, and a Liquid Glass Floating HUD.
-
-### UI Modernization: Before vs. After Overview
-<div align="center">
-  <img src="new_UI_UX/before_after_comparison_1796918577905.jpg" alt="Gemini Flow Before and After UI Redesign" width="100%" />
-</div>
-
-> **Obsidian Luxury Design System**: Replaced dense, cluttered legacy forms with a cohesive Linear/Apple-inspired layout featuring crisp `1px` hairline borders, `Ctrl+K` global search, segmented time controls, and real-time status pills.
+Gemini Flow features a completely redesigned **Obsidian Dark & Alabaster Light Luxury UI** (`app/ui/luxury_theme.py`) with monochrome SVG icons, grouped navigation, a `Ctrl+K` Command Palette, keyboard-navigable lists (`NavigableTableWidget`), and a Liquid Glass Floating HUD.
 
 ---
 
@@ -127,10 +121,10 @@ Gemini Flow features a completely redesigned **Obsidian Dark & Alabaster Light L
 > **Smart Hardware Detection & Segmented LED VU Meter**: Automatically identifies wired/wireless headsets vs. built-in laptop arrays (`device_detector.py`), verifies live gain on a responsive segmented LED meter (`Test Microphone`), and toggles the **85 Hz Butterworth Fan/AC Rumble Filter**, **Dynamic RMS Noise Gate**, **Whisper Mode (+12 dB Soft Limiter)**, **Embedded Faster-Whisper Fallback**, and **101+ World Languages**.
 
 <div align="center">
-  <img src="new_UI_UX/ui_09_before_after_audio_device.png" alt="Audio Device Before and After Redesign" width="100%" />
+  <img src="docs/screenshots/02b-audio-languages.png?v=5" alt="Local Offline Speech Fallback and 101+ World Languages Selection" width="100%" />
 </div>
 
-> **Audio Device UX Upgrade**: Evolved from static rainbow progress bars and standard checkboxes into a hardware telemetry console with non-blocking device rescanning and tactile pill switches.
+> **Local Offline Fallback & Multilingual Selection**: Toggle embedded local **Faster-Whisper AI Fallback** for zero-internet reliability and filter/select from **101+ World Languages** across 7 global regions by name, native script, or ISO code.
 
 ---
 
@@ -212,13 +206,13 @@ Gemini Flow features a completely redesigned **Obsidian Dark & Alabaster Light L
 flowchart TD
     subgraph Audio_Capture ["1. Hardware Audio Capture and Acoustic DSP"]
         Mic["🎤 Auto-Detected Microphone (MMDevice / USB / BT / Array)"] --> Resample["🔄 Polyphase Resampler (16 kHz Mono Float32)"]
-        Resample --> WhisperGain{"Whisper Mode?"}
-        WhisperGain -->|"Yes"| SoftLimiter["🤫 Soft-Saturating tanh Limiter (+12 dB)"]
-        WhisperGain -->|"No"| HighPass["🌀 85 Hz Butterworth Fan & Hum Filter"]
-        SoftLimiter --> HighPass
-        HighPass --> Denoise{"Clean Mic SNR?"}
-        Denoise -->|"SNR High"| SileroVAD["⚡ Silero VAD (0.18 Threshold, 350ms Pad, 600s Cap)"]
-        Denoise -->|"Noisy Room"| NeuralDSP["🔇 GTCRN ONNX / Wiener + Dynamic RMS Gate"]
+        Resample --> HighPass["🌀 85 Hz Butterworth Fan and AC Hum Filter"]
+        HighPass --> WhisperGain{"Whisper Mode or Gate?"}
+        WhisperGain -->|"Whisper Mode"| SoftLimiter["🤫 Soft tanh Limiter (+10.5 dB Boost) and RMS Gate (-42 dB)"]
+        WhisperGain -->|"Normal Speech"| Denoise{"Clean Mic SNR >= 22 dB?"}
+        SoftLimiter --> Denoise
+        Denoise -->|"Yes (Studio Bypass)"| SileroVAD["⚡ Silero VAD (0.18 Threshold, 350ms Pad, 600s Cap)"]
+        Denoise -->|"No (Noisy Room)"| NeuralDSP["🔇 GTCRN ONNX or Spectral Wiener Denoiser"]
         NeuralDSP --> SileroVAD
     end
 
@@ -232,19 +226,21 @@ flowchart TD
         CloudASR -->|"HTTP 400/401/403 Fast-Fail"| LocalASR["💻 Faster-Whisper INT8 / Moonshine ONNX"]
         Router -->|"Offline / Local"| LocalASR
         CloudASR --> TelemetryGate["🛡️ Segment Telemetry & Prompt-Bias Echo Filter"]
-        TelemetryGate --> Reconciler["🧩 CumulativeContextReconciler"]
+        TelemetryGate --> Reconciler["🧩 CumulativeContextReconciler (Triggers Shielded)"]
         LocalASR --> Reconciler
     end
 
-    subgraph Intelligence_Gate ["3. Vocabulary Shielding, AI Polish Brain and Fidelity Gate"]
-        Reconciler --> QuickShield["⚡ Quick Text Sentinel Shielding & VocabEngine"]
-        GeminiMM --> QuickShield
-        QuickShield --> PolishEngine{"Local or Cloud Polish?"}
-        PolishEngine -->|"Online / Strict JSON"| CloudPolish["🧠 Gemini 3.5 Flash-Lite / Strict Verbatim Parser"]
-        PolishEngine -->|"Local / Fallback"| LocalBrain["🧠 AIPolishBrain (<5ms, 12-Tense + Backtrack) / Ollama Qwen 3"]
+    subgraph Intelligence_Gate ["3. Step-0-to-8 Quick Text Shielding, AI Polish and Fidelity Gate"]
+        Reconciler --> Tier2Shield["🛡️ Tier-2 Quick Text Placeholder Shield (__SNIPPET_PLACEHOLDER_i__)"]
+        GeminiMM --> Tier2Shield
+        Tier2Shield --> PolishEngine{"Tier-2 Polish Engine"}
+        PolishEngine -->|"Cloud Strict-Verbatim"| CloudPolish["🧠 Groq (qwen3.8-27b / gpt-oss-20b) or Gemini 2.5 / 3.5"]
+        PolishEngine -->|"Local / Fallback"| LocalBrain["🧠 Ollama Qwen 3 1.7B or AIPolishBrain (<5ms, 12-Tense)"]
         CloudPolish --> FidelityGate["📏 Copy-Editor Fidelity Gate (Length <=15%, Edit <=25%)"]
         LocalBrain --> FidelityGate
-        FidelityGate --> RestoreMacros["📝 Restore Quick Text & Custom Dictionary"]
+        FidelityGate --> Step0Shield["⚡ UniversalPipeline Step 0: Idempotent Expand & Shield (__PIPELINE_SNIP_i__)"]
+        Step0Shield --> PipeSteps["🔧 Steps 1-8: Backtrack, 12-Tense Grammar, Dictionary, VocabEngine, IDE @tag, Style"]
+        PipeSteps --> RestoreMacros["📝 Restore Verbatim Quick Text Macros After Step 8"]
     end
 
     subgraph OS_Delivery ["4. Win32 Caret Guard, Rich Paste and Auto-Learner"]
@@ -473,7 +469,6 @@ gemini-flow/
 │   ├── SPEECH_PIPELINE_ALGORITHMS.md # Formal specification of gating, denoising, and polish invariants
 │   ├── ARCHITECTURE.md             # Deep architectural design notes
 │   └── screenshots/                # Live UI screenshots captured via isolated showcase runner
-├── new_UI_UX/                      # Before/After Obsidian Luxury UI redesign comparisons
 ├── installer/
 │   └── Gemini_Flow_Setup.cs        # C# Windows Setup Wizard source
 ├── scripts/
@@ -498,8 +493,8 @@ gemini-flow/
 ## 🛠️ Tech Stack
 
 - **[PyQt6](https://pypi.org/project/PyQt6/)** — Desktop UI framework powering the Obsidian/Alabaster Control Center, SVG icon renderer, `Ctrl+K` Command Palette, and Liquid Glass Floating HUD
-- **[Groq Cloud API](https://console.groq.com/)** — Sub-250ms `whisper-large-v3-turbo` LPU speech transcription with `verbose_json` segment telemetry
-- **[Google Gemini REST API](https://ai.google.dev/)** — `gemini-2.5-flash` & `gemini-3.5-flash-lite` multimodal audio/vision inference and structured text polish
+- **[Groq Cloud API](https://console.groq.com/)** — Sub-250ms `whisper-large-v3-turbo` LPU speech transcription with `verbose_json` telemetry, plus `qwen/qwen3.8-27b` & `openai/gpt-oss-20b` fast text polish
+- **[Google Gemini REST API](https://ai.google.dev/)** — `gemini-2.5-flash` & `gemini-3.5-flash-lite` multimodal audio/vision inference and structured text polish/commands
 - **[Faster-Whisper & CTranslate2](https://github.com/SYSTRAN/faster-whisper)** — High-speed local INT8 CPU/GPU offline speech recognition (`small.en`, `base.en`, `tiny.en`)
 - **[Moonshine Voice & ONNX Runtime](https://github.com/usefulsensors/moonshine)** — Ultra-low-compute on-device edge speech recognition
 - **[Ollama](https://ollama.com/)** — Local offline LLM text polish (`qwen3:1.7b` with `think: false`, `gemma:2b`)
