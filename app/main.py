@@ -1439,17 +1439,33 @@ class GeminiFlowApp:
 
     @staticmethod
     def _normalize_streaming_chunk_text(text: str, snippets: Any, app_scope: str = "global") -> str:
-        """Expands Quick Text triggers and shields snippet bodies before app-scoped VocabEngine normalization."""
+        """Shields Quick Text triggers (and any already-expanded bodies) around chunk VocabEngine normalization."""
         if not text:
             return text
         out = text
+        trig_pairs = []
         sh_pairs = []
         if snippets:
             try:
                 from app.transcription.universal_pipeline import VoiceTriggerExpander
-                out = VoiceTriggerExpander.expand_triggers(out, snippets)
-                out, sh_pairs = VoiceTriggerExpander.shield_snippets(out, snippets)
+                out, trig_pairs = VoiceTriggerExpander.shield_triggers(out, snippets)
+                # Shield any pre-expanded snippet bodies without expanding triggers mid-stream
+                bodies = sorted(
+                    {
+                        (s.get("content") or s.get("text") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+                        for s in snippets
+                        if isinstance(s, dict) and (s.get("content") or s.get("text") or "").strip()
+                    },
+                    key=len,
+                    reverse=True,
+                )
+                for idx, body in enumerate(bodies):
+                    if body in out:
+                        tok = f"__STREAM_SNIP_BODY_{idx}__"
+                        out = out.replace(body, tok)
+                        sh_pairs.append((tok, body))
             except Exception:
+                trig_pairs = []
                 sh_pairs = []
         try:
             from app.vocabulary.vocab_engine import VocabEngine
@@ -1460,12 +1476,10 @@ class GeminiFlowApp:
                 out = v_eng.normalize(out)
         except Exception:
             pass
-        if sh_pairs:
-            try:
-                from app.transcription.universal_pipeline import VoiceTriggerExpander
-                out = VoiceTriggerExpander.restore_snippets(out, sh_pairs)
-            except Exception:
-                pass
+        for tok, orig_body in sh_pairs:
+            out = out.replace(tok, orig_body)
+        for tok, orig_trig in trig_pairs:
+            out = out.replace(tok, orig_trig)
         return out
 
     def _start_streaming_chunk_worker(self):

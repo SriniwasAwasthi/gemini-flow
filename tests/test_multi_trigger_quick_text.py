@@ -238,6 +238,118 @@ class TestMultiTriggerQuickText(IsolatedE2ETestCase):
         finally:
             sd.close()
 
+    def test_multiline_snippet_and_self_referential_trigger_preserve_exact_formatting(self):
+        from app.transcription.universal_pipeline import UniversalPipeline
+        from app.main import GeminiFlowApp
+
+        multiline_body = (
+            "Analyze my entire project and update my GitHub repository with the latest changes.\n\n\n"
+            "Requirements:\n\n"
+            "Security & Privacy: Never upload personal documents, sensitive information, API keys, "
+            "credentials, .env files, or unnecessary private data.\n\n"
+            "README.md: Professionally update the README with all current features.\n\n\n"
+            "Goal: Deliver a clean, secure, professional, fully documented, and reproducible GitHub repository."
+        )
+        social_body = (
+            "Hey, I am Sriniwas Awasthi, and this is my Social links\n"
+            "LinkedIn: https://www.linkedin.com/in/sriniwas-awasthi/\n"
+            "My GitHub: https://github.com/SriniwasAwasthi/"
+        )
+        snips = [
+            {
+                "trigger": "Hey, safely update my GitHub.",
+                "triggers": ["Hey, safely update my GitHub.", "Safely update my GitHub."],
+                "content": multiline_body,
+            },
+            {
+                "trigger": "my social links",
+                "triggers": ["my social links"],
+                "content": social_body,
+            },
+            {
+                "trigger": "my portfolio",
+                "triggers": ["my portfolio"],
+                "content": PORTFOLIO_URL,
+            },
+        ]
+        dictionary = [{"spoken": "fast whisper", "replacement": "Faster-Whisper"}]
+        pipe = UniversalPipeline()
+
+        # 1. Direct trigger expansion through full dev/IDE pipeline preserves all blank lines, ".env", and "README.md" (never "@README.md")
+        out_direct = pipe.process(
+            "Safely update my GitHub.",
+            snippets=snips,
+            dictionary=dictionary,
+            app_name="Antigravity",
+            app_category="dev",
+            auto_routed=True,
+            cleanup_level="light",
+            writing_style="code",
+        )
+        self.assertEqual(out_direct, multiline_body)
+        self.assertNotIn("@README.md", out_direct)
+        self.assertIn("credentials, .env files", out_direct)
+
+        # 2. Already-restored multiline snippet passed back into UniversalPipeline.process() stays 100% verbatim
+        sh, pairs = VoiceTriggerExpander.shield_snippets("Safely update my GitHub.", snips)
+        restored = VoiceTriggerExpander.restore_snippets(sh, pairs)
+        out_restored = pipe.process(
+            restored,
+            snippets=snips,
+            dictionary=dictionary,
+            app_name="Antigravity",
+            app_category="dev",
+            auto_routed=True,
+            cleanup_level="medium",
+            writing_style="formal",
+        )
+        self.assertEqual(out_restored, multiline_body)
+
+        # 3. Self-referential trigger phrase ('my social links' inside body) is 100% idempotent (never doubled)
+        first_expand = VoiceTriggerExpander.expand_triggers("These are my social links.", snips)
+        second_expand = VoiceTriggerExpander.expand_triggers(first_expand, snips)
+        self.assertEqual(second_expand, first_expand)
+        self.assertEqual(second_expand.count("LinkedIn:"), 1)
+
+        out_social = pipe.process(
+            "These are my social links.",
+            snippets=snips,
+            dictionary=dictionary,
+            app_name="Antigravity",
+            app_category="dev",
+            auto_routed=True,
+        )
+        self.assertEqual(out_social.count("LinkedIn:"), 1)
+        self.assertEqual(out_social.count("My GitHub:"), 1)
+        self.assertEqual(pipe.process(out_social, snippets=snips, dictionary=dictionary, app_name="Antigravity", app_category="dev"), out_social)
+
+        # 4. Messaging/formal terminal punctuation styles never strip or add trailing periods onto Quick Text snippets
+        out_wa = pipe.process(
+            "Safely update my GitHub.",
+            snippets=snips,
+            app_name="WhatsApp",
+            app_category="messaging",
+            writing_style="casual",
+        )
+        self.assertEqual(out_wa, multiline_body)
+        out_url = pipe.process(
+            "my portfolio",
+            snippets=snips,
+            app_name="Notepad",
+            writing_style="formal",
+        )
+        self.assertEqual(out_url, PORTFOLIO_URL)
+
+        # 5. Streaming chunk normalization keeps Quick Text trigger unexpanded mid-stream while running VocabEngine
+        chunk_norm = GeminiFlowApp._normalize_streaming_chunk_text(
+            "Safely update my GitHub and check fast whisper",
+            snips,
+            app_scope="code",
+        )
+        self.assertNotIn("\n", chunk_norm)
+        self.assertIn("Safely update my GitHub", chunk_norm)
+        self.assertIn("Faster-Whisper", chunk_norm)
+
 
 if __name__ == "__main__":
     unittest.main()

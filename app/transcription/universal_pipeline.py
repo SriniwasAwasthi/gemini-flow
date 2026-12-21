@@ -595,7 +595,7 @@ class VoiceTriggerExpander:
         bodies: List[str] = []
         seen = set()
         for snip in snippets:
-            body = (snip.get("content") or snip.get("text") or "").strip()
+            body = (snip.get("content") or snip.get("text") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
             if body and body not in seen and body in shielded:
                 seen.add(body)
                 bodies.append(body)
@@ -631,7 +631,27 @@ class VoiceTriggerExpander:
 
         from app.config import extract_snippet_triggers
 
-        result = text
+        result = text.replace("\r\n", "\n").replace("\r", "\n")
+
+        # Idempotency guard: shield any already-expanded snippet bodies first so
+        # trigger phrases embedded inside a snippet's own text can never re-expand.
+        existing_shields: List[Tuple[str, str]] = []
+        seen_bodies: Set[str] = set()
+        candidate_bodies: List[str] = []
+        for s in snippets:
+            if not isinstance(s, dict):
+                continue
+            b = (s.get("content") or s.get("text") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+            if b and b not in seen_bodies:
+                seen_bodies.add(b)
+                candidate_bodies.append(b)
+        candidate_bodies.sort(key=len, reverse=True)
+        for idx, b in enumerate(candidate_bodies):
+            if b in result:
+                tok = f"__EXPAND_EXISTING_SNIP_{idx}__"
+                result = result.replace(b, tok)
+                existing_shields.append((tok, b))
+
         low_result = result.lower()
 
         def normalize_tokens(s: str) -> List[str]:
@@ -744,7 +764,53 @@ class VoiceTriggerExpander:
 
                 low_result = result.lower()
 
+        for tok, b in existing_shields:
+            result = result.replace(tok, b)
+
         return result
+
+    @staticmethod
+    def shield_triggers(text: str, snippets: List[Dict[str, Any]]) -> Tuple[str, List[Tuple[str, str]]]:
+        """Shields unexpanded Quick Text trigger spans without expanding multiline bodies mid-stream."""
+        if not text or not snippets:
+            return text, []
+
+        from app.config import extract_snippet_triggers
+
+        result = text
+        low_result = result.lower()
+        pairs: List[Tuple[str, str]] = []
+        all_variants: List[str] = []
+        seen_v: Set[str] = set()
+        for snip in snippets:
+            if not isinstance(snip, dict):
+                continue
+            for tv in extract_snippet_triggers(snip):
+                tl = tv.lower()
+                if tl and tl not in seen_v:
+                    seen_v.add(tl)
+                    all_variants.append(tv)
+        # Longest trigger variants first so multi-word triggers win over sub-phrases
+        all_variants.sort(key=lambda s: len(s.split()), reverse=True)
+
+        for trig_var in all_variants:
+            toks = re.sub(r"[^\w\s]", " ", trig_var).lower().split()
+            if not toks or not all(t in low_result for t in toks):
+                continue
+            pat = re.compile(
+                r"\b" + r"(?:[^\w\s]*\s+[^\w\s]*|[^\w\s]+)".join(re.escape(t) for t in toks) + r"\b",
+                re.IGNORECASE,
+            )
+            def _rep(m: re.Match) -> str:
+                tok = f"__QT_TRIG_SHIELD_{len(pairs)}__"
+                pairs.append((tok, m.group(0)))
+                return tok
+            updated = pat.sub(_rep, result)
+            if updated != result:
+                result = updated
+                low_result = result.lower()
+
+        return result, pairs
 
 
 class GrammarAndPunctuationProcessor:
@@ -952,7 +1018,7 @@ def apply_clause_boundary_punctuation(text: str) -> str:
             seg = parts[idx]
             sep = parts[idx + 1] if idx + 1 < len(parts) else ""
             seg_s = seg.strip()
-            if seg_s:
+            if seg_s and not seg_s.startswith(("__PIPELINE_SNIP_", "__SNIPPET_PLACEHOLDER_")):
                 if seg_s[0].islower() and not seg_s.startswith(("http", "@", "__")):
                     seg_s = seg_s[0].upper() + seg_s[1:]
                 if "," not in seg_s and ";" not in seg_s and len(seg_s.split()) >= 4:
@@ -1123,26 +1189,33 @@ class UniversalPipeline:
             is_dev = True
         active_scope = "code" if is_dev else "prose"
 
+        # Step 0: Expand Quick Text triggers & shield ALL snippet bodies BEFORE Steps 1-8
+        # so deduplication, self-correction, grammar, dictionary, VocabEngine, IDE @tagging,
+        # and terminal punctuation NEVER mutate formatting, newlines, or terms inside snippets.
+        t_qt0 = time.perf_counter()
+        work_text = raw_text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        _snip_shields: Dict[str, str] = {}
+        if snippets:
+            work_text = VoiceTriggerExpander.expand_triggers(work_text, snippets)
+            bodies = sorted(
+                {
+                    (s.get("content") or s.get("text") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+                    for s in snippets
+                    if isinstance(s, dict) and (s.get("content") or s.get("text") or "").strip()
+                },
+                key=len,
+                reverse=True,
+            )
+            for idx, body in enumerate(bodies):
+                if body in work_text:
+                    tok = f"__PIPELINE_SNIP_{idx}__"
+                    _snip_shields[tok] = body
+                    work_text = work_text.replace(body, tok)
+        t_qt1 = time.perf_counter()
+
         # Wispr Flow Auto Cleanup Level: 'none' (Bypass all rewriting, apply only explicit snippets + dictionary with shielding)
         if level == "none" and not was_auto_resolved:
-            text = raw_text.strip()
-            _none_shields: Dict[str, str] = {}
-            if snippets:
-                text = VoiceTriggerExpander.expand_triggers(text, snippets)
-                bodies = sorted(
-                    {
-                        (s.get("content") or s.get("text") or "").strip()
-                        for s in snippets
-                        if isinstance(s, dict) and (s.get("content") or s.get("text") or "").strip()
-                    },
-                    key=len,
-                    reverse=True,
-                )
-                for idx, body in enumerate(bodies):
-                    if body in text:
-                        tok = f"__PIPELINE_NONE_SNIP_{idx}__"
-                        _none_shields[tok] = body
-                        text = text.replace(body, tok)
+            text = work_text
             if dictionary:
                 text = _apply_dictionary_fast(text, dictionary, active_scope=active_scope)
             try:
@@ -1150,18 +1223,18 @@ class UniversalPipeline:
                 text = normalize_time_expressions(text)
             except Exception:
                 pass
-            for tok, orig_snip in _none_shields.items():
+            for tok, orig_snip in _snip_shields.items():
                 text = text.replace(tok, orig_snip)
             return text
 
         if level == "none" and was_auto_resolved:
             # Smart Auto Dev/Code mode: bypass Steps 1-4 prose rewriting, keep URL shielding & IDE @filename tagging
             t0 = t1 = t2 = t3 = t4 = time.perf_counter()
-            text = raw_text.strip()
+            text = work_text
         else:
             # Step 1: Normalize Model Output
             t0 = time.perf_counter()
-            text = ModelOutputNormalizer.normalize_text(raw_text)
+            text = ModelOutputNormalizer.normalize_text(work_text)
             t1 = time.perf_counter()
 
             # Step 2: Universal Duplicate Elimination
@@ -1188,24 +1261,6 @@ class UniversalPipeline:
                     pass
             t4 = time.perf_counter()
 
-        # Step 5: Voice Trigger & Quick-Text Expansion (Protected before dictionary/vocabulary/@filename)
-        _snip_shields: Dict[str, str] = {}
-        if snippets:
-            text = VoiceTriggerExpander.expand_triggers(text, snippets)
-            bodies = sorted(
-                {
-                    (s.get("content") or s.get("text") or "").strip()
-                    for s in snippets
-                    if isinstance(s, dict) and (s.get("content") or s.get("text") or "").strip()
-                },
-                key=len,
-                reverse=True,
-            )
-            for idx, body in enumerate(bodies):
-                if body in text:
-                    tok = f"__PIPELINE_SNIP_{idx}__"
-                    _snip_shields[tok] = body
-                    text = text.replace(body, tok)
         t5 = time.perf_counter()
 
         # Shield URLs before dictionary & vocabulary replacements so URLs are never mutated
@@ -1260,8 +1315,6 @@ class UniversalPipeline:
 
         for tok, orig_url in _url_shields.items():
             text = text.replace(tok, orig_url)
-        for tok, orig_snip in _snip_shields.items():
-            text = text.replace(tok, orig_snip)
 
         # Step 8: Terminal Punctuation Enforcement & App-Aware Writing Styles
         is_messaging = False
@@ -1272,7 +1325,11 @@ class UniversalPipeline:
 
         w_style = auto_style_override or (str(self.config.get("writing_style", "auto")).lower().strip() if (self.config and hasattr(self.config, "get")) else "auto")
 
-        if mode in ("clean_dictation", "quick_grammar") and str(language or "en").lower() in ("en", "eng", "english"):
+        t_strip = text.strip()
+        _only_snips = bool(t_strip and re.fullmatch(r'(?:(?:__PIPELINE_SNIP_\d+__|__SNIPPET_PLACEHOLDER_\d+__)\s*)+', t_strip))
+        _ends_with_snip = bool(t_strip and re.search(r'(?:__PIPELINE_SNIP_\d+__|__SNIPPET_PLACEHOLDER_\d+__)$', t_strip))
+
+        if not _only_snips and mode in ("clean_dictation", "quick_grammar") and str(language or "en").lower() in ("en", "eng", "english"):
             if not is_dev and level != "none":
                 text = apply_clause_boundary_punctuation(text)
             t_strip = text.strip()
@@ -1283,8 +1340,8 @@ class UniversalPipeline:
                 w_style in ("very_casual", "casual")
                 or (is_messaging and w_style not in ("formal", "excited"))
             )
-            if is_dev:
-                # In developer/terminal context, never force trailing period onto commands or symbols
+            if is_dev or _ends_with_snip:
+                # Never append or strip terminal punctuation on developer commands or trailing Quick Text snippets
                 pass
             elif w_style == "excited" and t_strip:
                 if t_strip.endswith("!"):
@@ -1313,6 +1370,9 @@ class UniversalPipeline:
                 else:
                     text = t_strip + "."
 
+        for tok, orig_snip in _snip_shields.items():
+            text = text.replace(tok, orig_snip)
+
         if timing_out is not None:
             t_end = time.perf_counter()
             timing_out.update({
@@ -1320,7 +1380,7 @@ class UniversalPipeline:
                 "dedup_ms": round((t2 - t1) * 1000.0, 2),
                 "self_correction_ms": round((t3 - t2) * 1000.0, 2),
                 "grammar_punctuation_ms": round((t4 - t3) * 1000.0, 2),
-                "quick_text_ms": round((t5 - t4) * 1000.0, 2),
+                "quick_text_ms": round((t_qt1 - t_qt0) * 1000.0, 2),
                 "dictionary_ms": round((t6 - t5) * 1000.0, 2),
                 "vocabulary_ms": round((t7 - t6) * 1000.0, 2),
                 "final_formatting_ms": round((t_end - t7) * 1000.0, 2),
