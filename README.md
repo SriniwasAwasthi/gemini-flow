@@ -64,13 +64,15 @@ Built with an **Obsidian Dark & Alabaster Light Luxury UI** (`Ctrl+K` Command Pa
   - **Silero VAD + Model-Adaptive Streaming Chunking**: Splits at natural pauses (`threshold=0.18`, `speech_pad_ms=350`) and reconciles chunk boundaries via `CumulativeContextReconciler`.
   - **Always-On Telemetry & Ghost Filters**: Filters Groq `verbose_json` segments (`no_speech_prob > 0.60`, `compression_ratio > 2.4`), strips prompt-bias echoes, and blocks hallucinated URLs/subdomains.
 
-### 4. 🧠 Cognitive 12-Tense AI Polish Brain & Fidelity Gate (`app/intelligence/`)
+### 4. 🧠 Cognitive 12-Tense AI Polish Brain, Direct Text Transform (`Alt + T`) & Fidelity Gate (`app/intelligence/`, `app/transformation/`)
 - **Compound Backtracking Resolution**: Resolves explicit mid-sentence corrections (*"at 2:00 or actually 3:00 tomorrow"* -> *"at 3:00 tomorrow"*) without ever deleting ordinary prose containing standalone `"no"` or `"actually"`.
+- **Direct Grammatical Text Transformation (`Alt + T`)**: Trained `UNIVERSAL_TEXT_SYSTEM_PROMPT` + deterministic `_strip_unsolicited_email_wrappers` guard polish grammar across all 12 English tenses, subject-verb agreement, and punctuation directly in your input's true format—preserving quoted strings (`"VOICE TRIGGER PHRASE"`, `"Preview"`), lists, and technical jargon while **never** wrapping plain questions or notes in unsolicited `"Hello,"` / `"Thank you."` email templates.
 - **12-Tense Grammar Consistency & Point-Wise Structuring**: Enforces subject-verb agreement, wh-question inversion, subjunctives, and automatic bullet formatting (`• `) on ordinal lists while keeping narrative speech as clean paragraphs.
 - **Copy-Editor Fidelity Gate**: Mathematical length ($\le 15\%$) and token edit-distance ($\le 25\%$) bounds ensure LLMs polish grammar without adding commentary or dropping numbers.
 
-### 5. 🧩 Token-Shielded Quick Text, Vocabulary Engine & Fragment-Safe AutoLearner (`app/vocabulary/`)
-- **Quick Text Macros**: Replaces spoken trigger phrases with multi-line templates (`__SNIPPET_PLACEHOLDER_<idx>__` token shielding prevents LLM rewrites from mutating expanded macros), and remembers deleted default snippets persistently.
+### 5. 🧩 Token-Shielded Quick Text, Vocabulary Engine, Arrow Navigation & AutoLearner (`app/vocabulary/`, `app/ui/`)
+- **Verbatim Multiline Quick Text Macros**: Expands spoken trigger phrases into multi-line boilerplate templates with **Step-0 through Step-8 sentinel shielding** (`__PIPELINE_SNIP_<idx>__` / `__SNIPPET_PLACEHOLDER_<idx>__`) and idempotent self-referential matching—preserving blank lines, `.env` / `README.md` tokens, URLs, and terminal punctuation identically to your **Quick Text Preview** across every app (including IDEs and messaging apps).
+- **Keyboard-First List Navigation (`NavigableTableWidget`)**: Full `Up`/`Down`/`Home`/`End` arrow-key traversal with live row synchronization across **Vocabulary Engine**, **Custom Dictionary**, **Quick Text**, and **History**.
 - **Content-Hashed Vocabulary Engine & Bounded Phonetic Repair**: Primes project codenames and `camelCase`/`snake_case` APIs with app-scope ranking and strict consonant-skeleton repair (`SequenceMatcher >= 0.72`).
 - **Passive Auto-Learner**: Monitors post-paste typing for manual corrections, filters truncated fragment noise, and saves verified pairs to your Custom Dictionary & Vocabulary Engine (`Undo Learned` supported).
 
@@ -101,7 +103,7 @@ Gemini Flow features a completely redesigned **Obsidian Dark & Alabaster Light L
 
 ### 1. Compact Liquid Glass Floating HUD (`36×36` Idle / `156×40` Active)
 <div align="center">
-  <img src="docs/screenshots/00-floating-hud.png?v=4" alt="Liquid Glass Floating HUD" width="800px" />
+  <img src="docs/screenshots/00-floating-hud.png?v=5" alt="Liquid Glass Floating HUD" width="800px" />
 </div>
 
 > **Zero-Focus-Stealing Voice Pill**: Expands smoothly on `Ctrl + Space` into a compact `156×40` pill with Cancel (`×`), a 15-bar live speech waveform, and Send (`↑`) / Stop (`■`), then melts back into a `36×36` idle glass drop. Right-click to toggle **Whisper Mode**, **Vision-Guided Voice**, **Auto-Hide**, or **Dark/Light Glass**.
@@ -110,7 +112,7 @@ Gemini Flow features a completely redesigned **Obsidian Dark & Alabaster Light L
 
 ### 2. API General & Multi-Provider Failover Routing
 <div align="center">
-  <img src="docs/screenshots/01-main-dashboard.png?v=4" alt="API General Dashboard" width="100%" />
+  <img src="docs/screenshots/01-main-dashboard.png?v=5" alt="API General Dashboard" width="100%" />
 </div>
 
 > **DPAPI Encrypted Credentials & Intelligent Routing**: Configure your Google Gemini and Groq LPU API keys with masked input, one-click `Paste & Test`, and live latency verification. Select your primary engine (`Groq Whisper Large V3 Turbo`, `Offline Whisper AI`, `Moonshine ONNX`, `Gemini 2.5 Flash`, `Gemini 3.5 Flash-Lite`, or `Ollama Qwen 3 1.7B`) alongside offline Whisper weights (`small.en`, `base.en`, `tiny.en`) and Apple-style behavior toggles.
@@ -119,7 +121,7 @@ Gemini Flow features a completely redesigned **Obsidian Dark & Alabaster Light L
 
 ### 3. Audio Device Hardware Card, Segmented VU Meter, Acoustic DSP & 101+ Languages
 <div align="center">
-  <img src="docs/screenshots/02-audio-device.png?v=4" alt="Audio Device and Acoustic DSP" width="100%" />
+  <img src="docs/screenshots/02-audio-device.png?v=5" alt="Audio Device and Acoustic DSP" width="100%" />
 </div>
 
 > **Smart Hardware Detection & Segmented LED VU Meter**: Automatically identifies wired/wireless headsets vs. built-in laptop arrays (`device_detector.py`), verifies live gain on a responsive segmented LED meter (`Test Microphone`), and toggles the **85 Hz Butterworth Fan/AC Rumble Filter**, **Dynamic RMS Noise Gate**, **Whisper Mode (+12 dB Soft Limiter)**, **Embedded Faster-Whisper Fallback**, and **101+ World Languages**.
@@ -134,7 +136,7 @@ Gemini Flow features a completely redesigned **Obsidian Dark & Alabaster Light L
 
 ### 4. Hotkeys & Trigger Modes (`35ms` Push-to-Talk Watchdog)
 <div align="center">
-  <img src="docs/screenshots/03-hotkeys-mode.png?v=4" alt="Hotkeys and Trigger Modes" width="100%" />
+  <img src="docs/screenshots/03-hotkeys-mode.png?v=5" alt="Hotkeys and Trigger Modes" width="100%" />
 </div>
 
 > **Tactile Trigger Cards & OS Reserved Key Guard**: Switch cleanly between **Toggle Mode (Hands-Free)** and **Push-to-Talk Mode (`35ms` kernel `GetAsyncKeyState` watchdog)**, inspect visual keycaps, pick preset chords, or record custom shortcuts for Dictation (`Ctrl + Space`), AI Prompt (`Alt + P`), Text Transform (`Alt + T`), and Recovery (`Shift + Alt + Z`).
@@ -143,7 +145,7 @@ Gemini Flow features a completely redesigned **Obsidian Dark & Alabaster Light L
 
 ### 5. Cost & Productivity Analytics (`29` Writing Milestone Tiers)
 <div align="center">
-  <img src="docs/screenshots/04-cost-productivity.png?v=4" alt="Cost and Productivity Dashboard" width="100%" />
+  <img src="docs/screenshots/04-cost-productivity.png?v=5" alt="Cost and Productivity Dashboard" width="100%" />
 </div>
 
 > **Real-Time Token Economics & Writing Velocity**: Switch instantly between **Today**, **This Week**, and **All-Time** via the top segmented control to monitor time saved, speaking speedup multiplier, daily free quota usage, estimated API cost, Writing Publication Milestones (up to 10M+ words), and the **Auto Cost Mode (Smart Economizer)** toggle.
@@ -152,43 +154,43 @@ Gemini Flow features a completely redesigned **Obsidian Dark & Alabaster Light L
 
 ### 6. Personal AI Vocabulary Engine & Live Normalization Sandbox
 <div align="center">
-  <img src="docs/screenshots/05-vocabulary-engine.png?v=4" alt="Personal AI Vocabulary Engine" width="100%" />
+  <img src="docs/screenshots/05-vocabulary-engine.png?v=5" alt="Personal AI Vocabulary Engine" width="100%" />
 </div>
 
-> **Domain-Scoped Jargon Priming**: Define canonical spellings (`Antigravity`, `Faster-Whisper`, `TypeScript`, `PyTorch`), spoken aliases, and category scopes, then verify multi-term normalization instantly inside the built-in **Live Normalization Sandbox**.
+> **Domain-Scoped Jargon Priming**: Define canonical spellings (`Antigravity`, `Faster-Whisper`, `TypeScript`, `PyTorch`), spoken aliases, and category scopes, traverse entries smoothly with keyboard Up/Down arrow keys, and verify multi-term normalization instantly inside the built-in **Live Normalization Sandbox**.
 
 ---
 
 ### 7. Custom Phonetic Dictionary & Regex Boundary Guard
 <div align="center">
-  <img src="docs/screenshots/06-custom-dictionary.png?v=4" alt="Custom Phonetic Dictionary" width="100%" />
+  <img src="docs/screenshots/06-custom-dictionary.png?v=5" alt="Custom Phonetic Dictionary" width="100%" />
 </div>
 
-> **Deterministic Sound-Alike Substitutions**: Map commonly misheard spoken phrases (`"local host"` -> `localhost`, `"fast whisper"` -> `Faster-Whisper`) with whole-word regex boundary protection, `Undo Learned` rollback for auto-learned entries, and an inline **Quick Test** verifier.
+> **Deterministic Sound-Alike Substitutions**: Map commonly misheard spoken phrases (`"local host"` -> `localhost`, `"fast whisper"` -> `Faster-Whisper`) with whole-word regex boundary protection, keyboard Up/Down selection, `Undo Learned` rollback for auto-learned entries, and an inline **Quick Test** verifier.
 
 ---
 
 ### 8. Quick Text · Token-Shielded Voice Macro Snippets
 <div align="center">
-  <img src="docs/screenshots/07-quick-text.png?v=4" alt="Quick Text Voice Macros" width="100%" />
+  <img src="docs/screenshots/07-quick-text.png?v=5" alt="Quick Text Voice Macros" width="100%" />
 </div>
 
-> **Multi-Trigger Snippet Expansion**: Attach multiple spoken trigger phrases to any boilerplate template, bio, license header, or meeting agenda. Snippets are shielded with `__SNIPPET_PLACEHOLDER_<idx>__` sentinels so downstream AI grammar polishing never alters expanded links or formatting.
+> **Multi-Trigger Verbatim Snippet Expansion**: Attach multiple spoken trigger phrases to any multi-line template, bio, license header, or meeting agenda. Step-0-to-Step-8 sentinel shielding and idempotent trigger matching guarantee your expanded formatting, blank lines, filenames, and URLs paste identically to the Preview pane.
 
 ---
 
 ### 9. Searchable Dictation History & Raw Speech Safeguard Inspector
 <div align="center">
-  <img src="docs/screenshots/08-history.png?v=4" alt="Dictation History Inspector" width="100%" />
+  <img src="docs/screenshots/08-history.png?v=5" alt="Dictation History Inspector" width="100%" />
 </div>
 
-> **Dual-View Transcript Auditing**: Search across past transcripts, filter by favorites/apps/models, manage retention policies, re-transcribe the last audio buffer, and inspect both **Converted AI Prompt** and **Raw Speech Safeguard** tabs side by side with one-click `Paste`, `Copy`, `Pin`, and `Rename` controls.
+> **Dual-View Transcript Auditing**: Traverse transcripts via mouse or keyboard arrows, search across entries, filter by favorites/apps/models, manage retention policies, re-transcribe the last audio buffer, and inspect both **Converted AI Prompt** and **Raw Speech Safeguard** tabs side by side with one-click `Paste`, `Copy`, `Pin`, and `Rename` controls.
 
 ---
 
 ### 10. AI Dictation & Context Intelligence
 <div align="center">
-  <img src="docs/screenshots/09-ai-dictation.png?v=4" alt="AI Dictation and Context Intelligence" width="100%" />
+  <img src="docs/screenshots/09-ai-dictation.png?v=5" alt="AI Dictation and Context Intelligence" width="100%" />
 </div>
 
 > **Zero-Config Adaptive Cleanup & Privacy Controls**: Choose **Auto**, **Verbatim / None** (100% exact spoken words), **Light**, or **Medium** cleanup paired with **Auto / Formal / Casual / Very Casual / Excited** styles. Configure **Vision-Guided Voice** with custom privacy blocklists, **Windows Caret Context & Password Field Guard**, and **Passive Auto-Learning Dictionary**.
@@ -197,7 +199,7 @@ Gemini Flow features a completely redesigned **Obsidian Dark & Alabaster Light L
 
 ### 11. Global `Ctrl + K` Command Palette
 <div align="center">
-  <img src="docs/screenshots/10-command-palette.png?v=4" alt="Ctrl+K Command Palette" width="560px" />
+  <img src="docs/screenshots/10-command-palette.png?v=5" alt="Ctrl+K Command Palette" width="560px" />
 </div>
 
 > **Keyboard-First Navigation**: Press `Ctrl + K` from anywhere inside the Control Center to jump directly to any tab, toggle themes, test your microphone, or rerun recent actions with keyboard arrow navigation and recent-search history.
@@ -481,7 +483,7 @@ gemini-flow/
 │   ├── build.ps1                   # C# launcher & release archive builder
 │   ├── build_single_exe.py         # Single-file self-extracting Windows executable builder
 │   └── capture_live_showcase.py    # Isolated zero-secret live screenshot generator
-├── tests/                          # Unit, integration, E2E, and WER verification suites (111 files)
+├── tests/                          # Unit, integration, E2E, and WER verification suites (112 files)
 ├── .env.example                    # Clean environment template (zero secrets)
 ├── settings.example.json           # Clean configuration template (zero personal data)
 ├── requirements.txt                # Pinned minimum Python dependencies
@@ -510,17 +512,23 @@ gemini-flow/
 
 ## 🧪 Verification & Testing
 
-Gemini Flow includes **111 automated test modules** across `tests/` covering audio frontends, chunking, fast-fail routing, phonetic fidelity gates, Quick Text token shielding, Auto-Learner, Luxury UI components, and WER benchmarks.
+Gemini Flow includes **112 automated test modules** across `tests/` covering audio frontends, chunking, fast-fail routing, phonetic fidelity gates, Quick Text token shielding, direct text transformation, arrow-key navigation, Auto-Learner, Luxury UI components, and WER benchmarks.
 
 ```powershell
 # 1. Verify syntax compilation across the entire codebase (CI check):
 python -m compileall -q app/ tests/
 
-# 2. Run UI luxury theme, Command Palette, and speech pipeline verification suites:
-python -m unittest tests/test_ui_ux_luxury_verification.py tests/test_command_palette_navigation.py tests/test_steps1_to_4_precision_pipeline.py -v
+# 2. Run Quick Text, text transformation, arrow navigation, and priority E2E suites:
+python tests/test_multi_trigger_quick_text.py
+python tests/test_ui_freeze_and_transform_fix.py
+python tests/test_history_keyboard_navigation.py
+python tests/test_6_priority_fixes_e2e.py
 
-# 3. Run unit suites under tests/unit/:
-python -m unittest discover -s tests/unit -p "test_*.py" -v
+# 3. Run UI Command Palette, audio device, vocabulary, and streaming reconciliation suites:
+python tests/test_command_palette_navigation.py
+python tests/test_mic_test_and_audio_device_no_freeze.py
+python tests/test_two_pass_clause_reconciliation.py
+python tests/test_vocabulary_dialog_and_normalization.py
 
 # 4. Run full end-to-end verification harness:
 python tests/run_all.py

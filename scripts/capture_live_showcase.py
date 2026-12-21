@@ -29,7 +29,8 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 from PyQt6.QtWidgets import QApplication, QLineEdit
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QRectF, QEvent
+from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
 
 from app.config import ConfigManager
 from app.ui.settings_dialog import SettingsDialog
@@ -174,12 +175,32 @@ def capture_all():
                     b.set_active(False)
                 dlg.nav_buttons[idx].set_active(True)
 
+            if idx == 5 and hasattr(dlg, "_on_snippet_selected"):
+                dlg._on_snippet_selected()
+                QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             if idx == 6 and hasattr(dlg, "_refresh_history"):
                 dlg._refresh_history()
+            if idx == 8 and hasattr(dlg, "_mic_scan_in_flight"):
+                deadline = time.time() + 3.0
+                while getattr(dlg, "_mic_scan_in_flight", False) and time.time() < deadline:
+                    app.processEvents()
+                    time.sleep(0.03)
 
-            for _ in range(12):
+            for _ in range(15):
                 app.processEvents()
                 time.sleep(0.02)
+
+            if idx == 8:
+                if hasattr(dlg, "mic_level_bar") and dlg.mic_level_bar:
+                    dlg.mic_level_bar.setValue(68)
+                if hasattr(dlg, "mic_level_label") and dlg.mic_level_label:
+                    dlg.mic_level_label.setText("68%")
+                    dlg.mic_level_label.setStyleSheet(
+                        "color: #10B981; font-size: 12px; font-weight: 700; min-width: 42px; "
+                        "font-family: 'Century', 'Times New Roman', serif; border: none; background: transparent;"
+                    )
+                for _ in range(5):
+                    app.processEvents()
 
             save_p = out_dir / filename
             pix = dlg.grab()
@@ -226,19 +247,23 @@ def capture_all():
             hud.close()
 
             try:
-                from PIL import Image, ImageDraw
-                raw_hud = Image.open(str(hud_save_p))
                 canvas_w, canvas_h = 800, 260
-                canvas = Image.new("RGB", (canvas_w, canvas_h), (11, 15, 25))
-                draw = ImageDraw.Draw(canvas)
-                draw.rectangle([(0, 0), (canvas_w - 1, canvas_h - 1)], outline=(30, 41, 59), width=1)
-                glow_w, glow_h = raw_hud.width + 40, raw_hud.height + 40
+                canvas = QPixmap(canvas_w, canvas_h)
+                canvas.fill(QColor(11, 15, 25))
+                p = QPainter(canvas)
+                p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                p.setPen(QPen(QColor(30, 41, 59), 1))
+                p.drawRect(0, 0, canvas_w - 1, canvas_h - 1)
+                glow_w, glow_h = hud_pix.width() + 40, hud_pix.height() + 40
                 glow_x = (canvas_w - glow_w) // 2
                 glow_y = (canvas_h - glow_h) // 2
-                draw.rounded_rectangle([(glow_x, glow_y), (glow_x + glow_w, glow_y + glow_h)], radius=24, fill=(24, 33, 56))
-                hud_x = (canvas_w - raw_hud.width) // 2
-                hud_y = (canvas_h - raw_hud.height) // 2
-                canvas.paste(raw_hud, (hud_x, hud_y), raw_hud if raw_hud.mode == "RGBA" else None)
+                glow_path = QPainterPath()
+                glow_path.addRoundedRect(QRectF(glow_x, glow_y, glow_w, glow_h), 24, 24)
+                p.fillPath(glow_path, QColor(24, 33, 56))
+                hud_x = (canvas_w - hud_pix.width()) // 2
+                hud_y = (canvas_h - hud_pix.height()) // 2
+                p.drawPixmap(hud_x, hud_y, hud_pix)
+                p.end()
                 canvas.save(str(hud_save_p), "PNG")
                 print(f"Captured Floating HUD -> {hud_save_p.name} [{canvas_w}x{canvas_h}] (Showcase Canvas)")
             except Exception:
