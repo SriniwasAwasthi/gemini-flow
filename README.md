@@ -62,7 +62,7 @@ Built with an **Obsidian Dark & Alabaster Light Luxury UI** (`Ctrl+K` Command Pa
 - **Problem**: Fixed-size buffers truncate speech beyond ~15–30s, while Whisper decoders can loop on silence or echo initial biasing prompts (`amara.org`, random subdomains).
 - **Solution**:
   - **Hardware-Native Capture + Polyphase Resampling**: Records at native device sample rates and downsamples via `scipy.signal.resample_poly` to 16 kHz mono float32, spooling continuously to PCM16 WAV with a strict `600s` (10-minute) safety cap.
-  - **Silero VAD + Model-Adaptive Streaming Chunking**: Splits at natural pauses (`threshold=0.18`, `speech_pad_ms=350`) and reconciles chunk boundaries via `CumulativeContextReconciler`.
+  - **Silero VAD + Model-Adaptive Streaming Chunking**: Splits at natural pauses (`threshold=0.18`, `min_silence=600ms`, `speech_pad_ms=450`) and reconciles chunk boundaries via `CumulativeContextReconciler`.
   - **Always-On Telemetry & Ghost Filters**: Filters Groq `verbose_json` segments (`no_speech_prob > 0.60`, `compression_ratio > 2.4`), strips prompt-bias echoes, and blocks hallucinated URLs/subdomains.
 
 ### 4. 🧠 Cognitive 12-Tense AI Polish Brain, Direct Text Transform (`Alt + T`) & Fidelity Gate (`app/intelligence/`, `app/transformation/`)
@@ -97,7 +97,7 @@ Gemini Flow features a completely redesigned **Obsidian Dark & Alabaster Light L
 
 ### 1. Compact Liquid Glass Floating HUD (`36×36` Idle / `156×40` Active)
 <div align="center">
-  <img src="docs/screenshots/00-floating-hud.png?v=5" alt="Liquid Glass Floating HUD" width="800px" />
+  <img src="docs/screenshots/00-floating-hud.png?v=6" alt="Liquid Glass Floating HUD" width="820px" />
 </div>
 
 > **Zero-Focus-Stealing Voice Pill**: Expands smoothly on `Ctrl + Space` into a compact `156×40` pill with Cancel (`×`), a 15-bar live speech waveform, and Send (`↑`) / Stop (`■`), then melts back into a `36×36` idle glass drop. Right-click to toggle **Whisper Mode**, **Vision-Guided Voice**, **Auto-Hide**, or **Dark/Light Glass**.
@@ -206,14 +206,12 @@ Gemini Flow features a completely redesigned **Obsidian Dark & Alabaster Light L
 flowchart TD
     subgraph Audio_Capture ["1. Hardware Audio Capture and Acoustic DSP"]
         Mic["🎤 Auto-Detected Microphone (MMDevice / USB / BT / Array)"] --> Resample["🔄 Polyphase Resampler (16 kHz Mono Float32)"]
-        Resample --> HighPass["🌀 85 Hz Butterworth Fan and AC Hum Filter"]
-        HighPass --> WhisperGain{"Whisper Mode or Gate?"}
-        WhisperGain -->|"Whisper Mode"| SoftLimiter["🤫 Soft tanh Limiter (+10.5 dB Boost) and RMS Gate (-42 dB)"]
-        WhisperGain -->|"Normal Speech"| Denoise{"Clean Mic SNR >= 22 dB?"}
-        SoftLimiter --> Denoise
-        Denoise -->|"Yes (Studio Bypass)"| SileroVAD["⚡ Silero VAD (0.18 Threshold, 350ms Pad, 600s Cap)"]
-        Denoise -->|"No (Noisy Room)"| NeuralDSP["🔇 GTCRN ONNX or Spectral Wiener Denoiser"]
-        NeuralDSP --> SileroVAD
+        Resample --> HighPass["🌀 Optional 85 Hz Butterworth High-Pass Filter"]
+        HighPass --> Denoise{"Clean Mic SNR >= 22 dB?"}
+        Denoise -->|"Yes (Studio Bypass)"| GateBoost["🎛️ Optional Noise Gate (-42 dB) + Whisper (+10.5 dB tanh) + Peak Norm"]
+        Denoise -->|"No (SNR < 12 dB)"| NeuralDSP["🔇 GTCRN ONNX or Spectral Wiener Denoiser"]
+        NeuralDSP --> GateBoost
+        GateBoost --> SileroVAD["⚡ Silero VAD (0.18 Threshold, 600ms Silence, 450ms Pad, 600s Cap)"]
     end
 
     subgraph Streaming_Router ["2. Multi-Provider Routing and Streaming Chunker"]
@@ -222,7 +220,7 @@ flowchart TD
         VisionCap --> GeminiMM["✨ Gemini 2.5 Flash (Multimodal Audio + Vision)"]
         VisionCheck -->|"No"| Chunker["🌊 Model-Adaptive Streaming Chunker + Speculative Tail"]
         Chunker --> Router{"ASR Provider Router"}
-        Router -->|"Cloud LPU / API"| CloudASR["☁️ Groq Whisper Turbo / Gemini 2.5 / Deepgram Nova-3"]
+        Router -->|"Cloud LPU / API"| CloudASR["☁️ Groq Whisper Turbo / Gemini 2.5 & 3.5 / Deepgram Nova-3"]
         CloudASR -->|"HTTP 400/401/403 Fast-Fail"| LocalASR["💻 Faster-Whisper INT8 / Moonshine ONNX"]
         Router -->|"Offline / Local"| LocalASR
         CloudASR --> TelemetryGate["🛡️ Segment Telemetry & Prompt-Bias Echo Filter"]
@@ -230,7 +228,7 @@ flowchart TD
         LocalASR --> Reconciler
     end
 
-    subgraph Intelligence_Gate ["3. Step-0-to-8 Quick Text Shielding, AI Polish and Fidelity Gate"]
+    subgraph Intelligence_Gate ["3. Step-0-to-8 Quick Text Shielding, AI Polish & Transform"]
         Reconciler --> Tier2Shield["🛡️ Tier-2 Quick Text Placeholder Shield (__SNIPPET_PLACEHOLDER_i__)"]
         GeminiMM --> Tier2Shield
         Tier2Shield --> PolishEngine{"Tier-2 Polish Engine"}
@@ -241,10 +239,12 @@ flowchart TD
         FidelityGate --> Step0Shield["⚡ UniversalPipeline Step 0: Idempotent Expand & Shield (__PIPELINE_SNIP_i__)"]
         Step0Shield --> PipeSteps["🔧 Steps 1-8: Backtrack, 12-Tense Grammar, Dictionary, VocabEngine, IDE @tag, Style"]
         PipeSteps --> RestoreMacros["📝 Restore Verbatim Quick Text Macros After Step 8"]
+        AltTransform["✨ Selected Text (Alt + T) / AI Prompt (Alt + P)"] --> TransformSvc["🧠 GeminiTransformService + Unsolicited Email Wrapper Stripper"]
     end
 
     subgraph OS_Delivery ["4. Win32 Caret Guard, Rich Paste and Auto-Learner"]
         RestoreMacros --> CaretGuard["🔒 Win32 Caret Context & Password Field Guard"]
+        TransformSvc --> CaretGuard
         CaretGuard --> FormatCheck{"Contains Markdown / HTML?"}
         FormatCheck -->|"Yes"| RichPaste["📋 Dual Win32 CF_HTML + CF_UNICODETEXT Paste"]
         FormatCheck -->|"No"| PlainPaste["⌨️ Clipboard-Safe Win32 Paste"]

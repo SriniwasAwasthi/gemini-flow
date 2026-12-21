@@ -246,42 +246,72 @@ def capture_all():
 
         dlg.close()
 
-        # 3. Capture Floating HUD (00-floating-hud.png)
+        # 3. Capture Floating HUD (00-floating-hud.png) — Idle Drop + Active Listening Pill
         try:
+            from PyQt6.QtGui import QFont
+
+            def _settle_hud(widget, duration_s: float = 0.75):
+                steps = max(10, int(duration_s / 0.02))
+                for _ in range(steps):
+                    app.processEvents()
+                    time.sleep(0.02)
+
             hud = FloatingHUD(cfg)
+            hud.show()
+            _settle_hud(hud, 0.75)
+            idle_pix = hud.grab()
+            idle_w, idle_h = hud.width(), hud.height()
+
             hud.show_state(FloatingHUD.STATE_LISTENING)
             hud.update_volume(0.75)
-            hud.show()
-            for _ in range(15):
-                app.processEvents()
-                time.sleep(0.02)
-            hud_pix = hud.grab()
-            hud_save_p = out_dir / "00-floating-hud.png"
-            hud_pix.save(str(hud_save_p), "PNG")
+            _settle_hud(hud, 0.75)
+            # Keep peak bar levels lively for capture
+            hud.update_volume(0.75)
+            app.processEvents()
+            listen_pix = hud.grab()
+            listen_w, listen_h = hud.width(), hud.height()
+
             hud.close()
 
-            try:
-                canvas_w, canvas_h = 800, 260
-                canvas = QPixmap(canvas_w, canvas_h)
-                canvas.fill(QColor(11, 15, 25))
-                p = QPainter(canvas)
-                p.setRenderHint(QPainter.RenderHint.Antialiasing)
-                p.setPen(QPen(QColor(30, 41, 59), 1))
-                p.drawRect(0, 0, canvas_w - 1, canvas_h - 1)
-                glow_w, glow_h = hud_pix.width() + 40, hud_pix.height() + 40
-                glow_x = (canvas_w - glow_w) // 2
-                glow_y = (canvas_h - glow_h) // 2
-                glow_path = QPainterPath()
-                glow_path.addRoundedRect(QRectF(glow_x, glow_y, glow_w, glow_h), 24, 24)
-                p.fillPath(glow_path, QColor(24, 33, 56))
-                hud_x = (canvas_w - hud_pix.width()) // 2
-                hud_y = (canvas_h - hud_pix.height()) // 2
-                p.drawPixmap(hud_x, hud_y, hud_pix)
-                p.end()
-                canvas.save(str(hud_save_p), "PNG")
-                print(f"Captured Floating HUD -> {hud_save_p.name} [{canvas_w}x{canvas_h}] (Showcase Canvas)")
-            except Exception:
-                print(f"Captured Floating HUD -> {hud_save_p.name} [{hud_pix.width()}x{hud_pix.height()}] (Fallback)")
+            hud_save_p = out_dir / "00-floating-hud.png"
+            dpr = max(1.0, float(listen_pix.devicePixelRatio()))
+            canvas_w, canvas_h = 820, 220
+            canvas = QPixmap(int(canvas_w * dpr), int(canvas_h * dpr))
+            canvas.setDevicePixelRatio(dpr)
+            canvas.fill(QColor(11, 15, 25))
+            p = QPainter(canvas)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+
+            # Subtle outer border
+            p.setPen(QPen(QColor(30, 41, 59), 1))
+            p.drawRoundedRect(QRectF(0.5, 0.5, canvas_w - 1, canvas_h - 1), 14, 14)
+
+            # Left card: Idle Drop (36x36) | Right card: Active Dictation Pill (156x40)
+            cards = [
+                ("IDLE DROP (36x36)", idle_pix, idle_w, idle_h, 40, 240),
+                ("ACTIVE LISTENING PILL (156x40 · Ctrl+Space)", listen_pix, listen_w, listen_h, 300, 480),
+            ]
+            label_font = QFont("Segoe UI", 9, QFont.Weight.DemiBold)
+            p.setFont(label_font)
+            for title, pix, lw, lh, card_x, card_w in cards:
+                card_rect = QRectF(card_x, 26, card_w, 168)
+                card_path = QPainterPath()
+                card_path.addRoundedRect(card_rect, 18, 18)
+                p.fillPath(card_path, QColor(18, 25, 43))
+                p.setPen(QPen(QColor(42, 56, 86), 1))
+                p.drawPath(card_path)
+
+                p.setPen(QColor(148, 163, 184))
+                p.drawText(QRectF(card_x, 150, card_w, 28), Qt.AlignmentFlag.AlignCenter, title)
+
+                px = card_x + (card_w - lw) / 2.0
+                py = 26 + (128 - lh) / 2.0
+                p.drawPixmap(QRectF(px, py, lw, lh), pix, QRectF(0, 0, pix.width(), pix.height()))
+
+            p.end()
+            canvas.save(str(hud_save_p), "PNG")
+            print(f"Captured Floating HUD -> {hud_save_p.name} [{canvas.width()}x{canvas.height()} @ {dpr}x DPR]")
         except Exception as e:
             print(f"HUD capture notice: {e}")
 
