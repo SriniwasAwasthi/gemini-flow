@@ -4,7 +4,6 @@ Leverages Deepgram Nova-3 with Custom Dictionary keyword biasing (keyterms)
 for sub-second transcription.
 """
 import os
-import json
 import time
 import logging
 from typing import List, Dict, Any, Optional, Tuple

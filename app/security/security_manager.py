@@ -10,7 +10,7 @@ import ctypes
 import logging
 from ctypes import wintypes
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Optional, Any
 
 logger = logging.getLogger("GeminiFlow.Security")
 
@@ -126,10 +126,6 @@ class SecurityManager:
         elif cipher.startswith(b"B64:"):
             return base64.b64decode(cipher[4:]).decode("utf-8", errors="ignore")
         return ""
-
-    @staticmethod
-    def mask_api_key(api_key: str) -> str:
-        return SecurityManager.mask_key(api_key)
 
     @staticmethod
     def _clean_key(key: Any) -> str:
@@ -292,17 +288,3 @@ class SecurityManager:
                 retained.append(entry)
 
         return retained, purged
-
-    def purge_all_local_data(self) -> Dict[str, bool]:
-        """One-click privacy purge of local history, logs, and performance metrics."""
-        results = {}
-        for fname in ["history.json", "performance_metrics.json", "gemini_flow.log", ".credentials.bin"]:
-            target = self.app_dir / fname
-            if target.exists():
-                try:
-                    target.unlink()
-                    results[fname] = True
-                except Exception as e:
-                    logger.error(f"Failed to delete {fname}: {e}")
-                    results[fname] = False
-        return results

@@ -3,12 +3,11 @@ Universal Offline Speech Recognition Backend via Sherpa-ONNX.
 Part of Gemini Flow Ultra-Low Latency Subsystem.
 """
 import io
-import os
 import wave
 import logging
 import threading
 from pathlib import Path
-from typing import Tuple, Optional, Any, Dict
+from typing import Tuple, Optional, Any
 import numpy as np
 
 logger = logging.getLogger("GeminiFlow.SherpaONNX")

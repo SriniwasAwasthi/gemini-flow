@@ -7,9 +7,7 @@ import time
 import logging
 from enum import Enum
 from dataclasses import dataclass
-from typing import Optional, List, Callable, Tuple, Any, Dict
-
-import pyperclip
+from typing import Optional, List, Callable, Tuple, Dict
 
 logger = logging.getLogger("GeminiFlow.Reliability")
 
@@ -262,24 +260,3 @@ class FallbackHandler:
             retries_attempted=retries_count,
             error_message=friendly_final
         )
-
-    @staticmethod
-    def safe_insert_text(text: str, insert_action: Callable[[], None]) -> Tuple[bool, str]:
-        """
-        Executes text insertion. If insertion fails or window loses focus,
-        safely persists text to the system clipboard and notifies user.
-        """
-        try:
-            # First, copy to clipboard so the text is safe no matter what
-            pyperclip.copy(text)
-            # Execute keyboard paste action
-            insert_action()
-            return True, "Inserted successfully"
-        except Exception as e:
-            logger.warning(f"Direct insertion failed ({e}). Text is safe on clipboard.")
-            try:
-                pyperclip.copy(text)
-                return True, "Copied to clipboard (direct insertion unavailable)"
-            except Exception as clip_err:
-                logger.error(f"Clipboard fallback failed: {clip_err}")
-                return False, f"Insertion error: {e}"

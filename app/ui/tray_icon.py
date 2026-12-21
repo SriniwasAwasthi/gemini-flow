@@ -4,7 +4,7 @@ Provides background presence, quick status, settings access, and context menu.
 """
 import logging
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
-from PyQt6.QtWidgets import QSystemTrayIcon, QMenu, QApplication
+from PyQt6.QtWidgets import QSystemTrayIcon, QMenu
 from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QBrush, QAction
 
 from .luxury_theme import svg_icon

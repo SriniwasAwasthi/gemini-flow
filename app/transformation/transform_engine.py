@@ -7,10 +7,9 @@ import re
 import logging
 from enum import Enum
 from dataclasses import dataclass
-from typing import Dict, Optional, Any, List, Tuple
+from typing import Dict, Optional, Any, List
 
 from app.intelligence.app_intelligence import AppContext
-from app.router.model_router import ModelRouter
 
 logger = logging.getLogger("GeminiFlow.TransformEngine")
 
@@ -1155,11 +1154,6 @@ class TransformEngine:
             f"<constraints>\n{constraints_block}\n</constraints>\n\n"
             f"<output_format>\n{output_format}\n</output_format>"
         )
-
-    @classmethod
-    def _build_15_section_prompt_from_content(cls, raw: str) -> str:
-        """Alias for _build_5_part_prompt_from_content to ensure 5-part blueprint format."""
-        return cls._build_5_part_prompt_from_content(raw)
 
     @classmethod
     def convert_to_prompt(cls, text: str, model_client: Optional[Any] = None) -> str:

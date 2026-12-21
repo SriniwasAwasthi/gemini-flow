@@ -13,7 +13,6 @@ import re
 import math
 import time
 import wave
-import json
 import base64
 import inspect
 import logging
@@ -1605,57 +1604,6 @@ class UnifiedTranscriptionEngine:
 
         # Fallback
         return self._transcribe_faster_whisper(wav_bytes, duration)
-
-    # -------------------------------------------------------------------------
-    # MODEL 4: OLLAMA GEMMA (Stage 1 faster-whisper ASR + Stage 2 Gemma Text Polish)
-    # -------------------------------------------------------------------------
-    def _transcribe_ollama_gemma(self, wav_bytes: bytes, audio_seconds: float, language: str = "en") -> Transcript:
-        """
-        Executes the two-stage hybrid offline pipeline:
-        Stage 1: Speech-to-text via faster-whisper
-        Stage 2: Text polish & grammar clean-up via local Ollama Gemma 2B
-        Note: Gemma 2B is text-only; audio is NEVER sent to Ollama directly.
-        """
-        from app.intelligence.ollama_engine import OllamaEngine
-        from app.intelligence.post_processing import post_process_transcript
-
-        # Stage 1: Local Whisper ASR
-        whisper_transcript = self._transcribe_faster_whisper(wav_bytes, audio_seconds, language=language)
-        raw_text = whisper_transcript.text
-        if not raw_text or not raw_text.strip():
-            return whisper_transcript
-
-        # Stage 2: Ollama Gemma 2B text cleanup
-        if OllamaEngine.ensure_daemon_running(timeout=1.0) and OllamaEngine.is_available():
-            def _ollama_polish(chunk_text: str, prompt_override: str) -> Tuple[bool, str]:
-                return OllamaEngine.polish_text(chunk_text, model_name="gemma2:2b", prompt_override=prompt_override)
-
-            polished_text = post_process_transcript(
-                raw_text=raw_text,
-                grammar_polish_enabled=True,
-                polish_fn=_ollama_polish
-            )
-            return Transcript(
-                text=polished_text,
-                segments=whisper_transcript.segments,
-                audio_seconds=audio_seconds,
-                covered_seconds=whisper_transcript.covered_seconds,
-                model="ollama-gemma2",
-                success=True
-            )
-
-        # Fallback to deterministic clean-up if Ollama is not available
-        from app.intelligence.post_processing import deterministic_cleanup
-        clean_text = deterministic_cleanup(raw_text)
-        return Transcript(
-            text=clean_text,
-            segments=whisper_transcript.segments,
-            audio_seconds=audio_seconds,
-            covered_seconds=whisper_transcript.covered_seconds,
-            model="ollama-gemma2",
-            warnings=["Ollama daemon not running; used deterministic post-processing."],
-            success=True
-        )
 
     # -------------------------------------------------------------------------
     # MODEL -1: DEEPGRAM NOVA-3 (STREAMING CLOUD ASR)

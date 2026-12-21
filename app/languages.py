@@ -195,20 +195,6 @@ def get_all_languages() -> List[LanguageItem]:
     return list(LANGUAGES_DB)
 
 
-def get_supported_backends(lang_code_or_name: str) -> List[str]:
-    """Returns the list of ASR backends supporting the given language."""
-    item = get_language_by_code(lang_code_or_name) or get_language_by_name(lang_code_or_name)
-    code = (item.code if item else str(lang_code_or_name or "")).strip().lower()
-    if not code:
-        return []
-    backends = ["Gemini", "Groq Whisper"]
-    if code in DEEPGRAM_NOVA3_CODES or code.split("-")[0] in DEEPGRAM_NOVA3_CODES:
-        backends.append("Deepgram Nova-3")
-    if code == "en" or code.startswith("en-"):
-        backends.append("Offline (.en)")
-    return backends
-
-
 def is_language_supported_by_backend(lang_code_or_name: str, backend: str) -> bool:
     """Checks whether a specific ASR backend supports the given language."""
     item = get_language_by_code(lang_code_or_name) or get_language_by_name(lang_code_or_name)

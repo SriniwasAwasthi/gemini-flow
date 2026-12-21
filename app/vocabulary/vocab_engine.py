@@ -1122,12 +1122,6 @@ class VocabularyEngine:
         engine = cls.get_instance()
         return engine.normalize(text)
 
-    @classmethod
-    def normalize_string(cls, text: str) -> str:
-        """Classmethod helper to quickly normalize text with default vocabulary."""
-        engine = cls()
-        return engine.normalize(text)
-
 
 VocabularyEngine.apply_replacements = VocabularyEngine.normalize
 VocabEngine = VocabularyEngine

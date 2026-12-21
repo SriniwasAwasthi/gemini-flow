@@ -7,8 +7,8 @@ appears as the FIRST words of the dictation.
 import ast
 import re
 import difflib
-from dataclasses import dataclass, field
-from typing import List, Dict, Any, Optional, Callable, Tuple, Set
+from dataclasses import dataclass
+from typing import List, Dict, Optional, Callable, Tuple, Set
 
 from app.intelligence.post_processing import fidelity_gate, extract_numbers_and_symbols
 

@@ -110,16 +110,6 @@ class StreamingHypothesisReconciler:
 
         return self.get_current_text()
 
-    def commit_stable(self, stable_phrase: str):
-        clean = stable_phrase.strip()
-        if not clean:
-            return
-        if self.committed_text:
-            self.committed_text = f"{self.committed_text} {clean}".strip()
-        else:
-            self.committed_text = clean
-        self.mutable_partial_text = ""
-
     def finalize(self, final_hypothesis: str = "") -> str:
         if final_hypothesis and final_hypothesis.strip():
             hyp = ModelOutputNormalizer.normalize_text(final_hypothesis).strip()

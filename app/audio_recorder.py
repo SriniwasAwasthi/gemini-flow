@@ -9,7 +9,6 @@ Features:
 - 30-minute safety cap and crash resilience.
 """
 import io
-import math
 import os
 import queue
 import time
@@ -34,7 +33,7 @@ def _get_scipy_resamplers():
         _scipy_interpolate = interpolate
     return _scipy_signal, _scipy_interpolate
 
-from app.audio.noise_suppressor import NoiseSuppressor, condition_audio_for_transcription
+from app.audio.noise_suppressor import NoiseSuppressor
 
 logger = logging.getLogger("GeminiFlow.AudioRecorder")
 
@@ -1878,10 +1877,6 @@ class AudioRecorder:
         if len(arr) > 0:
             arr = self._condition_audio_chunk(arr)
         return self._encode_pcm16_wav(arr)
-
-    @property
-    def current_amplitude(self) -> float:
-        return self._current_amplitude
 
     def get_diagnostics(self) -> Dict[str, Any]:
         """Returns comprehensive diagnostic dictionary for audio capture subsystem.

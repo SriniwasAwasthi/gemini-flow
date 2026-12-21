@@ -8,7 +8,7 @@ import re
 import wave
 import logging
 from collections import Counter
-from typing import List, Tuple, Optional
+from typing import List, Tuple
 import numpy as np
 
 logger = logging.getLogger("GeminiFlow.Chunker")

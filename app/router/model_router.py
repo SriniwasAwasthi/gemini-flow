@@ -6,10 +6,9 @@ Curated to the fastest, production-verified models:
 3. offline-whisper (Offline Whisper AI - 100% Local On-Device)
 4. ollama-gemma2 (Ollama Gemma 2B - 100% Local GPU Offline Brain)
 """
-import time
 import logging
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional
 
 logger = logging.getLogger("GeminiFlow.ModelRouter")
 
@@ -116,12 +115,6 @@ class ModelRouter:
         self.default_model = default_model
         self.model_registry = MODEL_REGISTRY
 
-    def get_metadata(self, model_name: str) -> ModelMetadata:
-        return self.model_registry.get(
-            model_name,
-            self.model_registry.get("gemini-3.5-flash", list(self.model_registry.values())[0])
-        )
-
     @classmethod
     def route_model(
         cls,
@@ -194,8 +187,3 @@ class ModelRouter:
             reason="Ultra-low latency Gemini 3.5 Flash-Lite (< 1.0s turnaround)",
             is_auto=True
         )
-
-    def mark_model_health(self, model_name: str, status: str):
-        """Updates availability state for dynamic reliability routing."""
-        if model_name in self.model_registry:
-            self.model_registry[model_name].availability = status

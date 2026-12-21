@@ -6,7 +6,6 @@ personal vocabulary normalization, and telemetry metrics tracking.
 """
 import io
 import re
-import json
 import time
 import base64
 import logging
@@ -18,7 +17,7 @@ from urllib3.util.retry import Retry
 import threading
 
 from app.router.model_router import ModelRouter
-from app.reliability.fallback_handler import FallbackHandler, ExecutionResult, APIErrorType
+from app.reliability.fallback_handler import FallbackHandler, ExecutionResult
 from app.vocabulary.vocab_engine import VocabEngine
 from app.benchmark.benchmark_engine import MetricsTracker
 from app.transformation.transform_engine import TransformEngine, TransformType

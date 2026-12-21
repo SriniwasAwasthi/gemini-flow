@@ -12,7 +12,7 @@ Provides real-time cognitive linguistic processing:
 """
 import re
 import logging
-from typing import List, Optional
+from typing import List
 
 logger = logging.getLogger("GeminiFlow.AIPolishBrain")
 
@@ -1280,45 +1280,6 @@ class AIPolishBrain:
             t = re.sub(r'(?<=[.!?])\s+(' + tr + ')', r'\n\n\1', t)
 
         return t
-
-    @classmethod
-    def extract_vocabulary_and_terms(cls, text: str) -> str:
-        """
-        Extracts key technical vocabulary, proper nouns, and significant terms
-        from spoken text when explicitly requested by the user.
-        """
-        if not text or not text.strip():
-            return ""
-
-        import re
-        words = re.findall(r'\b[A-Za-z0-9_\-\.\$₹€£]+\b', text)
-        stopwords = {
-            'the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with',
-            'by', 'from', 'as', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'have',
-            'has', 'had', 'do', 'does', 'did', 'can', 'could', 'will', 'would', 'shall',
-            'should', 'may', 'might', 'must', 'i', 'you', 'he', 'she', 'it', 'we', 'they',
-            'me', 'him', 'her', 'us', 'them', 'my', 'your', 'his', 'its', 'our', 'their',
-            'this', 'that', 'these', 'those', 'what', 'which', 'who', 'whom', 'whose',
-            'when', 'where', 'why', 'how', 'all', 'any', 'both', 'each', 'few', 'more',
-            'most', 'other', 'some', 'such', 'no', 'nor', 'not', 'only', 'own', 'same',
-            'so', 'than', 'too', 'very', 's', 't', 'just', 'don', 'now', 'also', 'first',
-            'second', 'third', 'main', 'things', 'yesterday'
-        }
-        seen = set()
-        key_terms = []
-        for w in words:
-            w_clean = re.sub(r'^[^\w]+|[^\w]+$', '', w)
-            if len(w_clean) > 2 and w_clean.lower() not in stopwords:
-                key = w_clean.lower()
-                if key not in seen:
-                    seen.add(key)
-                    key_terms.append(w_clean)
-
-        if not key_terms:
-            return text
-
-        bullets = [f"• {t}" for t in key_terms[:30]]
-        return "Key Vocabulary & Terms Extracted:\n" + "\n".join(bullets)
 
     @classmethod
     def polish_speech(cls, text: str, cleanup_level: str = "medium", writing_style: str = "auto") -> str:

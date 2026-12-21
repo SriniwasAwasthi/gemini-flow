@@ -9,8 +9,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from PyQt6.QtCore import Qt, QByteArray, QEvent, QRectF, QSize, pyqtSignal
 from PyQt6.QtGui import (
-    QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath,
-    QPen, QPixmap
+    QBrush, QColor, QIcon, QLinearGradient, QPainter, QPen, QPixmap
 )
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import (
@@ -396,11 +395,6 @@ class FailoverPipelineWidget(QFrame):
         lay.addWidget(lbl_name)
         lay.addWidget(lbl_desc)
         return box, lbl_step, lbl_name, lbl_desc
-
-    def update_active_model(self, model_code: str):
-        name, desc = self.STAGE_META.get(model_code, (model_code or "Active Model", "Primary dictation engine"))
-        self.n1_name.setText(name)
-        self.n1_desc.setText(desc)
 
     def set_theme(self, is_light: bool):
         self._is_light = is_light

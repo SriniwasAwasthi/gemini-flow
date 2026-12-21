@@ -1051,52 +1051,17 @@ class ConfigManager:
             return ""
         return sanitize_api_key(os.environ.get("DEEPGRAM_API_KEY", ""))
 
-    def set_deepgram_api_key(self, api_key: str) -> None:
-        """Persists Deepgram API key to configuration and environment."""
-        cleaned = sanitize_api_key(api_key)
-        self.config["deepgram_api_key"] = cleaned
-        if hasattr(self, "_explicit_keys"):
-            self._explicit_keys.add("deepgram_api_key")
-        if cleaned:
-            os.environ["DEEPGRAM_API_KEY"] = cleaned
-        self.save_config()
-
     def get_asr_provider(self) -> str:
         return self.config.get("asr_provider", "auto")
-
-    def set_asr_provider(self, provider: str) -> None:
-        self.config["asr_provider"] = provider
-        self.save_config()
 
     def get_cleanup_level(self) -> str:
         return self.config.get("cleanup_level", "auto")
 
-    def set_cleanup_level(self, level: str) -> None:
-        if level in ("auto", "none", "light", "medium"):
-            self.config["cleanup_level"] = level
-            self.save_config()
-
     def get_writing_style(self) -> str:
         return self.config.get("writing_style", "auto")
 
-    def set_writing_style(self, style: str) -> None:
-        self.config["writing_style"] = style
-        self.save_config()
-
     def get_whisper_mode(self) -> bool:
         return bool(self.config.get("whisper_mode", False) or self.config.get("whisper_mode_enabled", False))
-
-    def set_whisper_mode(self, enabled: bool) -> None:
-        self.config["whisper_mode"] = bool(enabled)
-        self.config["whisper_mode_enabled"] = bool(enabled)
-        self.save_config()
-
-    def get_vision_guided_mode(self) -> bool:
-        return bool(self.config.get("vision_guided_enabled", False))
-
-    def set_vision_guided_mode(self, enabled: bool) -> None:
-        self.config["vision_guided_enabled"] = bool(enabled)
-        self.save_config()
 
     def get(self, key: str, default: Any = None) -> Any:
         with self._lock:
@@ -1309,32 +1274,11 @@ class ConfigManager:
     def get_voice_hotkey_history(self) -> List[Dict[str, str]]:
         return self.config.get("voice_hotkey_history", DEFAULT_CONFIG["voice_hotkey_history"])
 
-    def add_voice_hotkey_history(self, display: str, internal: str) -> None:
-        history = self.get_voice_hotkey_history()
-        history = [h for h in history if h.get("internal") != internal]
-        history.insert(0, {"display": display, "internal": internal})
-        self.config["voice_hotkey_history"] = history[:8]
-        self.save_config()
-
     def get_prompt_hotkey_history(self) -> List[Dict[str, str]]:
         return self.config.get("prompt_hotkey_history", DEFAULT_CONFIG["prompt_hotkey_history"])
 
-    def add_prompt_hotkey_history(self, display: str, internal: str) -> None:
-        history = self.get_prompt_hotkey_history()
-        history = [h for h in history if h.get("internal") != internal]
-        history.insert(0, {"display": display, "internal": internal})
-        self.config["prompt_hotkey_history"] = history[:8]
-        self.save_config()
-
     def get_transform_hotkey_history(self) -> List[Dict[str, str]]:
         return self.config.get("transform_hotkey_history", DEFAULT_CONFIG["transform_hotkey_history"])
-
-    def add_transform_hotkey_history(self, display: str, internal: str) -> None:
-        history = self.get_transform_hotkey_history()
-        history = [h for h in history if h.get("internal") != internal]
-        history.insert(0, {"display": display, "internal": internal})
-        self.config["transform_hotkey_history"] = history[:8]
-        self.save_config()
 
     def get_transform_hotkey(self) -> str:
         return self.config.get("transform_hotkey") or self.config.get("hotkey_transform", "<alt>+t")
@@ -1348,37 +1292,11 @@ class ConfigManager:
     def get_auto_prompt_conversion(self) -> bool:
         return bool(self.config.get("auto_prompt_conversion", False))
 
-    def set_auto_prompt_conversion(self, enabled: bool) -> None:
-        self.config["auto_prompt_conversion"] = bool(enabled)
-        self.save_config()
-
-    def get_dsp_fan_filter_enabled(self) -> bool:
-        return bool(self.config.get("dsp_fan_filter_enabled", False))
-
-    def set_dsp_fan_filter_enabled(self, enabled: bool) -> None:
-        self.config["dsp_fan_filter_enabled"] = bool(enabled)
-        self.save_config()
-
     def get_dsp_noise_gate_enabled(self) -> bool:
         return bool(self.config.get("dsp_noise_gate_enabled", False))
 
-    def set_dsp_noise_gate_enabled(self, enabled: bool) -> None:
-        self.config["dsp_noise_gate_enabled"] = bool(enabled)
-        self.save_config()
-
-    def get_dsp_noise_gate_threshold_db(self) -> float:
-        return float(self.config.get("dsp_noise_gate_threshold_db", -42.0))
-
-    def set_dsp_noise_gate_threshold_db(self, threshold_db: float) -> None:
-        self.config["dsp_noise_gate_threshold_db"] = float(threshold_db)
-        self.save_config()
-
     def get_offline_fallback_enabled(self) -> bool:
         return bool(self.config.get("offline_fallback_enabled", True))
-
-    def set_offline_fallback_enabled(self, enabled: bool) -> None:
-        self.config["offline_fallback_enabled"] = bool(enabled)
-        self.save_config()
 
     def get_selected_languages(self) -> List[str]:
         langs = self.config.get("selected_languages", ["English"])

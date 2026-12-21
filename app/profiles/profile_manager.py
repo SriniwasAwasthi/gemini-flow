@@ -184,9 +184,6 @@ class ProfileManager:
         except Exception as e:
             logger.error(f"Error saving custom profiles: {e}")
 
-    def get_all_profiles(self) -> List[Profile]:
-        return list(self.profiles.values())
-
     def get_profile(self, profile_id: str) -> Optional[Profile]:
         return self.profiles.get(profile_id)
 
@@ -206,14 +203,5 @@ class ProfileManager:
             return False
         profile.is_builtin = False
         self.profiles[profile.id] = profile
-        self.save_custom_profiles()
-        return True
-
-    def delete_profile(self, profile_id: str) -> bool:
-        if profile_id in BUILTIN_PROFILES or profile_id not in self.profiles:
-            return False
-        del self.profiles[profile_id]
-        if self.active_profile_id == profile_id:
-            self.active_profile_id = BuiltinProfiles.CODING
         self.save_custom_profiles()
         return True

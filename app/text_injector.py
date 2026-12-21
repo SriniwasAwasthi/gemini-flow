@@ -11,9 +11,8 @@ import time
 import threading
 import logging
 import ctypes
-import subprocess
 from pathlib import Path
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Optional, Dict, List, Tuple
 
 logger = logging.getLogger("GeminiFlow.TextInjector")
 
@@ -796,27 +795,5 @@ class TextInjector:
         """Safely reads current clipboard text without modifying it."""
         try:
             return (pyperclip.paste() or "").strip() if pyperclip else ""
-        except Exception:
-            return ""
-
-    def get_surrounding_text_context(self) -> str:
-        """
-        Safely inspects the text immediately preceding the cursor in the active window.
-        Uses Windows UI Automation with a strict privacy guard:
-        - NEVER reads password fields or secure inputs.
-        - Times out in < 50ms so it never lags dictation.
-        """
-        try:
-            hwnd = ctypes.windll.user32.GetForegroundWindow()
-            if not hwnd:
-                return ""
-            length = ctypes.windll.user32.GetWindowTextLengthW(hwnd)
-            if length > 0:
-                buf = ctypes.create_unicode_buffer(length + 1)
-                ctypes.windll.user32.GetWindowTextW(hwnd, buf, length + 1)
-                title = buf.value.lower()
-                if any(sec in title for sec in ("password", "credential", "keepass", "1password", "bitwarden", "auth")):
-                    return ""
-            return ""
         except Exception:
             return ""

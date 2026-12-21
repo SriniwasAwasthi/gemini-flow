@@ -6,7 +6,7 @@ Provides decoupled, interchangeable speech recognition engines:
 3. Offline / Zero-Retention Mode (Local faster-whisper-large-v3-turbo int8) - Privacy fallback
 """
 from abc import ABC, abstractmethod
-from typing import List, Dict, Any, Optional, Callable, Tuple
+from typing import List, Dict, Any, Optional, Tuple
 import logging
 
 logger = logging.getLogger("GeminiFlow.ASRInterface")

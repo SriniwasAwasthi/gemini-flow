@@ -1025,39 +1025,6 @@ class GeminiTransformService:
 
         return res
 
-    def enforce_language_selection(
-        self,
-        text: str,
-        selected_languages: List[str],
-        detected_language: str = "",
-    ) -> GeminiTransformResult:
-        """
-        Enforces the user's Spoken Language Selection rules on transcribed text:
-        - If the spoken/detected language IS in selected_languages: keep & polish in authentic native script.
-        - If the spoken/detected language is NOT in selected_languages: translate accurately into English.
-        """
-        raw = (text or "").strip()
-        if not raw:
-            return GeminiTransformResult(success=False, error_type="EMPTY_INPUT", error_message="Empty text.")
-
-        from app.languages import format_language_prompt_instruction
-        lang_rules = format_language_prompt_instruction(selected_languages)
-        det_note = f"\nDetected Spoken Language from Audio: {detected_language}\n" if detected_language else "\n"
-        sys_prompt = (
-            "You are a precision multilingual dictation processor. "
-            "Follow the Active Spoken Language Constraints strictly:\n"
-            "1. If the input text is in one of the AUTHORIZED languages listed below, output ONLY the cleaned, properly punctuated text in that language's authentic native script (do NOT translate authorized languages).\n"
-            "2. If the input text is in ANY language NOT in the authorized list below, accurately TRANSLATE the full meaning into natural, grammatical English.\n"
-            "3. Output ONLY the final text with zero preamble, quotes, or explanations."
-            f"{det_note}{lang_rules}"
-        )
-        return self.generate(
-            system_instruction=sys_prompt,
-            user_content=raw,
-            temperature=0.0,
-            max_tokens=min(4096, max(512, len(raw) * 2 + 256)),
-        )
-
     @staticmethod
     def extract_uncertain_spans(
         raw_text: str,

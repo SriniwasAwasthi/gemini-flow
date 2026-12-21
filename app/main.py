@@ -26,11 +26,11 @@ import winsound
 
 from pathlib import Path
 
-from typing import Tuple, Optional, Dict, Any, List, Callable
+from typing import Tuple, Optional, Dict, Any, List
 
 from PyQt6.QtCore import Qt, QObject, pyqtSignal
 
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtWidgets import QApplication
 
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 
@@ -315,12 +315,6 @@ def terminate_other_gemini_flow_instances(exclude_pid: int = None):
 
         pass
 
-def kill_zombie_process_if_any():
-
-    """Kills any stuck or unresponsive background instance."""
-
-    terminate_other_gemini_flow_instances()
-
 def notify_running_instance(command: str = "SHOW") -> bool:
 
     """Notifies the already running instance to perform an action (e.g. SHOW, RESTART)."""
@@ -527,12 +521,6 @@ def force_window_to_foreground(window):
     except Exception:
         pass
 
-def is_already_running() -> bool:
-
-    """Legacy compatibility check."""
-
-    return not acquire_app_mutex()
-
 from .config import ConfigManager, ensure_desktop_shortcuts, setup_windows_startup, is_windows_startup_enabled
 
 from .gemini_engine import GeminiEngine
@@ -556,7 +544,7 @@ from .intelligence.app_intelligence import AppIntelligenceManager
 from .transcription.engine import UnifiedTranscriptionEngine
 from .transcription.context_reconciler import CumulativeContextReconciler
 
-from .commands import match_spoken_command, COMMAND_MAP
+from .commands import match_spoken_command
 
 # Configure logging with bulletproof fallback
 
@@ -3608,96 +3596,6 @@ class GeminiFlowApp:
         if res.success and res.text:
             return True, res.text
         return False, res.error_message or f"Command '{getattr(cmd, 'name', 'Command')}' failed."
-
-    def _get_llm_polish_fn(self, active_model: str):
-
-        """Returns the LLM copy-editor function for the active model."""
-        groq_k = (
-            self.config.get_groq_api_key()
-            if hasattr(self.config, "get_groq_api_key")
-            else (self.config.get("groq_api_key") or "")
-        )
-        if groq_k:
-            def _groq_fast_polish(raw_chunk: str, prompt: str) -> Tuple[bool, str]:
-                service = getattr(self, "gemini_transform_service", None)
-                if service is None:
-                    from app.transformation.gemini_transform_service import GeminiTransformService
-                    service = GeminiTransformService(config_manager=self.config)
-                    self.gemini_transform_service = service
-                res = service.transform_universal_text(raw_chunk, custom_instruction=prompt)
-                return res.success, res.text if (res.success and res.text) else raw_chunk
-            return _groq_fast_polish
-
-        if "offline" in active_model.lower() or "whisper" in active_model.lower():
-
-            from app.intelligence.ollama_engine import OllamaEngine
-
-            if OllamaEngine.is_available():
-
-                return lambda raw_chunk, prompt: OllamaEngine.polish_text(raw_text=raw_chunk, prompt_override=prompt)
-
-            return None
-
-        elif "ollama" in active_model.lower() or "gemma" in active_model.lower() or "qwen" in active_model.lower():
-
-            from app.intelligence.ollama_engine import OllamaEngine
-            pref_cand = self.config.get("ollama_model") or (
-                "qwen3:1.7b" if "qwen" in active_model.lower() else ("gemma2:2b" if "gemma" in active_model.lower() else None)
-            )
-            if pref_cand and "qwen2.5" in str(pref_cand).lower():
-                pref_cand = "qwen3:1.7b"
-            ol_model = OllamaEngine.get_preferred_model(pref_cand)
-            return lambda raw_chunk, prompt: OllamaEngine.polish_text(raw_text=raw_chunk, model_name=ol_model, prompt_override=prompt, timeout=6.0)
-
-        else:
-
-            api_key = self.config.get_api_key()
-
-            if not api_key:
-
-                return None
-
-            def _gemini_polish(raw_chunk: str, prompt: str) -> Tuple[bool, str]:
-
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{active_model}:generateContent"
-
-                payload_data = {
-
-                    "contents": [{"parts": [{"text": prompt}]}],
-
-                    "generationConfig": {"temperature": 0.0, "maxOutputTokens": 2048}
-
-                }
-
-                try:
-
-                    res = self.gemini.session.post(
-
-                        url,
-
-                        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
-
-                        json=payload_data,
-
-                        timeout=(4.0, 10.0)
-
-                    )
-
-                    if res.status_code == 200:
-
-                        data = res.json()
-
-                        parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-
-                        return True, "".join([p.get("text", "") for p in parts]).strip()
-
-                except Exception as e:
-
-                    logger.debug(f"Gemini polish request note: {e}")
-
-                return False, ""
-
-            return _gemini_polish
 
     def retranscribe_last_recording(self):
 
