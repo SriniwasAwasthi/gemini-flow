@@ -743,17 +743,18 @@ class VocabularyEngine:
             for e in self.entries:
                 if not e.enabled:
                     continue
+                if str(getattr(e, "category", "") or "").strip().lower() == "personal":
+                    continue
                 ct = (e.canonical_term or "").strip()
                 if not ct or " " in ct and len(ct.split()) > 3:
                     continue
                 if getattr(e, "auto_learned", False):
-                    auto_learned_terms.append(ct)
+                    continue
                 elif ct.lower() in _BUILTIN_VOCAB_TERMS_SET:
-                    if e.category != "Personal":
-                        builtin_terms.append(ct)
+                    builtin_terms.append(ct)
                 else:
                     user_terms.append(ct)
-            ordered = auto_learned_terms + user_terms + builtin_terms
+            ordered = user_terms + builtin_terms
             if ordered:
                 return "Vocabulary: " + ", ".join(ordered[:max_terms]) + "."
             return "Clean speech dictation, proper grammar, accurate punctuation."
@@ -868,6 +869,24 @@ class VocabularyEngine:
         # Preserve authentic greetings/self-introductions
         if "i am " in result.lower() and not _V_MY_NAME_RE.search(result) and not _V_GREETING_INTRO_RE.match(result):
             result = _V_TRAILING_NAME_RE.sub('', result).strip()
+
+        # Also strip unsolicited trailing OS username / profile name echoes after terminal punctuation
+        try:
+            import os as _os
+            from pathlib import Path as _Path
+            _u_toks = [
+                w for raw_u in (_os.environ.get("USERNAME", ""), _Path.home().name)
+                for w in re.findall(r"[A-Za-z]{3,}", str(raw_u or ""))
+            ]
+            if _u_toks and not _V_MY_NAME_RE.search(result) and not _V_GREETING_INTRO_RE.match(result):
+                _u_alt = "|".join(re.escape(t) for t in set(_u_toks))
+                _trail_os_pat = re.compile(
+                    r'(?<=[.!?])\s+(?:(?:' + _u_alt + r')(?:\s+(?:' + _u_alt + r'))?)[.!?]?\s*$',
+                    re.IGNORECASE,
+                )
+                result = _trail_os_pat.sub('', result).strip()
+        except Exception:
+            pass
 
         # Pass 1: Clean punctuation and whitespace corrections
         result = re.sub(r'^\s*Oh,?\s+(?=hey|hello|hi)', '', result, flags=re.IGNORECASE)
@@ -1010,6 +1029,11 @@ class VocabularyEngine:
         import difflib
         active_scope = str(app_scope or "global").strip().lower()
         result = self.collapse_repetitions_and_stutters(text)
+        # Phonetic & contextual acoustic confusion guards (generic ESL/code contexts)
+        result = re.sub(r'\bpass(?:ed)?\s+the\s+neutral\b', 'personal', result, flags=re.IGNORECASE)
+        result = re.sub(r'\bpast\s+neutral\b', 'personal', result, flags=re.IGNORECASE)
+        if re.search(r'\b(?:github|git|repo|repository|code|push|zip)\b', result, re.IGNORECASE):
+            result = re.sub(r'\bimportant\s+quotes\b', 'important codes', result, flags=re.IGNORECASE)
         low_result = result.lower()
         rules = self._get_compiled_normalize_rules()
         phonetic_candidates: List[Tuple[str, Tuple[str, ...]]] = []

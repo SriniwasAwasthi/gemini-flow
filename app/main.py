@@ -347,15 +347,16 @@ def notify_running_instance(command: str = "SHOW") -> bool:
 
         socket.waitForBytesWritten(800)
 
-        # Wait for acknowledgment
-
-        if socket.waitForReadyRead(5000):
-
-            socket.readAll()
+        # Require explicit ACK from the running instance's event loop so a white-screened/frozen
+        # instance is detected and cleanly recovered instead of exiting silently.
+        ack_ok = False
+        if socket.waitForReadyRead(2000):
+            reply = socket.readAll().data().decode("utf-8", errors="ignore").strip().upper()
+            ack_ok = ("OK" in reply or "ACK" in reply)
 
         socket.disconnectFromServer()
 
-        return True
+        return ack_ok
 
     return False
 
@@ -1219,8 +1220,30 @@ class GeminiFlowApp:
                         ):
                             return
                         if getattr(self.recorder, "_buffers_delivered", 0) > 0:
+                            # Also check if external mic is delivering pure dead zeros after >= 0.25s
+                            acc = getattr(self.recorder, "_accumulated_16k_samples", None)
+                            if (
+                                isinstance(acc, list)
+                                and acc
+                                and getattr(self.recorder, "_total_16k_samples", 0) >= 3200
+                                and getattr(self.recorder, "_last_selected_conn_type", "") in ("Wired", "Wireless")
+                            ):
+                                try:
+                                    import numpy as _np
+                                    if float(_np.max(_np.abs(acc[-1]))) < 1e-6:
+                                        break
+                                except Exception:
+                                    pass
                             return
-                    if getattr(self.recorder, "_buffers_delivered", 0) == 0 and getattr(self.recorder, "_total_16k_samples", 0) == 0:
+                    needs_recovery = (
+                        (getattr(self.recorder, "_buffers_delivered", 0) == 0 and getattr(self.recorder, "_total_16k_samples", 0) == 0)
+                        or (
+                            isinstance(getattr(self.recorder, "_accumulated_16k_samples", None), list)
+                            and bool(getattr(self.recorder, "_accumulated_16k_samples", []))
+                            and getattr(self.recorder, "_total_16k_samples", 0) >= 3200
+                        )
+                    )
+                    if needs_recovery:
                         recovered = self.recorder.recover_stalled_stream()
                         for _ in range(9):
                             time.sleep(0.05)
@@ -1350,6 +1373,11 @@ class GeminiFlowApp:
         cleaned = " ".join(raw_pre.split())
         if len(cleaned) > max_chars:
             cleaned = cleaned[-max_chars:].lstrip()
+        # Strip Windows user paths / email headers / signatures so personal names never bleed into Whisper initial_prompt
+        if re.search(r'[A-Za-z]:\\Users\\', cleaned, re.IGNORECASE):
+            return ""
+        if re.search(r'\b(?:regards|sincerely|thanks|best|from|signed)\s*[:,]\s*[A-Z][a-z]+', cleaned, re.IGNORECASE):
+            return ""
         return cleaned
 
     def _resolve_active_asr_model(self) -> str:
@@ -3130,12 +3158,21 @@ class GeminiFlowApp:
                 snips = self.config.get_snippets() if hasattr(self.config, "get_snippets") else []
 
                 # Incremental Clause-Level Tier-2 Prefix Optimization:
-                # If the streaming prefix was already polished during speech, polish only the final tail!
+                # Only reuse prefix+tail split when no cloud LLM key is available; when cloud LLM is active,
+                # polishing the whole transcript in one fast stateless pass resolves cross-chunk grammar & backtracks.
+                has_cloud_polish_avail = bool(
+                    self.config
+                    and (
+                        (hasattr(self.config, "get_api_key") and self.config.get_api_key())
+                        or (hasattr(self.config, "get") and self.config.get("groq_api_key"))
+                    )
+                )
                 inc_prefix = getattr(self, "_incremental_polished_prefix", None)
                 inc_used = False
                 inc_raw_prefix = (inc_prefix[0] or "").rstrip(".") if inc_prefix else ""
                 if (
                     inc_prefix
+                    and not has_cloud_polish_avail
                     and is_quick_grammar_mode
                     and not has_complex_mode
                     and cleanup_lvl != "heavy"
@@ -3282,10 +3319,9 @@ class GeminiFlowApp:
                         if is_quick_grammar_mode and not has_complex_mode and cleanup_lvl != "heavy":
                             if lang_enforced_res is not None:
                                 polish_res = lang_enforced_res
-                            elif has_cloud_key and not explicit_ollama_mode and is_english_lang and (not streaming_used or cleanup_lvl == "medium"):
-                                # Non-streaming quick_grammar uses bounded Tier-2 cloud polish;
-                                # streaming delivery relies on background clause polish + <5ms AIPolishBrain
-                                # so uncached stop-to-paste never stalls >200ms waiting on network RTT.
+                            elif has_cloud_key and not explicit_ollama_mode and is_english_lang:
+                                # Always run fast stateless Tier-2 cloud grammar & 12-tense polish
+                                # (bounded at 2.2s) for both single-shot and streaming dictations.
                                 _p_holder = [None]
                                 _p_done = threading.Event()
                                 def _run_cloud_polish():
@@ -3355,7 +3391,7 @@ class GeminiFlowApp:
                                         vocab_terms_ol = self.transcription_engine._build_biasing_terms(max_terms=25) if hasattr(self.transcription_engine, "_build_biasing_terms") else []
                                         OllamaEngine.last_used_fallback = False
                                         if streaming_used and is_quick_grammar_mode and not has_complex_mode and cleanup_lvl != "heavy":
-                                            # Bound stop-time Ollama call strictly under 110ms so streaming stop-to-paste stays <200ms
+                                            # Allow up to 1.8s for local Ollama grammar polish so streaming offline dictations are actually polished
                                             _ol_holder = [None]
                                             _ol_done = threading.Event()
                                             def _run_bounded_ol():
@@ -3363,7 +3399,7 @@ class GeminiFlowApp:
                                                     _ol_holder[0] = OllamaEngine.polish_text(
                                                         shielded_input,
                                                         model_name=active_ollama_model,
-                                                        timeout=0.11,
+                                                        timeout=1.8,
                                                         app_context=ctx_dict,
                                                         writing_style=writing_style,
                                                         is_code_context=is_code_ctx,
@@ -3375,11 +3411,11 @@ class GeminiFlowApp:
                                                 finally:
                                                     _ol_done.set()
                                             threading.Thread(target=_run_bounded_ol, daemon=True, name="FastStopOllamaPolish").start()
-                                            if _ol_done.wait(timeout=0.11) and _ol_holder[0]:
+                                            if _ol_done.wait(timeout=1.8) and _ol_holder[0]:
                                                 ok, qwen_text = _ol_holder[0]
                                             else:
                                                 ok, qwen_text = False, ""
-                                                logger.info("[FAST PATH] Streaming stop-time Ollama exceeded 110ms budget; rescuing via AIPolishBrain.")
+                                                logger.info("[FAST PATH] Streaming stop-time Ollama exceeded 1.8s budget; rescuing via AIPolishBrain.")
                                         else:
                                             ok, qwen_text = OllamaEngine.polish_text(
                                                 shielded_input,
@@ -4177,6 +4213,11 @@ class GeminiFlowApp:
                             self.hud.show_state(FloatingHUD.STATE_READY, "Gemini Flow — Voice AI Ready 🎙️")
 
                         try:
+                            QApplication.processEvents()
+                        except Exception:
+                            pass
+
+                        try:
 
                             client.write(b"OK\n")
 
@@ -4184,6 +4225,14 @@ class GeminiFlowApp:
 
                         except Exception:
 
+                            pass
+
+                    elif "PING" in data:
+
+                        try:
+                            client.write(b"OK\n")
+                            client.flush()
+                        except Exception:
                             pass
 
                 client.disconnectFromServer()
@@ -4786,17 +4835,17 @@ def start_app(show_window: bool = True):
 
                     pass
 
-            if is_old_alive and not is_force_restart and attempt < 3:
+            if is_old_alive and not is_force_restart and attempt < 1:
 
-                # Primary process is alive in Windows; do not kill it, give it another moment
+                # Primary process is starting up; give it one brief retry before treating unresponsive IPC as hung
 
-                time.sleep(0.6)
+                time.sleep(0.5)
 
                 continue
 
-            if attempt < 2 and not is_force_restart:
+            if attempt < 1 and not is_force_restart:
 
-                time.sleep(0.5)
+                time.sleep(0.4)
 
                 continue
 

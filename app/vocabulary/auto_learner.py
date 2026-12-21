@@ -117,9 +117,16 @@ class AutoLearner:
     def is_sensitive_correction(spoken: str, replacement: str) -> bool:
         """
         Strict Security & Privacy Gate:
-        Rejects API keys, tokens, JWTs, SSN/card numbers, or high-entropy secrets
-        so sensitive material is never stored in config.json or vocabulary.json.
+        Rejects API keys, tokens, JWTs, SSN/card numbers, OS usernames, or high-entropy secrets
+        so sensitive material or personal user names are never auto-injected into future prompts.
         """
+        import os as _os
+        from pathlib import Path as _Path
+        os_user_tokens = {
+            w.lower()
+            for raw_u in (_os.environ.get("USERNAME", ""), _Path.home().name)
+            for w in re.findall(r"[A-Za-z0-9]{3,}", str(raw_u or ""))
+        }
         for val in (spoken or "", replacement or ""):
             s = val.strip()
             if not s:
@@ -129,6 +136,9 @@ class AutoLearner:
             # Reject long unbroken high-entropy tokens (e.g. 24+ alphanumeric/symbol secret without spaces)
             if " " not in s and len(s) >= 24 and sum(c.isdigit() for c in s) >= 4 and sum(c.isalpha() for c in s) >= 4:
                 return True
+        rep_words = [w.lower() for w in re.findall(r"[A-Za-z0-9]{3,}", (replacement or "").strip())]
+        if os_user_tokens and rep_words and all(w in os_user_tokens for w in rep_words):
+            return True
         return False
 
     @staticmethod

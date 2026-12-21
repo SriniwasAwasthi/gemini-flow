@@ -325,7 +325,7 @@ class ContextualSelfCorrectionEngine:
         has_sent_boundary = (". " in result or "! " in result or "? " in result)
 
         # Ultra-fast path for clean single-sentence utterances without correction cues or ellipses
-        if not has_cue and not has_ellipsis and not has_sent_boundary:
+        if not has_cue and not has_ellipsis and not has_sent_boundary and len(result.split()) < 6:
             pats = cls._get_pats()
             result = pats["space_punct"].sub(r'\1', result)
             result = pats["multi_dot"].sub('.', result)
@@ -488,12 +488,15 @@ class ContextualSelfCorrectionEngine:
                 if result == prev:
                     break
 
-        # 4. Replacements without keyword: "Today is Friday. Today is Saturday."
+        # 4. Replacements without keyword:
+        #    a) Day contrast: "Today is Friday. Today is Saturday." -> "Today is Saturday."
+        #    b) Short phrase refinement: "My main project. My mini project." -> "My mini project."
         if has_sent_boundary:
             sentences = [s.strip() for s in pats["sent_split"].split(result) if s.strip()]
             if len(sentences) > 1:
                 clean_s = []
                 skip_idx = set()
+                _temporal_contrast = {'yesterday', 'today', 'tomorrow', 'before', 'after', 'first', 'second', 'next', 'then'}
                 for i in range(len(sentences)):
                     if i in skip_idx:
                         continue
@@ -509,9 +512,55 @@ class ContextualSelfCorrectionEngine:
                                 skip_idx.add(i)
                                 continue
 
+                        # Short template refinement without explicit cue:
+                        # e.g. "My main project. My mini project." -> "My mini project."
+                        if (
+                            2 <= len(c_clean) <= 7
+                            and len(c_clean) == len(n_clean)
+                            and c_clean != n_clean
+                            and not (_temporal_contrast & (set(c_clean) ^ set(n_clean)))
+                        ):
+                            same_pos = sum(1 for a, b in zip(c_clean, n_clean) if a == b)
+                            if c_clean[0] == n_clean[0] and c_clean[-1] == n_clean[-1] and same_pos >= len(c_clean) - 1:
+                                skip_idx.add(i)
+                                continue
+
                     clean_s.append(curr)
 
                 result = " ".join(clean_s)
+
+        # 4b. Intra-sentence unpunctuated phrase refinement:
+        #     e.g. "my main project my mini project" -> "my mini project"
+        raw_tokens = result.split()
+        if len(raw_tokens) >= 6:
+            _changed_span = True
+            while _changed_span and len(raw_tokens) >= 6:
+                _changed_span = False
+                for k in (5, 4, 3):
+                    if len(raw_tokens) < 2 * k:
+                        continue
+                    for idx in range(len(raw_tokens) - 2 * k + 1):
+                        s1 = raw_tokens[idx:idx + k]
+                        s2 = raw_tokens[idx + k:idx + 2 * k]
+                        w1 = [re.sub(r'[^\w]', '', t).lower() for t in s1]
+                        w2 = [re.sub(r'[^\w]', '', t).lower() for t in s2]
+                        if (
+                            all(w1) and all(w2)
+                            and w1 != w2
+                            and w1[0] == w2[0]
+                            and w1[-1] == w2[-1]
+                            and not any(t in {'and', 'or', 'vs', 'versus', 'to', 'for'} for t in (w1[0], w1[-1]))
+                            and sum(1 for a, b in zip(w1, w2) if a == b) >= k - 1
+                        ):
+                            # Preserve leading capitalization if s1 was capitalized at sentence start
+                            if s1[0][0].isupper() and s2[0][0].islower():
+                                s2 = [s2[0][0].upper() + s2[0][1:]] + s2[1:]
+                            raw_tokens = raw_tokens[:idx] + s2 + raw_tokens[idx + 2 * k:]
+                            _changed_span = True
+                            break
+                    if _changed_span:
+                        break
+            result = " ".join(raw_tokens)
 
         # 5. Restore protected decimals (keep canonical uppercase AM / PM time formatting)
         if '__DOT__' in result:

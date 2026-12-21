@@ -324,9 +324,14 @@ class IsolatedE2ETestCase(unittest.TestCase):
 
     def tearDown(self) -> None:
         try:
-            self.workspace.__exit__(None, None, None)
+            # Drain addCleanup callbacks (e.g. closing SettingsDialog -> _save_window_state)
+            # while the isolated workspace paths are still active.
+            self.doCleanups()
         finally:
-            super().tearDown()
+            try:
+                self.workspace.__exit__(None, None, None)
+            finally:
+                super().tearDown()
 
 
 # -----------------------------------------------------------------------------

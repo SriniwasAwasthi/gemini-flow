@@ -3092,6 +3092,7 @@ class SettingsDialog(QDialog):
     benchmark_done = pyqtSignal(str)  # (model)
     audio_env_updated = pyqtSignal(object, bool)  # (env_dict, user_triggered)
     mic_test_started = pyqtSignal(bool, int)  # (ok, req_id)
+    topology_hotplug_signal = pyqtSignal()
 
     def __init__(self, config_manager, gemini_engine, text_injector=None, main_app=None, parent=None):
         super().__init__(parent)
@@ -3121,6 +3122,12 @@ class SettingsDialog(QDialog):
         self.benchmark_done.connect(self._on_benchmark_done)
         self.audio_env_updated.connect(self._on_audio_env_updated)
         self.mic_test_started.connect(self._on_mic_test_started)
+        self.topology_hotplug_signal.connect(self._on_topology_hotplug_ui)
+        try:
+            from ..audio.device_detector import register_topology_change_callback
+            register_topology_change_callback(self._emit_topology_hotplug)
+        except Exception:
+            pass
 
         # Advanced History Filter & Selection State
         self._history_search_query = ""
@@ -3149,11 +3156,10 @@ class SettingsDialog(QDialog):
             Qt.WindowType.WindowMinMaxButtonsHint |
             Qt.WindowType.WindowCloseButtonHint
         )
-        self._apply_window_icon()
+        self._apply_window_icon(native_win32=False)
         self.setFont(QFont("Century", 10))
         self.setMinimumSize(1080, 680)
         self.theme_mode = self.config.get("theme_mode", "dark")
-        self.setStyleSheet(LIGHT_STYLE if self.theme_mode == "light" else DARK_STYLE)
 
         # Debounce timer for geometry persistence (250ms)
         self._debounce_save_timer = QTimer(self)
@@ -3162,56 +3168,15 @@ class SettingsDialog(QDialog):
         self._debounce_save_timer.timeout.connect(self._save_window_state)
         self._restore_window_state()
 
+        self._deferred_history_loaded = False
+        self._deferred_langs_loaded = False
+        self._deferred_cost_loaded = False
         self._init_ui()
-        self._load_values()
+        self.setStyleSheet(LIGHT_STYLE if self.theme_mode == "light" else DARK_STYLE)
+        self._load_values(defer_heavy_tabs=True)
         self._initial_load_done = True
 
-    def _restore_window_state(self):
-        try:
-            ws = self.config.get("settings_window_state", {})
-            w = ws.get("width", 1240)
-            h = ws.get("height", 780)
-            x = ws.get("x")
-            y = ws.get("y")
-
-            primary_screen = QApplication.primaryScreen()
-            if primary_screen:
-                screen_geom = primary_screen.availableGeometry()
-                w = min(max(w, 1080), screen_geom.width() - 40)
-                h = min(max(h, 680), screen_geom.height() - 60)
-
-            self.resize(w, h)
-
-            needs_centering = True
-            if x is not None and y is not None and x > 10 and y > 30 and primary_screen:
-                screen_geom = primary_screen.availableGeometry()
-                if (screen_geom.left() <= x <= screen_geom.right() - 200) and (screen_geom.top() <= y <= screen_geom.bottom() - 200):
-                    self.move(x, y)
-                    needs_centering = False
-
-            if needs_centering and primary_screen:
-                screen_geom = primary_screen.availableGeometry()
-                cx = screen_geom.left() + (screen_geom.width() - w) // 2
-                cy = screen_geom.top() + (screen_geom.height() - h) // 2
-                self.move(max(20, cx), max(20, cy))
-        except Exception as e:
-            logger.warning(f"Could not restore window geometry: {e}")
-
-    def _save_window_state(self):
-        try:
-            geom = self.geometry()
-            ws = {
-                "x": geom.x(),
-                "y": geom.y(),
-                "width": geom.width(),
-                "height": geom.height(),
-                "is_maximized": self.isMaximized()
-            }
-            self.config.set("settings_window_state", ws)
-        except Exception as e:
-            logger.warning(f"Could not save window geometry: {e}")
-
-    def _apply_window_icon(self):
+    def _apply_window_icon(self, native_win32: bool = True):
         """Sets multi-resolution QIcon and Win32 WM_SETICON on the dialog handle."""
         try:
             root_dir = Path(__file__).resolve().parent.parent.parent
@@ -3234,7 +3199,7 @@ class SettingsDialog(QDialog):
                 if app_inst:
                     app_inst.setWindowIcon(icon)
 
-            if ico_path and sys.platform == "win32":
+            if native_win32 and ico_path and sys.platform == "win32":
                 import ctypes
                 user32 = ctypes.windll.user32
                 hwnd = int(self.winId())
@@ -3393,6 +3358,15 @@ class SettingsDialog(QDialog):
             btn.set_active(i == idx)
         if hasattr(self, "tabs") and idx >= 0:
             tab_txt = self.tabs.tabText(idx).lower()
+            if "history" in tab_txt and not getattr(self, "_deferred_history_loaded", True):
+                self._deferred_history_loaded = True
+                self._refresh_history()
+            elif "cost" in tab_txt and not getattr(self, "_deferred_cost_loaded", True):
+                self._deferred_cost_loaded = True
+                self._refresh_cost_stats()
+            elif "audio" in tab_txt and not getattr(self, "_deferred_langs_loaded", True):
+                self._deferred_langs_loaded = True
+                self._populate_languages_table()
             if "audio" not in tab_txt and (getattr(self, "_mic_test_active", False) or getattr(self, "_mic_test_starting", False) or getattr(self, "test_recorder", None) is not None):
                 self._stop_mic_test()
             if (
@@ -5961,7 +5935,9 @@ class SettingsDialog(QDialog):
         self.mic_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.mic_combo.setMinimumContentsLength(24)
         self._last_mic_signature = None
-        self._populate_mics()
+        self._last_audio_env = None
+        # Populate immediate placeholder item without blocking Qt GUI thread on PortAudio/COM hardware scans
+        self.mic_combo.addItem("✨ Auto-Detect Best Microphone (Recommended)", None)
         self.mic_combo.currentIndexChanged.connect(self._on_mic_selection_changed)
         mic_row.addWidget(self.mic_combo, stretch=4)
 
@@ -7111,6 +7087,8 @@ class SettingsDialog(QDialog):
             return
 
         curr_data = self.mic_combo.currentData() if hasattr(self, 'mic_combo') and self.mic_combo.count() > 0 else None
+        if curr_data is None and hasattr(self, "config") and self.config:
+            curr_data = self.config.get("input_device_index")
         self.mic_combo.blockSignals(True)
         self.mic_combo.clear()
         self.mic_combo.addItem("✨ Auto-Detect Best Microphone (Recommended)", None)
@@ -7129,6 +7107,25 @@ class SettingsDialog(QDialog):
 
     def _on_rescan_mics_clicked(self):
         self._start_async_mic_scan(force_refresh=True, user_triggered=True)
+
+    def _emit_topology_hotplug(self):
+        """Thread-safe trampoline from background Win32 topology watcher to Qt GUI thread."""
+        try:
+            self.topology_hotplug_signal.emit()
+        except Exception:
+            pass
+
+    def _on_topology_hotplug_ui(self):
+        """Runs on Qt GUI thread whenever wired/wireless audio hardware changes."""
+        try:
+            if (
+                self.isVisible()
+                and not getattr(self, "_mic_test_active", False)
+                and not getattr(self, "_mic_test_starting", False)
+            ):
+                self._start_async_mic_scan(force_refresh=True, user_triggered=False)
+        except Exception:
+            pass
 
     def _start_async_mic_scan(self, force_refresh: bool = True, user_triggered: bool = False):
         if getattr(self, "_mic_scan_in_flight", False):
@@ -7160,7 +7157,7 @@ class SettingsDialog(QDialog):
         if isinstance(env, dict):
             self._apply_audio_env(env, force_rebuild=user_triggered)
 
-    def _load_values(self):
+    def _load_values(self, defer_heavy_tabs: bool = False):
         # API Key
         current_k = self.config.get_api_key()
         self.api_key_input.setText(current_k)
@@ -7315,7 +7312,7 @@ class SettingsDialog(QDialog):
         self._update_mic_specs_display()
 
         if hasattr(self, 'cb_dsp_fan_filter') and self.cb_dsp_fan_filter:
-            self.cb_dsp_fan_filter.setChecked(self.config.get("dsp_fan_filter_enabled", False))
+            self.cb_dsp_fan_filter.setChecked(self.config.get("dsp_fan_filter_enabled", True))
         if hasattr(self, 'cb_dsp_noise_gate') and self.cb_dsp_noise_gate:
             self.cb_dsp_noise_gate.setChecked(self.config.get("dsp_noise_gate_enabled", False))
         if hasattr(self, 'cb_offline_fallback') and self.cb_offline_fallback:
@@ -7348,7 +7345,9 @@ class SettingsDialog(QDialog):
             if idx >= 0:
                 self.writing_style_combo.setCurrentIndex(idx)
 
-        self._populate_languages_table()
+        if not defer_heavy_tabs:
+            self._deferred_langs_loaded = True
+            self._populate_languages_table()
 
         # Auto Cost Mode
         if hasattr(self, 'cb_auto_cost_mode') and self.cb_auto_cost_mode:
@@ -7361,8 +7360,11 @@ class SettingsDialog(QDialog):
         self._refresh_snippets()
         self._refresh_vocab_table()
         self._on_vocab_test_changed(self.vocab_test_input.text())
-        self._refresh_history()
-        self._refresh_cost_stats()
+        if not defer_heavy_tabs:
+            self._deferred_history_loaded = True
+            self._deferred_cost_loaded = True
+            self._refresh_history()
+            self._refresh_cost_stats()
 
     # --- Custom Prompts Library Management ---
     def _refresh_saved_prompts(self, select_id: Optional[str] = None):
@@ -8369,6 +8371,7 @@ class SettingsDialog(QDialog):
             except Exception:
                 buckets["Older"].append(entry)
 
+        self.history_tree.setUpdatesEnabled(False)
         self.history_tree.blockSignals(True)
         try:
             self.history_tree.clear()
@@ -8422,6 +8425,7 @@ class SettingsDialog(QDialog):
             self.history_tree.doItemsLayout()
         finally:
             self.history_tree.blockSignals(False)
+            self.history_tree.setUpdatesEnabled(True)
 
         self._selected_entry_id = saved_id
         self._selected_entry_section = saved_section
@@ -9528,7 +9532,7 @@ class SettingsDialog(QDialog):
         else:
             updates["writing_style"] = "auto"
 
-        if hasattr(self, 'lang_table') and self.lang_table:
+        if hasattr(self, 'lang_table') and self.lang_table and getattr(self, "_deferred_langs_loaded", True):
             checked_langs = []
             for r in range(self.lang_table.rowCount()):
                 item = self.lang_table.item(r, 0)
@@ -9544,8 +9548,10 @@ class SettingsDialog(QDialog):
             updates["auto_cost_mode"] = self.cb_auto_cost_mode.isChecked()
 
         # Single atomic disk commit for all updates (prevents OneDrive lock storms and GUI freeze)
+        prev_len_hist = len(self.config.get_history())
         self.config.update_many(updates)
         self.config.enforce_retention()
+        hist_purged = (len(self.config.get_history()) != prev_len_hist)
 
         self.gemini.set_api_key(key)
         self.gemini.set_model(model_code)
@@ -9553,16 +9559,19 @@ class SettingsDialog(QDialog):
         # Allow GUI events to process so UI never freezes or shows white screen
         QApplication.processEvents()
 
-        # Refresh all views immediately so changes appear instantly without closing or restart
+        # Refresh lightweight / changed views immediately; avoid redundant 950-row History or 200-row Language rebuilds
         self._refresh_saved_prompts()
-        self._refresh_history()
-        self._refresh_cost_stats()
+        if getattr(self, "_deferred_history_loaded", False) and hist_purged:
+            self._refresh_history()
+        if getattr(self, "_deferred_cost_loaded", False):
+            self._refresh_cost_stats()
         self._refresh_dictionary()
         self._refresh_snippets()
         self._refresh_vocab_table()
         self._on_profile_combo_changed()
         self._on_vocab_test_changed(self.vocab_test_input.text())
-        self._populate_languages_table()
+        if hasattr(self, "_update_lang_status_badge") and getattr(self, "_deferred_langs_loaded", False):
+            self._update_lang_status_badge(updates.get("selected_languages"))
 
         # Emit live settings applied signal to main coordinator
         self.settings_applied.emit()
@@ -9570,13 +9579,6 @@ class SettingsDialog(QDialog):
 
         # Provide immediate visual confirmation without closing window
         self.btn_save.setText("✓ Settings Saved & Applied!")
-        self.btn_save.setStyleSheet("background-color: #10B981; color: white; font-weight: bold;")
-        self.save_status_label.setText(f"✅ Active: {hotkey_disp} ({mode})")
-
-        QTimer.singleShot(2500, lambda: [
-            self.btn_save.setText("💾 Save & Apply Changes"),
-            self.btn_save.setStyleSheet("")
-        ])
         self.btn_save.setStyleSheet("background-color: #10B981; color: white; font-weight: bold;")
         self.save_status_label.setText(f"✅ Active: {hotkey_disp} ({mode})")
 
@@ -9614,6 +9616,9 @@ class SettingsDialog(QDialog):
             self._initial_load_done = True
         super().showEvent(event)
         self._apply_window_icon()
+        if getattr(self, "_last_audio_env", None) is None and hasattr(self, "_start_async_mic_scan"):
+            QTimer.singleShot(50, lambda: (self._start_async_mic_scan(force_refresh=False, user_triggered=False) if getattr(self, "_last_audio_env", None) is None else None))
+        QTimer.singleShot(0, self.update)
 
     def hideEvent(self, event):
         self._stop_mic_test()

@@ -266,6 +266,8 @@ class OfflineSpeechEngine:
 
         if is_non_english:
             if mode_low == "streaming" and not has_cuda:
+                if not fast_cpu_profile and (project_root / "models" / "base" / "model.bin").exists():
+                    return "base"
                 return "tiny"
             for cand in (("base", "tiny") if (fast_cpu_profile and not has_cuda) else ("small", "base", "tiny")):
                 if (project_root / "models" / cand / "model.bin").exists():
@@ -273,6 +275,8 @@ class OfflineSpeechEngine:
             return "tiny"
 
         if mode_low == "streaming" and not has_cuda:
+            if not fast_cpu_profile and (project_root / "models" / "base.en" / "model.bin").exists():
+                return "base.en"
             return "tiny.en"
 
         candidates = ("base.en", "tiny.en") if (fast_cpu_profile and not has_cuda) else ("small.en", "base.en", "tiny.en")
@@ -460,8 +464,13 @@ class OfflineSpeechEngine:
                 terms = [
                     (getattr(e, "canonical_term", "") or "").strip()
                     for e in getattr(ve, "entries", [])
-                    if getattr(e, "enabled", True) and len((getattr(e, "canonical_term", "") or "").strip()) > 1
-                ][:25]
+                    if (
+                        getattr(e, "enabled", True)
+                        and str(getattr(e, "category", "") or "").strip().lower() != "personal"
+                        and not getattr(e, "auto_learned", False)
+                        and len((getattr(e, "canonical_term", "") or "").strip()) > 2
+                    )
+                ][:20]
                 hotword_str = " ".join(terms)
         except Exception:
             pass

@@ -37,7 +37,83 @@ _ACTIVE_STREAM_COUNT = 0
 _STANDBY_RELEASERS: List[Any] = []
 _USB_DESC_CACHE: Dict[str, str] = {}
 _USB_DESC_CACHE_TS = 0.0
-_USB_DESC_CACHE_TTL_SEC = 15.0
+_USB_DESC_CACHE_TTL_SEC = 60.0
+_ENV_CACHE_LOCK = threading.Lock()
+_ENV_CACHE_KEY: Optional[Tuple[Any, ...]] = None
+_ENV_CACHE_VALUE: Optional[Dict[str, Any]] = None
+_TOPOLOGY_LISTENERS: List[Any] = []
+_TOPOLOGY_MONITOR_STARTED = False
+
+
+def register_topology_change_callback(cb: Callable[[], None]) -> None:
+    """Registers a weakref/callable listener invoked immediately when Windows audio capture hardware changes."""
+    if cb is None:
+        return
+    try:
+        ref = weakref.WeakMethod(cb) if hasattr(cb, "__self__") and cb.__self__ is not None else cb
+    except Exception:
+        ref = cb
+    with _PA_REFRESH_LOCK:
+        if ref not in _TOPOLOGY_LISTENERS:
+            _TOPOLOGY_LISTENERS.append(ref)
+    start_audio_topology_monitor()
+
+
+def start_audio_topology_monitor() -> None:
+    """Starts a zero-polling Win32 registry notification watcher for instant wired/wireless plug/unplug events."""
+    global _TOPOLOGY_MONITOR_STARTED
+    if sys.platform != "win32":
+        return
+    with _PA_REFRESH_LOCK:
+        if _TOPOLOGY_MONITOR_STARTED:
+            return
+        _TOPOLOGY_MONITOR_STARTED = True
+
+    def _watch_mmdevices():
+        global _ENV_CACHE_KEY, _ENV_CACHE_VALUE
+        import ctypes
+        import winreg
+        advapi32 = ctypes.windll.advapi32
+        REG_NOTIFY_CHANGE_NAME = 0x00000001
+        REG_NOTIFY_CHANGE_LAST_SET = 0x00000004
+        base = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture"
+        last_sig = get_capture_topology_signature()
+        while True:
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base, 0, winreg.KEY_NOTIFY) as key:
+                    advapi32.RegNotifyChangeKeyValue(
+                        int(key.handle),
+                        True,
+                        REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET,
+                        None,
+                        False,
+                    )
+                time.sleep(0.15)  # Debounce rapid USB/Bluetooth multi-endpoint churn
+                curr_sig = get_capture_topology_signature()
+                if curr_sig != last_sig:
+                    last_sig = curr_sig
+                    with _ENV_CACHE_LOCK:
+                        _ENV_CACHE_KEY = None
+                        _ENV_CACHE_VALUE = None
+                    with _PA_REFRESH_LOCK:
+                        listeners = list(_TOPOLOGY_LISTENERS)
+                    alive = []
+                    for item in listeners:
+                        target = item() if isinstance(item, weakref.ref) else item
+                        if target is None:
+                            continue
+                        alive.append(item)
+                        try:
+                            target()
+                        except Exception as cb_err:
+                            logger.debug(f"Topology listener note: {cb_err}")
+                    with _PA_REFRESH_LOCK:
+                        _TOPOLOGY_LISTENERS[:] = alive
+            except Exception as err:
+                logger.debug(f"MMDevices topology monitor note: {err}")
+                time.sleep(2.0)
+
+    threading.Thread(target=_watch_mmdevices, daemon=True, name="WinAudioTopologyWatch").start()
 
 
 def register_standby_releaser(cb: Callable[[], None]) -> None:
@@ -694,6 +770,7 @@ class AudioDeviceDetector:
             "devices": List[Dict],   # Clean, deduplicated microphones
         }
         """
+        global _ENV_CACHE_KEY, _ENV_CACHE_VALUE
         if portaudio_devices is None or hostapis is None:
             if sd is None:
                 return {
@@ -703,7 +780,14 @@ class AudioDeviceDetector:
                     "recommended_device": None,
                     "devices": [],
                 }
-            refresh_portaudio_devices(force=force_refresh, min_interval_sec=2.0)
+            curr_topo = get_capture_topology_signature()
+            def_con, def_com = _get_default_windows_capture_guids()
+            cache_key = (curr_topo, def_con, def_com)
+            if not force_refresh:
+                with _ENV_CACHE_LOCK:
+                    if _ENV_CACHE_KEY == cache_key and _ENV_CACHE_VALUE is not None:
+                        return dict(_ENV_CACHE_VALUE)
+            refresh_portaudio_devices(force=force_refresh, min_interval_sec=0.8)
             try:
                 with _PA_REFRESH_LOCK:
                     raw_devs = list(sd.query_devices())
@@ -713,6 +797,7 @@ class AudioDeviceDetector:
                 raw_devs, raw_apis = [], []
         else:
             raw_devs, raw_apis = portaudio_devices, hostapis
+            cache_key = None
 
         api_names: Dict[int, str] = {}
         api_priority: Dict[int, int] = {}
@@ -893,13 +978,18 @@ class AudioDeviceDetector:
             status_label = "No External Device Connected • Built-in Mic Active"
             status_detail = f"No wired or wireless headset detected. Automatically using your {best.friendly_name}."
 
-        return {
+        result_payload = {
             "connection_status": best.connection_status,
             "status_label": status_label,
             "status_detail": status_detail,
             "recommended_device": best.to_dict(),
             "devices": [d.to_dict() for d in detected_list],
         }
+        if cache_key is not None:
+            with _ENV_CACHE_LOCK:
+                _ENV_CACHE_KEY = cache_key
+                _ENV_CACHE_VALUE = dict(result_payload)
+        return result_payload
 
     @staticmethod
     def select_best_microphone(force_refresh: bool = False) -> Optional[Dict[str, Any]]:

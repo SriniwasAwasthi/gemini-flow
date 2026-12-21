@@ -372,7 +372,7 @@ class NoiseSuppressor:
             return x
 
         g_db = gain_db if gain_db is not None else self.whisper_gain_db
-        linear_gain = min(10.0 ** (g_db / 20.0), 4.0)
+        linear_gain = min(10.0 ** (g_db / 20.0), 2.5)
 
         boosted = x * linear_gain
         # Soft-saturating tanh limiter keeps amplitudes bounded in [-0.98, 0.98]

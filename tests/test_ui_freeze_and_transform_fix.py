@@ -14,53 +14,73 @@ if str(ROOT_DIR) not in sys.path:
 
 def test_config_update_many():
     print("[TEST 1] Testing ConfigManager update_many atomic batching...")
+    import shutil
+    import tempfile
+    from unittest.mock import patch
+    import app.config as cfg_mod
     from app.config import ConfigManager
-    cfg = ConfigManager()
-    initial_mode = cfg.get("hotkey_mode", "toggle")
-    test_updates = {
-        "hotkey_mode": "push_to_talk" if initial_mode == "toggle" else "toggle",
-        "custom_vocabulary": ["Antigravity", "Wispr Flow", "Gemini Flow"],
-        "auto_paste": True
-    }
-    t0 = time.time()
-    cfg.update_many(test_updates)
-    elapsed = time.time() - t0
-    print(f"  -> Batched update of {len(test_updates)} items completed in {elapsed:.4f}s")
-    assert elapsed < 0.5, f"update_many took too long: {elapsed:.4f}s"
-    assert cfg.get("hotkey_mode") == test_updates["hotkey_mode"]
-    assert cfg.get("custom_vocabulary") == test_updates["custom_vocabulary"]
-    
-    # Restore
-    cfg.set("hotkey_mode", initial_mode)
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp_cfg = Path(td) / "config.json"
+        if cfg_mod.CONFIG_FILE.exists():
+            shutil.copy2(cfg_mod.CONFIG_FILE, tmp_cfg)
+        with patch.object(cfg_mod, "CONFIG_FILE", tmp_cfg):
+            cfg = ConfigManager()
+            initial_mode = cfg.get("hotkey_mode", "toggle")
+            test_updates = {
+                "hotkey_mode": "push_to_talk" if initial_mode == "toggle" else "toggle",
+                "custom_vocabulary": ["Antigravity", "Wispr Flow", "Gemini Flow"],
+                "auto_paste": True
+            }
+            t0 = time.time()
+            cfg.update_many(test_updates)
+            elapsed = time.time() - t0
+            print(f"  -> Batched update of {len(test_updates)} items completed in {elapsed:.4f}s")
+            assert elapsed < 0.5, f"update_many took too long: {elapsed:.4f}s"
+            assert cfg.get("hotkey_mode") == test_updates["hotkey_mode"]
+            assert cfg.get("custom_vocabulary") == test_updates["custom_vocabulary"]
+            
+            # Restore
+            cfg.set("hotkey_mode", initial_mode)
     print("  ✓ Test 1 passed!")
 
 def test_settings_dialog_no_freeze():
     print("\n[TEST 2] Testing SettingsDialog initialization and _save_settings without GUI freeze...")
+    import shutil
+    import tempfile
+    from unittest.mock import patch
     from PyQt6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication(sys.argv)
     
+    import app.config as cfg_mod
     from app.config import ConfigManager
     from app.gemini_engine import GeminiEngine
     from app.ui.settings_dialog import SettingsDialog
     
-    cfg = ConfigManager()
-    gem = GeminiEngine(api_key=cfg.get_api_key())
-    
-    t0 = time.time()
-    dlg = SettingsDialog(cfg, gem)
-    init_time = time.time() - t0
-    print(f"  -> SettingsDialog initialized in {init_time:.3f}s")
-    assert init_time < 5.0, f"SettingsDialog init took too long: {init_time:.3f}s"
-    
-    # Verify showEvent doesn't redundantly reload values
-    assert getattr(dlg, '_initial_load_done', False) is True
-    
-    # Verify save_settings completes swiftly
-    t1 = time.time()
-    dlg._save_settings()
-    save_time = time.time() - t1
-    print(f"  -> SettingsDialog _save_settings completed in {save_time:.3f}s")
-    assert save_time < 1.0, f"_save_settings took too long: {save_time:.3f}s"
+    with tempfile.TemporaryDirectory() as td:
+        tmp_cfg = Path(td) / "config.json"
+        if cfg_mod.CONFIG_FILE.exists():
+            shutil.copy2(cfg_mod.CONFIG_FILE, tmp_cfg)
+        with patch.object(cfg_mod, "CONFIG_FILE", tmp_cfg):
+            cfg = ConfigManager()
+            gem = GeminiEngine(api_key=cfg.get_api_key())
+            
+            t0 = time.time()
+            dlg = SettingsDialog(cfg, gem)
+            init_time = time.time() - t0
+            print(f"  -> SettingsDialog initialized in {init_time:.3f}s")
+            assert init_time < 5.0, f"SettingsDialog init took too long: {init_time:.3f}s"
+            
+            # Verify showEvent doesn't redundantly reload values
+            assert getattr(dlg, '_initial_load_done', False) is True
+            
+            # Verify save_settings completes swiftly
+            t1 = time.time()
+            dlg._save_settings()
+            save_time = time.time() - t1
+            print(f"  -> SettingsDialog _save_settings completed in {save_time:.3f}s")
+            assert save_time < 1.0, f"_save_settings took too long: {save_time:.3f}s"
+            dlg.close()
     print("  ✓ Test 2 passed!")
 
 def test_universal_text_transformation_offline_fallback():

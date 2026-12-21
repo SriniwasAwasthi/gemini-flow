@@ -28,7 +28,10 @@ class TestAppIconAndLaunch(unittest.TestCase):
                     self.assertIn(expected, sizes, f"{rel} missing size {expected}")
 
     def test_build_app_icon_and_settings_dialog_icon(self):
+        import shutil
+        import tempfile
         from PyQt6.QtWidgets import QApplication
+        import app.config as cfg_mod
         from app.main import build_app_icon
         from app.config import ConfigManager
         from app.gemini_engine import GeminiEngine
@@ -39,18 +42,23 @@ class TestAppIconAndLaunch(unittest.TestCase):
         self.assertFalse(icon.isNull())
         self.assertGreaterEqual(len(icon.availableSizes()), 4)
 
-        cfg = ConfigManager()
-        eng = GeminiEngine(api_key=cfg.get_api_key())
-        dlg = SettingsDialog(cfg, eng)
-        self.assertFalse(dlg.windowIcon().isNull())
-        self.assertTrue(hasattr(dlg, "mic_status_badge"))
-        self.assertTrue(hasattr(dlg, "lbl_spec_status"))
-        self.assertTrue(hasattr(dlg, "lbl_spec_conn_type"))
-        self.assertTrue(hasattr(dlg, "lbl_spec_category"))
-        self.assertTrue(hasattr(dlg, "lbl_spec_device"))
-        self.assertGreaterEqual(dlg.mic_combo.count(), 1)
-        self.assertIn("Auto-Detect", dlg.mic_combo.itemText(0))
-        dlg.close()
+        with tempfile.TemporaryDirectory() as td:
+            tmp_cfg = Path(td) / "config.json"
+            if cfg_mod.CONFIG_FILE.exists():
+                shutil.copy2(cfg_mod.CONFIG_FILE, tmp_cfg)
+            with mock.patch.object(cfg_mod, "CONFIG_FILE", tmp_cfg):
+                cfg = ConfigManager()
+                eng = GeminiEngine(api_key=cfg.get_api_key())
+                dlg = SettingsDialog(cfg, eng)
+                self.assertFalse(dlg.windowIcon().isNull())
+                self.assertTrue(hasattr(dlg, "mic_status_badge"))
+                self.assertTrue(hasattr(dlg, "lbl_spec_status"))
+                self.assertTrue(hasattr(dlg, "lbl_spec_conn_type"))
+                self.assertTrue(hasattr(dlg, "lbl_spec_category"))
+                self.assertTrue(hasattr(dlg, "lbl_spec_device"))
+                self.assertGreaterEqual(dlg.mic_combo.count(), 1)
+                self.assertIn("Auto-Detect", dlg.mic_combo.itemText(0))
+                dlg.close()
 
 
 class TestCoreFeatures(unittest.TestCase):

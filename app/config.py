@@ -52,6 +52,7 @@ except Exception:
     pass
 
 CONFIG_FILE = APP_DIR / "config.json"
+_REAL_DEFAULT_CONFIG_FILE = CONFIG_FILE
 HISTORY_FILE = APP_DIR / "history.json"
 
 # Load environment variables (.env) from project root if available
@@ -463,7 +464,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "whisper_mode": False,
     "whisper_mode_enabled": False,
     "vision_guided_enabled": False,
-    "dsp_fan_filter_enabled": False,  # 80 Hz Butterworth High-Pass Filter (OFF by default)
+    "dsp_fan_filter_enabled": True,  # 85 Hz Butterworth High-Pass Filter (strips DC offset & fan rumble without vocal distortion)
+    "noise_suppression_enabled": False,  # Wiener STFT OFF by default when neural RNNoise/GTCRN unavailable (preserves /s/, /t/, /k/ consonants)
     "dsp_noise_gate_enabled": False,  # Dynamic noise gate (OFF by default to avoid degrading Whisper WER)
     "dsp_noise_gate_threshold_db": -52.0,  # Noise gate cutoff threshold in dB
     "offline_fallback_enabled": True,  # Offline speech recognition fallback when network drops
@@ -671,6 +673,10 @@ class ConfigManager:
     def __init__(self):
         self._lock = threading.RLock()
         self._explicit_keys: set = set()
+        self._bound_config_file: Optional[Path] = (
+            Path(CONFIG_FILE) if Path(CONFIG_FILE) != Path(_REAL_DEFAULT_CONFIG_FILE) else None
+        )
+        self._explicit_collection_write = False
         self.config: Dict[str, Any] = copy.deepcopy(DEFAULT_CONFIG)
         self.load_config()
 
@@ -704,23 +710,31 @@ class ConfigManager:
             return self._load_config_unlocked()
 
     def _load_config_unlocked(self) -> Dict[str, Any]:
+        cfg_file = self._bound_config_file or CONFIG_FILE
         needs_save = False
         loaded = None
-        bak_file = CONFIG_FILE.with_suffix(".json.bak")
+        bak_file = cfg_file.with_suffix(".json.bak")
+        golden_file = cfg_file.with_suffix(".json.golden.bak")
 
-        for candidate in (CONFIG_FILE, bak_file):
+        for candidate in (cfg_file, bak_file, golden_file):
             if candidate.exists():
-                try:
-                    with open(candidate, "r", encoding="utf-8") as f:
-                        parsed = json.load(f)
-                    if isinstance(parsed, dict):
-                        loaded = parsed
-                        if candidate == bak_file:
-                            logger.warning("Primary config.json was unreadable; recovered configuration from backup.")
-                            needs_save = True
+                for _attempt in range(3):
+                    try:
+                        with open(candidate, "r", encoding="utf-8") as f:
+                            parsed = json.load(f)
+                        if isinstance(parsed, dict):
+                            loaded = parsed
+                            if candidate != cfg_file:
+                                logger.warning(f"Primary config.json was unreadable; recovered configuration from {candidate.name}.")
+                                needs_save = True
+                            break
+                    except PermissionError:
+                        time.sleep(0.02)
+                    except Exception as e:
+                        logger.error(f"Failed to load config from {candidate.name}: {e}")
                         break
-                except Exception as e:
-                    logger.error(f"Failed to load config from {candidate.name}: {e}")
+                if loaded is not None:
+                    break
 
         if loaded is not None:
             try:
@@ -728,6 +742,42 @@ class ConfigManager:
                 self.config.update(loaded)
                 if self._deep_merge_defaults(self.config, DEFAULT_CONFIG):
                     needs_save = True
+
+                # Rescue custom dictionary / Quick Text snippets from golden backup if primary config reverted to defaults
+                try:
+                    default_snip_trigs = {str(ds.get("trigger", "")).strip().lower() for ds in DEFAULT_SNIPPETS}
+                    cur_dict = self.config.get("dictionary") or []
+                    cur_snips = self.config.get("snippets") or []
+                    is_only_default_dict = (
+                        len(cur_dict) <= len(DEFAULT_DICTIONARY)
+                        and not self.config.get("user_intentionally_cleared_dictionary")
+                    )
+                    is_only_default_snips = (
+                        not self.config.get("user_intentionally_cleared_snippets")
+                        and not any(
+                            str((s or {}).get("trigger", "")).strip().lower() not in default_snip_trigs
+                            for s in cur_snips
+                            if isinstance(s, dict)
+                        )
+                    )
+                    if (is_only_default_dict or is_only_default_snips) and golden_file.exists():
+                        with open(golden_file, "r", encoding="utf-8") as gf:
+                            g_data = json.load(gf)
+                        if isinstance(g_data, dict):
+                            if is_only_default_dict and isinstance(g_data.get("dictionary"), list) and len(g_data["dictionary"]) > len(DEFAULT_DICTIONARY):
+                                self.config["dictionary"] = g_data["dictionary"]
+                                needs_save = True
+                            if is_only_default_snips and isinstance(g_data.get("snippets"), list):
+                                has_g_custom_snips = any(
+                                    str((s or {}).get("trigger", "")).strip().lower() not in default_snip_trigs
+                                    for s in g_data["snippets"]
+                                    if isinstance(s, dict)
+                                )
+                                if has_g_custom_snips:
+                                    self.config["snippets"] = g_data["snippets"]
+                                    needs_save = True
+                except Exception:
+                    pass
 
                 # Enforce valid Gemini API Key (retain config key or load from Windows Registry / DPAPI)
                 curr_key = self.config.get("api_key", "").strip()
@@ -837,6 +887,14 @@ class ConfigManager:
             except Exception as e:
                 logger.error(f"Failed to normalize loaded config: {e}")
         else:
+            if cfg_file.exists():
+                try:
+                    import shutil
+                    rescue_path = cfg_file.with_name(f"{cfg_file.name}.corrupt.{int(time.time())}.bak")
+                    shutil.copy2(cfg_file, rescue_path)
+                    logger.warning(f"Preserved unreadable config snapshot at {rescue_path.name} before initializing defaults.")
+                except Exception:
+                    pass
             self.save_config()
 
         # Enforce history retention on launch
@@ -847,19 +905,65 @@ class ConfigManager:
         """Saves configuration atomically to disk using os.replace and maintains a recovery backup."""
         with self._lock:
             tmp_file = None
+            cfg_file = getattr(self, "_bound_config_file", None) or CONFIG_FILE
             try:
                 import os
                 import shutil
-                CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-                if CONFIG_FILE.exists():
+                cfg_file.parent.mkdir(parents=True, exist_ok=True)
+                if cfg_file.exists():
                     try:
-                        shutil.copy2(CONFIG_FILE, CONFIG_FILE.with_suffix(".json.bak"))
+                        shutil.copy2(cfg_file, cfg_file.with_suffix(".json.bak"))
                     except Exception:
                         pass
-                tmp_file = CONFIG_FILE.with_name(f"{CONFIG_FILE.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+                # Never let non-dictionary/non-snippet saves (e.g. window geometry) clobber custom entries on disk
+                if not getattr(self, "_explicit_collection_write", False) and cfg_file.exists():
+                    try:
+                        with open(cfg_file, "r", encoding="utf-8") as df:
+                            disk_cfg = json.load(df)
+                        if isinstance(disk_cfg, dict):
+                            default_snip_trigs = {str(ds.get("trigger", "")).strip().lower() for ds in DEFAULT_SNIPPETS}
+                            disk_dict = disk_cfg.get("dictionary")
+                            mem_dict = self.config.get("dictionary") or []
+                            if isinstance(disk_dict, list) and len(disk_dict) > len(DEFAULT_DICTIONARY) and len(mem_dict) <= len(DEFAULT_DICTIONARY):
+                                self.config["dictionary"] = disk_dict
+                            disk_snips = disk_cfg.get("snippets")
+                            mem_snips = self.config.get("snippets") or []
+                            disk_has_custom_snips = isinstance(disk_snips, list) and any(
+                                str((s or {}).get("trigger", "")).strip().lower() not in default_snip_trigs
+                                for s in disk_snips
+                                if isinstance(s, dict)
+                            )
+                            mem_has_custom_snips = any(
+                                str((s or {}).get("trigger", "")).strip().lower() not in default_snip_trigs
+                                for s in mem_snips
+                                if isinstance(s, dict)
+                            )
+                            if disk_has_custom_snips and not mem_has_custom_snips:
+                                self.config["snippets"] = disk_snips
+                    except Exception:
+                        pass
+                # Preserve a dedicated golden backup whenever user custom dictionary/snippets are present
+                try:
+                    cur_dict = self.config.get("dictionary") or []
+                    cur_snips = self.config.get("snippets") or []
+                    has_custom_dict = len(cur_dict) > len(DEFAULT_DICTIONARY)
+                    has_custom_snips = any(
+                        str((s or {}).get("trigger", "")).strip().lower()
+                        not in {str(ds.get("trigger", "")).strip().lower() for ds in DEFAULT_SNIPPETS}
+                        for s in cur_snips
+                        if isinstance(s, dict)
+                    )
+                    if has_custom_dict or has_custom_snips:
+                        golden_tmp = cfg_file.with_name(f"{cfg_file.name}.golden.tmp.{os.getpid()}")
+                        with open(golden_tmp, "w", encoding="utf-8") as gf:
+                            json.dump(self.config, gf, indent=4)
+                        os.replace(golden_tmp, cfg_file.with_suffix(".json.golden.bak"))
+                except Exception:
+                    pass
+                tmp_file = cfg_file.with_name(f"{cfg_file.name}.tmp.{os.getpid()}.{threading.get_ident()}")
                 with open(tmp_file, "w", encoding="utf-8") as f:
                     json.dump(self.config, f, indent=4)
-                os.replace(tmp_file, CONFIG_FILE)
+                os.replace(tmp_file, cfg_file)
                 return True
             except Exception as e:
                 if tmp_file is not None:
@@ -1042,6 +1146,9 @@ class ConfigManager:
                                 item["app_scope"] = sc
                             if entry.get("auto_learned"):
                                 item["auto_learned"] = True
+                            cat = str(entry.get("category", "") or "").strip()
+                            if cat:
+                                item["category"] = cat
                             base.append(item)
                             seen.add(sp.lower())
 
@@ -1059,6 +1166,7 @@ class ConfigManager:
             self._explicit_keys.add("dictionary")
             cleaned = [dict(e) for e in (dictionary_list or []) if isinstance(e, dict)]
             self.config["dictionary"] = cleaned
+            self.config["user_intentionally_cleared_dictionary"] = len(cleaned) <= len(DEFAULT_DICTIONARY)
             # Keep custom_dictionary coherent so deleted/edited entries do not linger
             if isinstance(self.config.get("custom_dictionary"), list):
                 by_spoken = {
@@ -1073,7 +1181,11 @@ class ConfigManager:
                         if sp.lower() in by_spoken:
                             updated_custom.append({"spoken": sp, "replacement": by_spoken[sp.lower()]})
                 self.config["custom_dictionary"] = updated_custom
-            self.save_config()
+            self._explicit_collection_write = True
+            try:
+                self.save_config()
+            finally:
+                self._explicit_collection_write = False
 
     def add_dictionary_pair(
         self,
@@ -1170,6 +1282,13 @@ class ConfigManager:
     def set_snippets(self, snippets_list: List[Dict[str, Any]]) -> None:
         normalized = merge_snippets_by_content(snippets_list or [])
         self.config["snippets"] = normalized
+        default_snip_trigs = {str(ds.get("trigger", "")).strip().lower() for ds in DEFAULT_SNIPPETS}
+        has_custom_snips = any(
+            str((s or {}).get("trigger", "")).strip().lower() not in default_snip_trigs
+            for s in normalized
+            if isinstance(s, dict)
+        )
+        self.config["user_intentionally_cleared_snippets"] = not has_custom_snips
         active_trigs = {
             t.lower()
             for s in normalized
@@ -1181,7 +1300,11 @@ class ConfigManager:
             if ds.get("trigger", "").strip().lower() not in active_trigs
         ]
         self.config["deleted_default_snippets"] = deleted_defaults
-        self.save_config()
+        self._explicit_collection_write = True
+        try:
+            self.save_config()
+        finally:
+            self._explicit_collection_write = False
 
     def get_voice_hotkey_history(self) -> List[Dict[str, str]]:
         return self.config.get("voice_hotkey_history", DEFAULT_CONFIG["voice_hotkey_history"])

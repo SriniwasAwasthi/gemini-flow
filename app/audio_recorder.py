@@ -229,12 +229,12 @@ def apply_dsp_filters(
     if high_pass_enabled:
         filtered = suppressor.filter_highpass(filtered)
 
-    # 1b. RNNoise ONNX or SNR-aware Wiener denoising (skip heavy subtraction on high-SNR clean mics)
+    # 1b. RNNoise ONNX or SNR-aware Wiener denoising (skip heavy subtraction on clean mics or high-SNR headsets)
     if denoise_enabled:
-        rn_out = suppressor._apply_rnnoise_onnx(filtered) if getattr(suppressor, "_rnnoise_session", None) is not None else None
+        rn_out = suppressor._apply_rnnoise_onnx(filtered) if suppressor.has_rnnoise_model() else None
         if rn_out is not None:
             filtered = rn_out
-        elif not suppressor.should_bypass_denoise(filtered):
+        elif not suppressor.should_bypass_denoise(filtered) and suppressor.estimate_snr_db(filtered) < 12.0:
             filtered = suppressor.apply_spectral_denoise(filtered)
 
     # 2. Smooth noise gate to suppress background fans and room acoustics
@@ -284,8 +284,8 @@ class AudioRecorder:
         self.enable_noise_gate: bool = False
         self.noise_gate_threshold_db: float = -42.0
         if self.config:
-            self.enable_dsp = bool(self.config.get("dsp_fan_filter_enabled", False))
-            self.enable_denoise = bool(self.config.get("noise_suppression_enabled", True))
+            self.enable_dsp = bool(self.config.get("dsp_fan_filter_enabled", True))
+            self.enable_denoise = bool(self.config.get("noise_suppression_enabled", False))
             self.enable_noise_gate = bool(self.config.get("dsp_noise_gate_enabled", False))
             self.noise_gate_threshold_db = float(self.config.get("dsp_noise_gate_threshold_db", -42.0))
         self.whisper_mode: bool = False
@@ -660,9 +660,14 @@ class AudioRecorder:
             self._rearm_standby_async()
 
     def warmup_audio(self):
-        """Pre-warms PortAudio subsystem, resamplers, and arms standby InputStream for <25ms capture start."""
+        """Pre-warms PortAudio subsystem, resamplers, topology hot-plug listener, and standby InputStream."""
         try:
             _get_scipy_resamplers()
+        except Exception:
+            pass
+        try:
+            from app.audio.device_detector import register_topology_change_callback
+            register_topology_change_callback(self._on_hardware_topology_changed)
         except Exception:
             pass
         if sd is not None:
@@ -672,6 +677,11 @@ class AudioRecorder:
                 logger.info("PortAudio microphone driver warmed up and standby stream armed.")
             except Exception as e:
                 logger.debug(f"Audio driver warmup note: {e}")
+
+    def _on_hardware_topology_changed(self):
+        """Called immediately when Windows plugs/unplugs a wired/wireless headset."""
+        if not self.is_recording and not self.monitor_only and self._standby_armed:
+            self._rearm_standby_async()
 
     def _audio_callback(self, indata: np.ndarray, frames: int, time_info: Any, status: Any):
         """Streaming callback: enqueue frames and calculate amplitude."""
@@ -896,6 +906,14 @@ class AudioRecorder:
             )
             timestamps = fvad.get_speech_timestamps(samples_16k, vad_opt)
             if timestamps:
+                # Built-in laptop mic / speaker-bleed guard: reject stationary broadband room/fan hiss
+                if (
+                    getattr(self, "_last_selected_conn_type", "") == "Built-in"
+                    and not self.whisper_mode
+                    and calc_rms < 0.035
+                    and self._is_broadband_noise(samples_16k)
+                ):
+                    return False, []
                 return True, timestamps
             # Rescue quiet human speech (e.g. distant mic without DSP/Whisper gain) by running Silero VAD on an analysis-only normalized copy
             if (
@@ -1236,14 +1254,26 @@ class AudioRecorder:
             return False
 
     def recover_stalled_stream(self) -> bool:
-        """Re-opens capture stream if PortAudio started with zero delivered buffers (stalled/stale endpoint)."""
+        """
+        Re-opens capture stream if PortAudio started with zero delivered buffers
+        OR if an external headset/earphone delivered dead flat-zero frames (e.g. muted/unconnected TRRS pin),
+        failing over cleanly to the next working microphone.
+        """
         with self._lifecycle_lock:
             if not self.is_recording or self.monitor_only or sd is None:
                 return False
             with self._buffer_lock:
-                if self._buffers_delivered > 0 or self._total_16k_samples > 0:
+                has_cbs = self._buffers_delivered > 0 or self._total_16k_samples > 0
+                is_dead_flat = False
+                if has_cbs and self._accumulated_16k_samples and self._total_16k_samples >= 3200:
+                    tail_blk = self._accumulated_16k_samples[-1]
+                    if len(tail_blk) > 0 and float(np.max(np.abs(tail_blk))) < 1e-6:
+                        is_dead_flat = True
+                if has_cbs and not is_dead_flat:
                     return True
-            logger.warning("Detected stalled audio stream (0 callbacks/samples after start); attempting automatic stream recovery.")
+            logger.warning(
+                "Detected stalled or flat-zero audio stream; refreshing devices and recovering active microphone..."
+            )
             old_stream = self.stream
             self.stream = None
             if old_stream is not None:
@@ -1257,11 +1287,20 @@ class AudioRecorder:
                     pass
             try:
                 from app.audio.device_detector import refresh_portaudio_devices
-                refresh_portaudio_devices()
+                refresh_portaudio_devices(force=True)
             except Exception:
                 pass
-            target_cfg = self._configured_device_index
-            dev_idx, native_rate, channels = self._resolve_device_parameters(target_cfg)
+            target_cfg = None if is_dead_flat else self._configured_device_index
+            dev_idx, native_rate, channels = self._resolve_device_parameters(target_cfg, force_refresh=True)
+            if is_dead_flat and dev_idx == self.device_index:
+                # Explicitly pick next non-failing input device (e.g. Built-in Laptop Array)
+                try:
+                    for cand in self.get_input_devices():
+                        if cand.get("index") != self.device_index:
+                            dev_idx, native_rate, channels = self._resolve_device_parameters(cand["index"])
+                            break
+                except Exception:
+                    pass
             self.device_index = dev_idx
             self.device_sample_rate = native_rate
             self.device_channels = channels

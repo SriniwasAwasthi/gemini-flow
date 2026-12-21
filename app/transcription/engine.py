@@ -127,7 +127,17 @@ class UnifiedTranscriptionEngine:
                 return
             for item in items:
                 if isinstance(item, dict):
+                    if str(item.get("category", "") or "").strip().lower() == "personal":
+                        continue
                     term = (item.get("replacement") or item.get("word") or item.get("term") or item.get("spoken") or "").strip()
+                    if item.get("auto_learned"):
+                        _u_toks = {
+                            w.lower()
+                            for raw_u in (os.environ.get("USERNAME", ""), Path.home().name)
+                            for w in re.findall(r"[A-Za-z0-9]{3,}", str(raw_u or ""))
+                        }
+                        if _u_toks and any(w in _u_toks for w in re.findall(r"[A-Za-z0-9]+", term.lower())):
+                            continue
                 elif isinstance(item, str):
                     term = item.strip()
                 else:
@@ -168,6 +178,13 @@ class UnifiedTranscriptionEngine:
 
         # 2. Auto-learned & User VocabEngine entries prioritized strictly ahead of static defaults,
         #    with app_scope-matched entries ranked at the very top.
+        #    Exclude Personal-category entries and OS username tokens from passive acoustic biasing
+        #    to prevent unsolicited personal name hallucinations on pauses/noise.
+        os_user_tokens = {
+            w.lower()
+            for raw_u in (os.environ.get("USERNAME", ""), Path.home().name)
+            for w in re.findall(r"[A-Za-z0-9]{3,}", str(raw_u or ""))
+        }
         auto_learned_terms: List[str] = []
         try:
             if VocabEngine is not None:
@@ -176,6 +193,12 @@ class UnifiedTranscriptionEngine:
                     if getattr(entry, "enabled", True):
                         ct = (getattr(entry, "canonical_term", "") or "").strip()
                         if len(ct) > 1:
+                            entry_cat = str(getattr(entry, "category", "") or "").strip().lower()
+                            is_auto = bool(getattr(entry, "auto_learned", False))
+                            if entry_cat == "personal":
+                                continue
+                            if is_auto and os_user_tokens and any(t in os_user_tokens for t in re.findall(r"[A-Za-z0-9]+", ct.lower())):
+                                continue
                             entry_scope = str(getattr(entry, "app_scope", "global") or "global").strip().lower()
                             scope_hit = bool(
                                 active_scopes
@@ -185,7 +208,7 @@ class UnifiedTranscriptionEngine:
                             )
                             if scope_hit:
                                 scoped_terms.append(ct)
-                            elif getattr(entry, "auto_learned", False) and (" " not in ct or len(ct.split()) <= 3):
+                            elif is_auto and (" " not in ct or len(ct.split()) <= 3):
                                 auto_learned_terms.append(ct)
                             elif ct.lower() in builtin_vocab_terms:
                                 builtin_terms.append(ct)
@@ -319,9 +342,9 @@ class UnifiedTranscriptionEngine:
         max_no_speech: float = 0.0,
     ) -> bool:
         """
-        Detects when Whisper echoes back injected biasing vocabulary lists or prompt boilerplate
-        instead of real speech (e.g. emitting unrelated dictionary/vocab terms on low-SNR audio).
-        Short single/two-word high-confidence intentional utterances are preserved.
+        Detects when Whisper echoes back injected biasing vocabulary lists, prompt boilerplate,
+        or unsolicited 1-2 word personal/OS-user names instead of real speech.
+        Short intentional utterances with strong acoustic confidence are preserved.
         """
         if not text or not text.strip():
             return False
@@ -332,17 +355,33 @@ class UnifiedTranscriptionEngine:
             or "with commas, periods, and question marks" in low
         ):
             return True
-        if not biasing_terms:
-            return False
-        term_words: set[str] = set()
-        for t in biasing_terms:
-            for w in re.findall(r"[a-z0-9]+", str(t).lower()):
-                if len(w) >= 3:
-                    term_words.add(w)
+
+        os_name_words: set[str] = set()
+        for raw_u in (os.environ.get("USERNAME", ""), Path.home().name):
+            for w in re.findall(r"[a-z]{3,}", str(raw_u or "").lower()):
+                os_name_words.add(w)
+
+        term_words: set[str] = set(os_name_words)
+        if biasing_terms:
+            for t in biasing_terms:
+                for w in re.findall(r"[a-z0-9]+", str(t).lower()):
+                    if len(w) >= 3:
+                        term_words.add(w)
         if not term_words:
             return False
         tokens = [w for w in re.findall(r"[a-z0-9]+", low) if len(w) >= 2]
-        if len(tokens) >= 3 and sum(1 for tok in tokens if tok in term_words) / len(tokens) >= 0.80:
+        if not tokens:
+            return False
+        match_ratio = sum(1 for tok in tokens if tok in term_words) / len(tokens)
+        if len(tokens) <= 2 and match_ratio >= 1.0:
+            is_os_only = bool(os_name_words and all(tok in os_name_words for tok in tokens))
+            if (
+                max_no_speech >= 0.30
+                or (avg_logprob is not None and avg_logprob < -0.60)
+                or (is_os_only and (avg_logprob is None or avg_logprob < -0.30))
+            ):
+                return True
+        if len(tokens) >= 3 and match_ratio >= 0.80:
             # Multi-term regurgitation with weak acoustics or >= 4 consecutive prompt-list terms
             if (avg_logprob is not None and avg_logprob < -0.75) or max_no_speech >= 0.40 or len(tokens) >= 4:
                 return True
@@ -990,11 +1029,16 @@ class UnifiedTranscriptionEngine:
                 fast_cpu_profile = False
                 configured_size = None
 
-        # Use explicitly requested model_size, else streaming-fast vs high-accuracy final default
+        # Use explicitly requested model_size, else prefer accurate base.en/small.en over tiny.en on streaming CPU
         selected_size = model_size
         if not selected_size:
             if effective_mode == "streaming" and not OfflineSpeechEngine.is_cuda_available():
-                selected_size = "tiny.en"
+                if configured_size and str(configured_size) == "tiny.en":
+                    selected_size = "tiny.en"
+                else:
+                    selected_size = OfflineSpeechEngine.resolve_default_model_size(
+                        decode_mode=effective_mode, fast_cpu_profile=fast_cpu_profile
+                    )
             elif configured_size:
                 if fast_cpu_profile and not OfflineSpeechEngine.is_cuda_available() and str(configured_size) == "small.en":
                     selected_size = OfflineSpeechEngine.resolve_default_model_size(
@@ -1050,11 +1094,16 @@ class UnifiedTranscriptionEngine:
         if whisper_input is None:
             whisper_input = io.BytesIO(wav_bytes)
 
-        # Streaming chunks use greedy beam_size=1 for <200ms preview latency;
-        # all non-streaming/final/short utterances use beam_size=5 for maximum accuracy.
+        # Streaming chunks use greedy beam_size=1 when tiny.en or fast_cpu_profile is active,
+        # and beam_size=2 on base.en/small.en to avoid consonant/word substitutions ('correct'->'character');
+        # final/single-shot utterances use beam_size=5 for maximum accuracy.
         if effective_mode == "streaming":
-            beam_val = 1
-            best_of_val = 1
+            if str(selected_size) == "tiny.en" or fast_cpu_profile:
+                beam_val = 1
+                best_of_val = 1
+            else:
+                beam_val = 2
+                best_of_val = 2
         else:
             beam_val = 5
             best_of_val = 5
@@ -1075,12 +1124,15 @@ class UnifiedTranscriptionEngine:
         if pinned_lang:
             kwargs["language"] = pinned_lang
 
-        # Inject native faster-whisper hotwords for logit-level custom vocabulary boosting
-        hotword_terms = self._build_biasing_terms(
-            max_terms=25,
-            app_category=app_category,
-            app_name=app_name,
-        )
+        # Inject native faster-whisper hotwords for non-personal technical vocabulary boosting
+        hotword_terms = [
+            t for t in self._build_biasing_terms(
+                max_terms=20,
+                app_category=app_category,
+                app_name=app_name,
+            )
+            if len(t.strip()) >= 3
+        ]
         if hotword_terms and self._whisper_supports_hotwords(model):
             kwargs["hotwords"] = " ".join(hotword_terms)
 

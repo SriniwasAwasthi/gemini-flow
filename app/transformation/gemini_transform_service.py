@@ -149,7 +149,7 @@ NON-NEGOTIABLE RULES:
    - Honor spoken punctuation commands (e.g., "comma", "period", "question mark", "new line", "new paragraph") unless context shows the speaker is talking about punctuation.
 4. FILLER REMOVAL & EXPLICIT COMPOUND SELF-CORRECTIONS:
    - Remove ONLY hesitation fillers ("um", "uh", "ah", "er", hesitation "like") and stuttered word repetitions ("I I went" -> "I went").
-   - Resolve ONLY explicit compound self-corrections ("no, wait", "sorry, wait", "or actually", "I mean", "correction") by keeping the corrected final statement. NEVER treat standalone "no" or "actually" as deletion triggers.
+   - Resolve ONLY explicit compound self-corrections ("no, wait", "sorry, wait", "or actually", "I mean", "correction") and immediate repeated-phrase refinements (e.g., "my main project my mini project" -> "my mini project") by keeping the corrected final statement. NEVER treat standalone "no" or "actually" as deletion triggers.
 5. PLACEHOLDER & CODE PRESERVATION:
    - Preserve all __SNIPPET_PLACEHOLDER_<idx>__ tokens character-for-character.
    - When code_context=True, preserve camelCase, snake_case, CLI flags, URLs, ports, and file paths verbatim and do NOT strip trailing periods or rewrite prose.

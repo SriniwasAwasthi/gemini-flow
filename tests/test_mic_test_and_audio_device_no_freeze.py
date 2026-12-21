@@ -22,6 +22,21 @@ class TestMicTestAndAudioDeviceNoFreeze(unittest.TestCase):
         from PyQt6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication(sys.argv)
 
+    def setUp(self):
+        import shutil
+        import tempfile
+        import app.config as cfg_mod
+        self._tmp_dir = tempfile.TemporaryDirectory()
+        tmp_cfg = Path(self._tmp_dir.name) / "config.json"
+        if cfg_mod.CONFIG_FILE.exists():
+            shutil.copy2(cfg_mod.CONFIG_FILE, tmp_cfg)
+        self._cfg_patch = mock.patch.object(cfg_mod, "CONFIG_FILE", tmp_cfg)
+        self._cfg_patch.start()
+
+    def tearDown(self):
+        self._cfg_patch.stop()
+        self._tmp_dir.cleanup()
+
     def _make_dialog(self):
         from app.config import ConfigManager
         from app.gemini_engine import GeminiEngine
