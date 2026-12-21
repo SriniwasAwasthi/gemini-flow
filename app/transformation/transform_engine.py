@@ -82,6 +82,7 @@ TRANSFORM_PRESETS: Dict[TransformType, TransformPreset] = {
             "Rewrite the following text to maximize clarity, elegance, and readability while faithfully "
             "preserving the author's original voice, meaning, proper names, tenses, technical terms, and key facts. "
             "Filter unnecessary speech fillers and stutter repetitions. Format intelligently into clean paragraphs or bullet points where appropriate. "
+            "NEVER invent, prepend, or append unsolicited greetings ('Hello,', 'Hi,') or closings ('Thank you.', 'Best regards,') unless explicitly present in the input. "
             "Format all clock times strictly as H:MM AM or H:MM PM (e.g., 5:40 PM, 5:40 AM, 3:10 AM, 19:34 PM), never using dots (5.40) or lowercase dotted forms (a.m./p.m.). "
             "Output ONLY the rewritten text without commentary."
         ),
@@ -98,6 +99,7 @@ TRANSFORM_PRESETS: Dict[TransformType, TransformPreset] = {
             "professional English. Strictly preserve the original meaning, context, tenses, technical terminology, and tone. "
             "Filter unnecessary speech fillers (such as 'um', 'uh', 'you know', 'like') and accidental repetitions without truncating "
             "or losing meaningful information. Format intelligently into paragraphs, bullet points, or numbered lists where appropriate. "
+            "NEVER invent, prepend, or append unsolicited greetings ('Hello,', 'Hi,', 'Dear ...') or closings ('Thank you.', 'Best regards,') and never wrap plain questions or notes into an email format unless explicitly present in the input. "
             "Format all clock times strictly as H:MM AM or H:MM PM (e.g., 5:40 PM, 5:40 AM, 3:10 AM, 19:34 PM), never using dots (5.40) or lowercase dotted forms (a.m./p.m.), while preserving the user's AM/PM indicator. "
             "Output ONLY the transformed text without commentary, preambles, explanations, or quotes."
         ),

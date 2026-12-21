@@ -94,7 +94,8 @@ def test_universal_text_transformation_offline_fallback():
     test_cases = [
         "The meeting was at 2 pm... sorry, 3 pm",
         "he dont know nothing about python desktop programming",
-        "we need three deliverables first is auth second is database and third is ui"
+        "we need three deliverables first is auth second is database and third is ui",
+        'Why, whenever I just use some triggers? The format which I have been given is not correctly satisfied. When I have added the correct format in quick text . Why this issue is arising again and again? Why, whenever I just use some quick text "VOICE TRIGGER PHRASE" ? i wont get the format which i have added in quick text "Preview"',
     ]
     
     for text in test_cases:
@@ -107,6 +108,22 @@ def test_universal_text_transformation_offline_fallback():
         assert res.success is True, f"Transformation failed for: {text}"
         assert len(res.text.strip()) > 0, "Transformed text was empty"
         assert "Gemini text transformation failed" not in res.error_message
+        assert not res.text.strip().lower().startswith("hello"), f"Unsolicited Hello prepended: {res.text!r}"
+        assert "thank you" not in res.text.lower(), f"Unsolicited Thank you appended: {res.text!r}"
+
+    # Verify deterministic wrapper sanitizer strips fake email headers/closings on non-emails
+    cleaned_bug = GeminiTransformService._strip_unsolicited_email_wrappers(
+        "Why does quick text lose formatting?",
+        "Hello,\n\nI'm encountering an issue with Quick Text formatting.\n\nThank you.",
+    )
+    assert cleaned_bug == "I'm encountering an issue with Quick Text formatting.", f"Unexpected strip: {cleaned_bug!r}"
+
+    # Verify authentic greetings/closings written by the user ARE preserved
+    kept_email = GeminiTransformService._strip_unsolicited_email_wrappers(
+        "Hello team,\n\nPlease review the PR.\n\nThank you.",
+        "Hello team,\n\nPlease review the pull request.\n\nThank you.",
+    )
+    assert kept_email.startswith("Hello team,") and kept_email.endswith("Thank you."), f"Dropped explicit email framing: {kept_email!r}"
         
     print("\n  ✓ Test 3 passed!")
 

@@ -2490,7 +2490,9 @@ class GeminiFlowApp:
 
         ctx_dict = {
             "app_name": getattr(app_context, "app_name", ""),
-            "tone": getattr(app_context, "tone", ""),
+            "category": getattr(app_context, "category", ""),
+            "window_title": getattr(app_context, "window_title", ""),
+            "tone": getattr(app_context, "tone_directive", ""),
         }
 
         def _transform_worker():
