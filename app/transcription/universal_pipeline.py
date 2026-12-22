@@ -881,7 +881,7 @@ class GrammarAndPunctuationProcessor:
         # Mode 1: Verbatim
         if mode == "verbatim":
             t = re.sub(r'\s+([,.:;?!])', r'\1', t)
-            if t and t[0].islower() and not t.startswith("http"):
+            if t and t[0].islower() and not ('\u10d0' <= t[0] <= '\u10ff') and not t.startswith("http"):
                 t = t[0].upper() + t[1:]
             return t
 
@@ -907,7 +907,7 @@ class GrammarAndPunctuationProcessor:
 
         # Clean punctuation spacing
         t = re.sub(r'\s+([,.:;?!])', r'\1', t)
-        if t and t[0].islower() and not t.startswith("http"):
+        if t and t[0].islower() and not ('\u10d0' <= t[0] <= '\u10ff') and not t.startswith("http"):
             t = t[0].upper() + t[1:]
 
         return t
@@ -1251,7 +1251,8 @@ class UniversalPipeline:
                 level == "medium"
                 and not is_dev
                 and mode in ("clean_dictation", "quick_grammar")
-                and str(language or "en").lower() in ("en", "eng", "english")
+                and bool(language)
+                and str(language).lower() in ("en", "eng", "english")
             ):
                 try:
                     from app.intelligence.ai_polish_brain import AIPolishBrain
@@ -1329,13 +1330,14 @@ class UniversalPipeline:
         _only_snips = bool(t_strip and re.fullmatch(r'(?:(?:__PIPELINE_SNIP_\d+__|__SNIPPET_PLACEHOLDER_\d+__)\s*)+', t_strip))
         _ends_with_snip = bool(t_strip and re.search(r'(?:__PIPELINE_SNIP_\d+__|__SNIPPET_PLACEHOLDER_\d+__)$', t_strip))
 
-        if not _only_snips and mode in ("clean_dictation", "quick_grammar") and str(language or "en").lower() in ("en", "eng", "english"):
-            if not is_dev and level != "none":
+        is_en_lang = bool(language) and str(language).strip().lower() in ("en", "eng", "english")
+        if not _only_snips and mode in ("clean_dictation", "quick_grammar") and level != "none":
+            if is_en_lang and not is_dev and level != "none":
                 text = apply_clause_boundary_punctuation(text)
             t_strip = text.strip()
             # Extract final sentence to accurately punctuate multi-sentence dictations
             last_sent = re.split(r'(?<=[.!?])\s+|\n+', t_strip)[-1].strip() if t_strip else ""
-            ends_with_question = is_interrogative_sentence(last_sent)
+            ends_with_question = is_interrogative_sentence(last_sent) if is_en_lang else t_strip.endswith(("?", "¿"))
             is_casual_style = (
                 w_style in ("very_casual", "casual")
                 or (is_messaging and w_style not in ("formal", "excited"))
@@ -1348,23 +1350,22 @@ class UniversalPipeline:
                     text = t_strip
                 elif ends_with_question:
                     text = t_strip[:-1].rstrip() + "?" if t_strip.endswith(".") else (t_strip if t_strip.endswith("?") else t_strip + "?")
-                elif t_strip.endswith("."):
+                elif t_strip.endswith((".", "।")):
                     text = t_strip[:-1].rstrip() + "!"
-                elif not t_strip.endswith(("?", ":", ";", ",")):
+                elif not t_strip.endswith(("?", ":", ";", ",", "。", "！", "？")):
                     text = t_strip + "!"
-            elif is_casual_style and not t_strip.endswith(("!", "?")):
+            elif is_casual_style and not t_strip.endswith(("!", "?", "！", "？")):
                 # In casual / very_casual flow (including messaging apps), omit stiff trailing period
                 # while keeping '?' when the final sentence is a real question.
-                if ends_with_question and not t_strip.endswith((".", "!", "?", ":", ";", ",")):
+                if ends_with_question and not t_strip.endswith((".", "!", "?", ":", ";", ",", "।", "。")):
                     text = t_strip + "?"
                 elif t_strip.endswith("."):
-                    # Only strip single-sentence trailing '.' for casual; very_casual strips any trailing '.'
                     sentence_count = len([s for s in re.split(r'[.!?]+', t_strip) if s.strip()])
                     if ends_with_question:
                         text = t_strip[:-1].rstrip() + "?"
-                    elif w_style == "very_casual" or sentence_count <= 1 or is_messaging:
+                    elif w_style == "very_casual" or (w_style == "casual" and sentence_count <= 10) or sentence_count <= 1 or is_messaging:
                         text = t_strip[:-1].rstrip()
-            elif t_strip and not t_strip.startswith("•") and "\n" not in t_strip and not t_strip.endswith((".", "!", "?", ":", ";", ",")) and "@" not in t_strip and not t_strip.startswith("http"):
+            elif is_en_lang and t_strip and not t_strip.startswith("•") and "\n" not in t_strip and not t_strip.endswith((".", "!", "?", ":", ";", ",")) and "@" not in t_strip and not t_strip.startswith("http"):
                 if ends_with_question:
                     text = t_strip + "?"
                 else:

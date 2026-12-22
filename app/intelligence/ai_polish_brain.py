@@ -12,7 +12,7 @@ Provides real-time cognitive linguistic processing:
 """
 import re
 import logging
-from typing import List
+from typing import List, Optional
 
 logger = logging.getLogger("GeminiFlow.AIPolishBrain")
 
@@ -1282,18 +1282,26 @@ class AIPolishBrain:
         return t
 
     @classmethod
-    def polish_speech(cls, text: str, cleanup_level: str = "medium", writing_style: str = "auto") -> str:
+    def polish_speech(
+        cls,
+        text: str,
+        cleanup_level: str = "medium",
+        writing_style: str = "auto",
+        language: Optional[str] = "en",
+    ) -> str:
         """
-        Runs the sub-millisecond AI Polish Brain pipeline respecting cleanup_level & writing_style:
+        Runs the sub-millisecond AI Polish Brain pipeline respecting cleanup_level, writing_style, & language:
         - 'none': verbatim preservation (only VocabEngine normalization)
         - 'light': self-corrections, fillers, 12-tense grammar (skips aggressive paragraph/bullet rewrites)
         - 'medium' / 'auto': full grammar + intelligent paragraph breaks & list formatting
+        - Non-English / multilingual (language != 'en'): preserves native words safely without English filler/grammar regexes
         """
         if not text or not text.strip():
             return text
 
         lvl = (cleanup_level or "medium").strip().lower()
         style = (writing_style or "auto").strip().lower()
+        is_english = bool(language) and str(language).strip().lower() in ("en", "eng", "english")
 
         try:
             from app.vocabulary.vocab_engine import VocabEngine
@@ -1305,20 +1313,21 @@ class AIPolishBrain:
             return text
 
         t = cls.resolve_self_corrections(text)
-        t = cls.strip_verbal_fillers(t)
-        t = cls.correct_grammar(t)
+        if is_english:
+            t = cls.strip_verbal_fillers(t)
+            t = cls.correct_grammar(t)
 
-        if lvl != "light" and style != "code":
-            t = cls.intelligent_structure_formatting(t)
-            t = cls.smart_bullet_formatter(t)
-            t = cls.format_list_items(t)
-            # Ensure consecutive bullet items always start on separate lines
-            if "\u2022 " in t:
-                t = re.sub(r'[ \t]+(\u2022 )', r'\n\1', t)
-        elif style != "code" and re.search(r'\b(?:first\s+is|firstly)\b', t, re.IGNORECASE):
-            t = cls.smart_bullet_formatter(t)
-            if "\u2022 " in t:
-                t = re.sub(r'[ \t]+(\u2022 )', r'\n\1', t)
+            if lvl != "light" and style != "code":
+                t = cls.intelligent_structure_formatting(t)
+                t = cls.smart_bullet_formatter(t)
+                t = cls.format_list_items(t)
+                # Ensure consecutive bullet items always start on separate lines
+                if "\u2022 " in t:
+                    t = re.sub(r'[ \t]+(\u2022 )', r'\n\1', t)
+            elif style != "code" and re.search(r'\b(?:first\s+is|firstly)\b', t, re.IGNORECASE):
+                t = cls.smart_bullet_formatter(t)
+                if "\u2022 " in t:
+                    t = re.sub(r'[ \t]+(\u2022 )', r'\n\1', t)
 
         try:
             from app.vocabulary.vocab_engine import VocabEngine

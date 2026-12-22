@@ -1834,6 +1834,7 @@ class HotkeyCaptureSignals(QObject):
     key_combo_updated = pyqtSignal(str, str)  # display_str, internal_str
     hotkey_changed = pyqtSignal(str, str)     # finalized display_str, internal_str
     reserved_key_detected = pyqtSignal(str)   # warning text
+    stop_delay_requested = pyqtSignal()       # marshal stop timer onto Qt GUI thread
 
 
 class HotkeyCaptureButton(QPushButton):
@@ -1850,6 +1851,7 @@ class HotkeyCaptureButton(QPushButton):
         self._is_current_reserved = False
         self.signals = HotkeyCaptureSignals()
         self.signals.key_combo_updated.connect(self._on_combo_updated)
+        self.signals.stop_delay_requested.connect(self._schedule_delayed_stop)
 
         self._listener: Optional[keyboard.Listener] = None
         self._pressed_keys: Set[Any] = set()
@@ -1999,6 +2001,9 @@ class HotkeyCaptureButton(QPushButton):
         self._pressed_keys.add(key)
         self._process_pressed_keys(is_release=False)
 
+    def _schedule_delayed_stop(self):
+        QTimer.singleShot(150, self.stop_recording)
+
     def _on_pynput_release(self, key):
         if not self.is_recording:
             return
@@ -2006,7 +2011,7 @@ class HotkeyCaptureButton(QPushButton):
         if key in self._pressed_keys:
             self._pressed_keys.discard(key)
         if not self._pressed_keys:
-            QTimer.singleShot(150, self.stop_recording)
+            self.signals.stop_delay_requested.emit()
 
     def _process_pressed_keys(self, is_release: bool = False):
         display_parts = []
@@ -3207,9 +3212,10 @@ class SettingsDialog(QDialog):
         self._debounce_save_timer.timeout.connect(self._save_window_state)
         self._restore_window_state()
 
+        self._initial_load_done = False
         self._deferred_history_loaded = False
         self._deferred_langs_loaded = False
-        self._deferred_cost_loaded = False
+        self._deferred_cost_loaded = True
         self._init_ui()
         self.setStyleSheet(LIGHT_STYLE if self.theme_mode == "light" else DARK_STYLE)
         self._load_values(defer_heavy_tabs=True)
@@ -3240,19 +3246,44 @@ class SettingsDialog(QDialog):
 
             if native_win32 and ico_path and sys.platform == "win32":
                 import ctypes
+                from ctypes import wintypes
                 user32 = ctypes.windll.user32
+                user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+                user32.GetSystemMetrics.restype = ctypes.c_int
+                user32.LoadImageW.argtypes = [
+                    ctypes.c_void_p, wintypes.LPCWSTR, wintypes.UINT,
+                    ctypes.c_int, ctypes.c_int, wintypes.UINT,
+                ]
+                user32.LoadImageW.restype = ctypes.c_void_p
+                user32.SendMessageW.argtypes = [
+                    ctypes.c_void_p, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                ]
+                user32.SendMessageW.restype = ctypes.c_ssize_t
+
                 hwnd = int(self.winId())
                 if hwnd:
+                    LR_LOADFROMFILE = 0x0010
+                    LR_DEFAULTSIZE = 0x0040
+                    LR_SHARED = 0x8000
                     cx_sm = user32.GetSystemMetrics(49) or 16
                     cy_sm = user32.GetSystemMetrics(50) or 16
                     cx_lg = user32.GetSystemMetrics(11) or 32
                     cy_lg = user32.GetSystemMetrics(12) or 32
-                    h_sm = user32.LoadImageW(0, str(ico_path), 1, cx_sm, cy_sm, 0x0010)
-                    h_lg = user32.LoadImageW(0, str(ico_path), 1, cx_lg, cy_lg, 0x0010)
+                    h_sm = user32.LoadImageW(None, str(ico_path), 1, cx_sm, cy_sm, LR_LOADFROMFILE | LR_SHARED)
+                    h_lg = user32.LoadImageW(None, str(ico_path), 1, cx_lg, cy_lg, LR_LOADFROMFILE | LR_SHARED)
+                    if not h_sm:
+                        h_sm = user32.LoadImageW(
+                            None, str(ico_path), 1, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE | LR_SHARED
+                        )
+                    if not h_lg:
+                        h_lg = user32.LoadImageW(
+                            None, str(ico_path), 1, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE | LR_SHARED
+                        )
+                    hwnd_ptr = ctypes.c_void_p(hwnd)
                     if h_sm:
-                        user32.SendMessageW(hwnd, 0x0080, 0, h_sm)
+                        user32.SendMessageW(hwnd_ptr, 0x0080, 0, wintypes.LPARAM(int(h_sm)))
                     if h_lg:
-                        user32.SendMessageW(hwnd, 0x0080, 1, h_lg)
+                        user32.SendMessageW(hwnd_ptr, 0x0080, 1, wintypes.LPARAM(int(h_lg)))
         except Exception as e:
             logger.debug(f"SettingsDialog icon apply note: {e}")
 
@@ -3390,7 +3421,7 @@ class SettingsDialog(QDialog):
             if hasattr(self, "mic_status_badge") and self.mic_status_badge:
                 self._update_mic_specs_display()
             if hasattr(self, "cb_auto_cost_mode") and self.cb_auto_cost_mode:
-                self._on_auto_cost_toggled(self.cb_auto_cost_mode.isChecked())
+                self._on_auto_cost_toggled(self.cb_auto_cost_mode.isChecked(), persist=False)
 
     def _on_tab_changed(self, idx: int):
         for i, btn in enumerate(getattr(self, "nav_buttons", [])):
@@ -3400,9 +3431,6 @@ class SettingsDialog(QDialog):
             if "history" in tab_txt and not getattr(self, "_deferred_history_loaded", True):
                 self._deferred_history_loaded = True
                 self._refresh_history()
-            elif "cost" in tab_txt and not getattr(self, "_deferred_cost_loaded", True):
-                self._deferred_cost_loaded = True
-                self._refresh_cost_stats()
             elif "audio" in tab_txt and not getattr(self, "_deferred_langs_loaded", True):
                 self._deferred_langs_loaded = True
                 self._populate_languages_table()
@@ -3444,16 +3472,14 @@ class SettingsDialog(QDialog):
         entries = [
             ("Go to API & Routing", "Section 01", lambda: self.tabs.setCurrentIndex(0)),
             ("Go to Hotkeys Mode", "Section 02", lambda: self.tabs.setCurrentIndex(1)),
-            ("Go to Cost & Productivity", "Section 03", lambda: self.tabs.setCurrentIndex(2)),
-            ("Go to Vocabulary Engine", "Section 04", lambda: self.tabs.setCurrentIndex(3)),
-            ("Go to Custom Dictionary", "Section 05", lambda: self.tabs.setCurrentIndex(4)),
-            ("Go to Quick Text", "Section 06", lambda: self.tabs.setCurrentIndex(5)),
-            ("Go to History", "Section 07", lambda: self.tabs.setCurrentIndex(6)),
-            ("Go to AI Dictation", "Section 08", lambda: self.tabs.setCurrentIndex(7)),
-            ("Go to Audio Device", "Section 09", lambda: self.tabs.setCurrentIndex(8)),
+            ("Go to Vocabulary Engine", "Section 03", lambda: self.tabs.setCurrentIndex(2)),
+            ("Go to Custom Dictionary", "Section 04", lambda: self.tabs.setCurrentIndex(3)),
+            ("Go to Quick Text", "Section 05", lambda: self.tabs.setCurrentIndex(4)),
+            ("Go to History", "Section 06", lambda: self.tabs.setCurrentIndex(5)),
+            ("Go to Audio Device", "Section 07", lambda: self.tabs.setCurrentIndex(6)),
             ("Toggle Obsidian Dark / Light Theme", "Appearance", self._toggle_theme),
             ("Test & Save Gemini API Key", "Action", self._test_api),
-            ("Test Microphone Input", "Action", lambda: (self.tabs.setCurrentIndex(8), self._toggle_mic_test())),
+            ("Test Microphone Input", "Action", lambda: (self.tabs.setCurrentIndex(6), self._toggle_mic_test())),
             ("Save & Apply Changes", "Action", self._save_settings),
         ]
         dlg = CommandPaletteDialog(entries, is_light=(self.theme_mode == "light"), parent=self)
@@ -3531,21 +3557,19 @@ class SettingsDialog(QDialog):
             ("WORKSPACE", [
                 ("api", "API General", 0),
                 ("hotkeys", "Hotkeys Mode", 1),
-                ("cost", "Cost Productivity", 2),
-                ("history", "History", 6),
+                ("history", "History", 5),
             ]),
             ("INTELLIGENCE", [
-                ("vocab", "Vocabulary Engine", 3),
-                ("dictionary", "Custom Dictionary", 4),
-                ("quick", "Quick Text", 5),
-                ("ai", "AI Dictation", 7),
+                ("vocab", "Vocabulary Engine", 2),
+                ("dictionary", "Custom Dictionary", 3),
+                ("quick", "Quick Text", 4),
             ]),
             ("CAPTURE", [
-                ("audio", "Audio Device", 8),
+                ("audio", "Audio Device", 6),
             ]),
         ]
 
-        # Build buttons indexed 0..8 matching self.tabs order
+        # Build buttons indexed 0..6 matching self.tabs order
         buttons_by_idx = {}
         for group_title, items in nav_groups:
             grp_lbl = QLabel(group_title, self.sidebar_frame)
@@ -3557,7 +3581,7 @@ class SettingsDialog(QDialog):
                 buttons_by_idx[tab_idx] = btn
                 sidebar_layout.addWidget(btn)
 
-        self.nav_buttons = [buttons_by_idx[i] for i in range(9)]
+        self.nav_buttons = [buttons_by_idx[i] for i in range(7)]
 
         sidebar_layout.addStretch()
 
@@ -3575,13 +3599,15 @@ class SettingsDialog(QDialog):
 
         self.tabs.addTab(self._create_general_tab(), "API_General")
         self.tabs.addTab(self._create_hotkeys_tab(), "Hotkeys_Mode")
-        self.tabs.addTab(self._create_cost_tab(), "Cost_Productivity")
         self.tabs.addTab(self._create_vocabulary_tab(), "Vocabulary Engine")
         self.tabs.addTab(self._create_dictionary_tab(), "Custom Dictionary")
         self.tabs.addTab(self._create_snippets_tab(), "Quick Text")
         self.tabs.addTab(self._create_history_tab(), "History")
-        self.tabs.addTab(self._create_ai_tab(), "AI Dictation")
         self.tabs.addTab(self._create_audio_tab(), "Audio Device")
+
+        # Hidden legacy input for backwards compatibility with vocabulary helpers
+        self.vocab_input = QLineEdit(self)
+        self.vocab_input.setVisible(False)
 
         if self.nav_buttons:
             self.nav_buttons[0].set_active(True)
@@ -3839,6 +3865,9 @@ class SettingsDialog(QDialog):
         whisper_box.addWidget(self.whisper_model_combo, stretch=1)
         rc_lay.addLayout(whisper_box)
         layout.addWidget(routing_card)
+
+        # 2b. Cost & Productivity Section (integrated cleanly into API General)
+        layout.addWidget(self._build_cost_productivity_section(tab))
 
         # 3. Grouped Behavior & Startup Card (Apple Pill ToggleSwitches)
         behav_card = QFrame(tab)
@@ -4733,176 +4762,6 @@ class SettingsDialog(QDialog):
             lbl.setStyleSheet(f"color: {plain_col}; font-size: 12.5px; border: none; background: transparent;")
             self.vocab_test_flow.addWidget(lbl)
 
-    def _create_ai_tab(self) -> QWidget:
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; } QWidget#aiScrollChild { background: transparent; }")
-
-        tab = QWidget()
-        tab.setObjectName("aiScrollChild")
-        layout = QVBoxLayout(tab)
-        layout.setContentsMargins(16, 12, 16, 12)
-        layout.setSpacing(10)
-
-
-        # Header & Intro
-        ai_header = QLabel("AI Dictation & Context Intelligence", self)
-        ai_header.setObjectName("heroBannerTitle")
-        layout.addWidget(ai_header)
-
-        ai_desc = QLabel(
-            "Configure zero-config adaptive cleanup intensity, screen-aware vision context, and passive auto-learning.",
-            self
-        )
-        ai_desc.setObjectName("descLabel")
-        ai_desc.setWordWrap(True)
-        layout.addWidget(ai_desc)
-
-        # 0. Smart Zero-Config Auto Cleanup & Adaptive Writing Style Card
-        cleanup_card = QFrame(tab)
-        cleanup_card.setObjectName("promptCard")
-        cc_layout = QVBoxLayout(cleanup_card)
-        cc_layout.setContentsMargins(16, 14, 16, 14)
-        cc_layout.setSpacing(8)
-
-        cc_header = QHBoxLayout()
-        cc_title = QLabel("Smart Auto Cleanup & Adaptive Style (Zero-Config)", cleanup_card)
-        cc_title.setObjectName("blueSectionHeader")
-        cc_header.addWidget(cc_title)
-        cc_header.addStretch()
-        cleanup_card_badge = QLabel("Automatic AI Routing Active", cleanup_card)
-        cleanup_card_badge.setObjectName("activePromptBadge")
-        cc_header.addWidget(cleanup_card_badge)
-        cc_layout.addLayout(cc_header)
-
-        auto_desc = QLabel(
-            "In Auto mode, Gemini Flow adapts cleanup to your active app. Choose Verbatim / None for 100% word-for-word speech extraction without filler removal or rewriting.",
-            cleanup_card,
-        )
-        auto_desc.setObjectName("descLabel")
-        auto_desc.setWordWrap(True)
-        cc_layout.addWidget(auto_desc)
-
-        clean_row = QHBoxLayout()
-        clean_row.setSpacing(12)
-        clean_lbl = QLabel("Cleanup Mode:", cleanup_card)
-        clean_lbl.setObjectName("controlLabel")
-        clean_lbl.setMinimumWidth(140)
-        clean_row.addWidget(clean_lbl)
-
-        self.cleanup_level_combo = SafeComboBox(cleanup_card)
-        self.cleanup_level_combo.addItem("Auto (App-Aware Routing — Recommended)", "auto")
-        self.cleanup_level_combo.addItem("Verbatim / None (100% Exact Spoken Words)", "none")
-        self.cleanup_level_combo.addItem("Light (Remove Fillers & Fix Grammar)", "light")
-        self.cleanup_level_combo.addItem("Medium (Concise Executive Polish)", "medium")
-        self.cleanup_level_combo.setToolTip(
-            "Select 'Verbatim / None' to preserve every spoken word exactly without filler stripping or LLM rewriting."
-        )
-        clean_row.addWidget(self.cleanup_level_combo, 1)
-        cc_layout.addLayout(clean_row)
-
-        style_row = QHBoxLayout()
-        style_row.setSpacing(12)
-        style_lbl = QLabel("Writing Style:", cleanup_card)
-        style_lbl.setObjectName("controlLabel")
-        style_lbl.setMinimumWidth(140)
-        style_row.addWidget(style_lbl)
-
-        self.writing_style_combo = SafeComboBox(cleanup_card)
-        self.writing_style_combo.addItem("Auto (Match Active App)", "auto")
-        self.writing_style_combo.addItem("Formal (Standard Punctuation & Capitalization)", "formal")
-        self.writing_style_combo.addItem("Casual (Natural Chat Flow)", "casual")
-        self.writing_style_combo.addItem("Very Casual (Minimal Trailing Punctuation)", "very_casual")
-        self.writing_style_combo.addItem("Excited (Preserve Exclamations)", "excited")
-        style_row.addWidget(self.writing_style_combo, 1)
-        cc_layout.addLayout(style_row)
-
-        layout.addWidget(cleanup_card)
-
-        # 0b. Vision-Guided Voice & Context Intelligence Card
-        context_card = QFrame(tab)
-        context_card.setObjectName("contextIntelligenceCard")
-        cx_layout = QVBoxLayout(context_card)
-        cx_layout.setContentsMargins(16, 14, 16, 14)
-        cx_layout.setSpacing(10)
-
-        cx_header = QHBoxLayout()
-        cx_title = QLabel("Vision-Guided Voice & Context Intelligence", context_card)
-        cx_title.setObjectName("blueSectionHeader")
-        cx_header.addWidget(cx_title)
-        cx_header.addStretch()
-        cx_badge = QLabel("Multimodal & Screen Aware", context_card)
-        cx_badge.setObjectName("activePromptBadge")
-        cx_header.addWidget(cx_badge)
-        cx_layout.addLayout(cx_header)
-
-        # 1. Vision-Guided Voice Toggle
-        self.cb_vision_guided = ToggleSwitch("Enable Vision-Guided Voice (Multimodal Active Window Context)", context_card)
-        cx_layout.addWidget(self.cb_vision_guided)
-
-        vg_desc = QLabel("Captures a lightweight screenshot of ONLY the active foreground window at dictation start so Gemini can read open code, emails, or forms. Privacy Guard skips password managers, Incognito/InPrivate windows, and banking/login pages.", context_card)
-        vg_desc.setObjectName("descLabel")
-        vg_desc.setStyleSheet("font-size: 11.5px; margin-left: 50px; border: none; background: transparent;")
-        vg_desc.setWordWrap(True)
-        cx_layout.addWidget(vg_desc)
-
-        self.vision_privacy_notice = QLabel(
-            "Privacy Notice: When enabled, a single-window JPEG screenshot of your active foreground app is sent to Google Gemini (stateless store=False, never saved to disk) during dictation. Privacy Guard blocks password managers, Incognito/InPrivate tabs, and banking/login windows.",
-            context_card,
-        )
-        self.vision_privacy_notice.setWordWrap(True)
-        self.vision_privacy_notice.setStyleSheet(
-            "font-family: 'Comic Sans MS', 'Century', sans-serif; font-size: 11px; color: #FDE68A; background: rgba(245, 158, 11, 0.10); "
-            "border: 1px solid rgba(245, 158, 11, 0.30); border-radius: 8px; padding: 8px 12px; margin-left: 50px;"
-        )
-        self.vision_privacy_notice.setVisible(False)
-        cx_layout.addWidget(self.vision_privacy_notice)
-        self.cb_vision_guided.toggled.connect(self.vision_privacy_notice.setVisible)
-
-        bl_row = QHBoxLayout()
-        bl_row.setContentsMargins(50, 2, 0, 4)
-        bl_lbl = QLabel("Extra Privacy Blocklist (apps/titles):", context_card)
-        bl_lbl.setObjectName("controlLabel")
-        bl_row.addWidget(bl_lbl)
-        self.vision_blocklist_input = QLineEdit(context_card)
-        self.vision_blocklist_input.setPlaceholderText("Comma-separated keywords, e.g.: chase, fidelity, secret-doc, slack-dm")
-        self.vision_blocklist_input.setToolTip("Any active window whose process name or title contains one of these keywords will skip screen capture (audio-only).")
-        bl_row.addWidget(self.vision_blocklist_input, 1)
-        cx_layout.addLayout(bl_row)
-
-        # 2. Caret Context & Password Guard Toggle
-        self.cb_caret_context = ToggleSwitch("Windows Caret Context & Password Field Guard", context_card)
-        cx_layout.addWidget(self.cb_caret_context)
-
-        caret_desc = QLabel("Inspects active cursor context to intelligently format leading spaces and quotation capitalization, while blocking dictation over password fields.", context_card)
-        caret_desc.setObjectName("descLabel")
-        caret_desc.setStyleSheet("font-size: 11.5px; margin-left: 50px; border: none; background: transparent;")
-        caret_desc.setWordWrap(True)
-        cx_layout.addWidget(caret_desc)
-
-        # 3. Auto-Learning Dictionary Toggle
-        self.cb_auto_learner = ToggleSwitch("Passive Auto-Learning Dictionary (Smart Correction Monitor)", context_card)
-        cx_layout.addWidget(self.cb_auto_learner)
-
-        al_desc = QLabel("Passively detects manual word corrections immediately after pasting and registers them into your Custom Dictionary & Vocabulary Engine.", context_card)
-        al_desc.setObjectName("descLabel")
-        al_desc.setStyleSheet("font-size: 11.5px; margin-left: 50px; border: none; background: transparent;")
-        al_desc.setWordWrap(True)
-        cx_layout.addWidget(al_desc)
-
-        layout.addWidget(context_card)
-
-        # Hidden legacy input for backwards compatibility
-        self.vocab_input = QLineEdit(self)
-        self.vocab_input.setVisible(False)
-
-        layout.addStretch()
-
-        scroll.setWidget(tab)
-        return scroll
-
     def _create_dictionary_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
@@ -5250,6 +5109,76 @@ class SettingsDialog(QDialog):
         mic_card_layout.addLayout(test_box)
 
         layout.addWidget(mic_card)
+
+        # 1b. Vision-Guided Voice & Context Intelligence Card (moved to Audio Device tab)
+        context_card = QFrame(tab)
+        context_card.setObjectName("contextIntelligenceCard")
+        cx_layout = QVBoxLayout(context_card)
+        cx_layout.setContentsMargins(16, 14, 16, 14)
+        cx_layout.setSpacing(10)
+
+        cx_header = QHBoxLayout()
+        cx_title = QLabel("Vision-Guided Voice & Context Intelligence", context_card)
+        cx_title.setObjectName("blueSectionHeader")
+        cx_header.addWidget(cx_title)
+        cx_header.addStretch()
+        cx_badge = QLabel("Multimodal & Screen Aware", context_card)
+        cx_badge.setObjectName("activePromptBadge")
+        cx_header.addWidget(cx_badge)
+        cx_layout.addLayout(cx_header)
+
+        self.cb_vision_guided = ToggleSwitch("Enable Vision-Guided Voice (Multimodal Active Window Context)", context_card)
+        cx_layout.addWidget(self.cb_vision_guided)
+
+        vg_desc = QLabel("Captures a lightweight screenshot of ONLY the active foreground window at dictation start so Gemini can read open code, emails, or forms. Privacy Guard skips password managers, Incognito/InPrivate windows, and banking/login pages.", context_card)
+        vg_desc.setObjectName("descLabel")
+        vg_desc.setStyleSheet("font-size: 11.5px; margin-left: 50px; border: none; background: transparent;")
+        vg_desc.setWordWrap(True)
+        cx_layout.addWidget(vg_desc)
+
+        self.vision_privacy_notice = QLabel(
+            "Privacy Notice: When enabled, a single-window JPEG screenshot of your active foreground app is sent to Google Gemini (stateless store=False, never saved to disk) during dictation. Privacy Guard blocks password managers, Incognito/InPrivate tabs, and banking/login windows.",
+            context_card,
+        )
+        self.vision_privacy_notice.setWordWrap(True)
+        self.vision_privacy_notice.setStyleSheet(
+            "font-family: 'Comic Sans MS', 'Century', sans-serif; font-size: 11px; color: #FDE68A; background: rgba(245, 158, 11, 0.10); "
+            "border: 1px solid rgba(245, 158, 11, 0.30); border-radius: 8px; padding: 8px 12px; margin-left: 50px;"
+        )
+        self.vision_privacy_notice.setVisible(False)
+        cx_layout.addWidget(self.vision_privacy_notice)
+        self.cb_vision_guided.toggled.connect(self.vision_privacy_notice.setVisible)
+
+        bl_row = QHBoxLayout()
+        bl_row.setContentsMargins(50, 2, 0, 4)
+        bl_lbl = QLabel("Extra Privacy Blocklist (apps/titles):", context_card)
+        bl_lbl.setObjectName("controlLabel")
+        bl_row.addWidget(bl_lbl)
+        self.vision_blocklist_input = QLineEdit(context_card)
+        self.vision_blocklist_input.setPlaceholderText("Comma-separated keywords, e.g.: chase, fidelity, secret-doc, slack-dm")
+        self.vision_blocklist_input.setToolTip("Any active window whose process name or title contains one of these keywords will skip screen capture (audio-only).")
+        bl_row.addWidget(self.vision_blocklist_input, 1)
+        cx_layout.addLayout(bl_row)
+
+        self.cb_caret_context = ToggleSwitch("Windows Caret Context & Password Field Guard", context_card)
+        cx_layout.addWidget(self.cb_caret_context)
+
+        caret_desc = QLabel("Inspects active cursor context to intelligently format leading spaces and quotation capitalization, while blocking dictation over password fields.", context_card)
+        caret_desc.setObjectName("descLabel")
+        caret_desc.setStyleSheet("font-size: 11.5px; margin-left: 50px; border: none; background: transparent;")
+        caret_desc.setWordWrap(True)
+        cx_layout.addWidget(caret_desc)
+
+        self.cb_auto_learner = ToggleSwitch("Passive Auto-Learning Dictionary (Smart Correction Monitor)", context_card)
+        cx_layout.addWidget(self.cb_auto_learner)
+
+        al_desc = QLabel("Passively detects manual word corrections immediately after pasting and registers them into your Custom Dictionary & Vocabulary Engine.", context_card)
+        al_desc.setObjectName("descLabel")
+        al_desc.setStyleSheet("font-size: 11.5px; margin-left: 50px; border: none; background: transparent;")
+        al_desc.setWordWrap(True)
+        cx_layout.addWidget(al_desc)
+
+        layout.addWidget(context_card)
 
         # 2. DSP Noise Gate & Fan Rumble Suppression Card (Apple Pill Toggles)
         dsp_card = QFrame(tab)
@@ -5705,33 +5634,27 @@ class SettingsDialog(QDialog):
         layout.addWidget(history_splitter, 1)
         return tab
 
-    def _create_cost_tab(self) -> QWidget:
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; } QWidget#costScrollChild { background: transparent; }")
+    def _build_cost_productivity_section(self, parent_tab: QWidget) -> QWidget:
+        section = QWidget(parent_tab)
+        section.setObjectName("costProductivitySection")
+        layout = QVBoxLayout(section)
+        layout.setContentsMargins(0, 2, 0, 2)
+        layout.setSpacing(12)
 
-        tab = QWidget()
-        tab.setObjectName("costScrollChild")
-        layout = QVBoxLayout(tab)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(14)
-
-        # Top Page Header + Segmented Time Switcher
+        # Header + Segmented Time Switcher
         hdr_row = QHBoxLayout()
         hdr_col = QVBoxLayout()
         hdr_col.setSpacing(2)
-        c_title = QLabel("Cost & Productivity", tab)
-        c_title.setObjectName("heroBannerTitle")
+        c_title = QLabel("Cost & Productivity", section)
+        c_title.setObjectName("blueSectionHeader")
         hdr_col.addWidget(c_title)
-        c_sub = QLabel("Real-time token economics, time savings, and writing velocity across 29 milestone tiers.", tab)
+        c_sub = QLabel("Real-time token economics, time savings, and writing velocity across 29 milestone tiers.", section)
         c_sub.setObjectName("descLabel")
         c_sub.setWordWrap(True)
         hdr_col.addWidget(c_sub)
         hdr_row.addLayout(hdr_col, 1)
 
-        self.cost_period_seg = SegmentedControl(["Today", "This Week", "All-Time"], tab)
+        self.cost_period_seg = SegmentedControl(["Today", "This Week", "All-Time"], section)
         self.cost_period_seg.set_current_index(1, emit_signal=False)
         self.cost_period_seg.segment_changed.connect(self._on_cost_period_changed)
         hdr_row.addWidget(self.cost_period_seg)
@@ -5743,12 +5666,12 @@ class SettingsDialog(QDialog):
         self._cost_kpi_widgets: Dict[str, Tuple[QLabel, QLabel]] = {}
         kpi_defs = [
             ("time_saved", "TIME SAVED", "+0s", "0.0x faster than typing"),
-            ("volume", "SPOKEN VOLUME", "0 words", "0 dictations · 0 prompts"),
+            ("volume", "SPOKEN VOLUME", "0 words", "0 dictations · 0 transforms"),
             ("tokens", "TOKEN USAGE", "0", "1,000,000 / day Free Quota"),
             ("cost", "EST. API COST", "$0.0000", "Smart Economizer active"),
         ]
         for k_key, k_title, k_def, k_sub in kpi_defs:
-            tile = QFrame(tab)
+            tile = QFrame(section)
             tile.setObjectName("kpiTile")
             t_lay = QVBoxLayout(tile)
             t_lay.setContentsMargins(16, 14, 16, 14)
@@ -5769,7 +5692,7 @@ class SettingsDialog(QDialog):
         layout.addLayout(kpi_row)
 
         # 2. Writing Milestone Progress Card
-        milestone_card = QFrame(self)
+        milestone_card = QFrame(section)
         milestone_card.setObjectName("milestoneCard")
         m_layout = QVBoxLayout(milestone_card)
         m_layout.setContentsMargins(16, 14, 16, 14)
@@ -5800,7 +5723,7 @@ class SettingsDialog(QDialog):
         layout.addWidget(milestone_card)
 
         # 3. Auto Cost Mode Economizer Card (with Apple ToggleSwitch)
-        auto_cost_card = QFrame(self)
+        auto_cost_card = QFrame(section)
         auto_cost_card.setObjectName("autoCostCard")
         ac_layout = QVBoxLayout(auto_cost_card)
         ac_layout.setContentsMargins(16, 14, 16, 14)
@@ -5832,9 +5755,7 @@ class SettingsDialog(QDialog):
         ac_layout.addWidget(self.cb_auto_cost_mode)
         layout.addWidget(auto_cost_card)
 
-        layout.addStretch()
-        scroll.setWidget(tab)
-        return scroll
+        return section
 
     def _on_cost_period_changed(self, idx: int, _label: str):
         self._update_cost_hero_kpis(idx)
@@ -5860,7 +5781,7 @@ class SettingsDialog(QDialog):
         self._cost_kpi_widgets["cost"][0].setText(d.get("cost_formatted", "$0.0000"))
         self._cost_kpi_widgets["cost"][1].setText("Smart Economizer active" if self.cb_auto_cost_mode.isChecked() else "Standard routing")
 
-    def _on_auto_cost_toggled(self, checked: bool):
+    def _on_auto_cost_toggled(self, checked: bool, persist: bool = True):
         if hasattr(self, 'auto_cost_badge') and self.auto_cost_badge:
             is_light = (self.theme_mode == "light")
             if checked:
@@ -5875,7 +5796,8 @@ class SettingsDialog(QDialog):
                     self.auto_cost_badge.setStyleSheet("color: #64748B; font-weight: 500; font-size: 11px; background: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 10px; padding: 3px 10px;")
                 else:
                     self.auto_cost_badge.setStyleSheet("color: #94A3B8; font-weight: 500; font-size: 11px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 10px; padding: 3px 10px;")
-        self.config.set("auto_cost_mode", checked)
+        if persist:
+            self.config.set("auto_cost_mode", checked)
         if hasattr(self, "cost_period_seg"):
             self._update_cost_hero_kpis(self.cost_period_seg.current_index())
 
@@ -5918,16 +5840,18 @@ class SettingsDialog(QDialog):
 
         self.lang_table.blockSignals(True)
         if self.lang_table.rowCount() == len(all_langs):
-            for row in range(len(all_langs)):
+            for row, lang in enumerate(all_langs):
                 chk = self.lang_table.item(row, 0)
                 if chk:
-                    lang_name = str(chk.data(Qt.ItemDataRole.UserRole) or "")
+                    lang_name = str(chk.data(Qt.ItemDataRole.UserRole) or lang.name)
                     is_checked = (
                         lang_name.lower() in selected_set
+                        or lang.code.lower() in selected_set
                         or "all" in selected_set
                     )
                     chk.setCheckState(Qt.CheckState.Checked if is_checked else Qt.CheckState.Unchecked)
             self.lang_table.blockSignals(False)
+            self._update_lang_status_badge()
             return
 
         self.lang_table.setRowCount(len(all_langs))
@@ -6250,7 +6174,17 @@ class SettingsDialog(QDialog):
         if not hasattr(self, "mic_status_badge"):
             return
         if env is None:
-            env = getattr(self, "_last_audio_env", None) or AudioRecorder.get_audio_environment_status()
+            env = getattr(self, "_last_audio_env", None)
+            if env is None:
+                if getattr(self, "_initial_load_done", True) and hasattr(self, "_start_async_mic_scan"):
+                    self._start_async_mic_scan(force_refresh=False, user_triggered=False)
+                env = {
+                    "connection_status": "scanning",
+                    "status_label": "Scanning Microphones...",
+                    "status_detail": "Detecting connected audio hardware in background...",
+                    "recommended_device": None,
+                    "devices": [],
+                }
 
         conn_status = env.get("connection_status", "no_device")
         rec_dev = env.get("recommended_device")
@@ -6296,6 +6230,16 @@ class SettingsDialog(QDialog):
                 "border: 1px solid rgba(56, 189, 248, 0.38); border-radius: 6px; padding: 3px 10px;"
             )
             status_str = "No External Device Connected (Using Built-in Mic)"
+        elif conn_status == "scanning":
+            badge_text = "🔄 Scanning Microphones..."
+            badge_style = (
+                "font-size: 11px; font-weight: 700; color: #0369A1; background: #F0F9FF; "
+                "border: 1px solid #BAE6FD; border-radius: 6px; padding: 3px 10px;"
+                if is_light else
+                "font-size: 11px; font-weight: 700; color: #38BDF8; background: rgba(56, 189, 248, 0.14); "
+                "border: 1px solid rgba(56, 189, 248, 0.38); border-radius: 6px; padding: 3px 10px;"
+            )
+            status_str = "Scanning Audio Devices..."
         else:
             badge_text = "🔴 No Microphone Connected"
             badge_style = (
@@ -6434,13 +6378,15 @@ class SettingsDialog(QDialog):
         self.api_key_input.setText(current_k)
         gemini_is_invalid = False
         try:
-            from ..transcription.engine import UnifiedTranscriptionEngine
-            from ..transformation.gemini_transform_service import GeminiTransformService
+            eng_mod = sys.modules.get("app.transcription.engine")
+            trn_mod = sys.modules.get("app.transformation.gemini_transform_service")
+            eng_cls = getattr(eng_mod, "UnifiedTranscriptionEngine", None) if eng_mod else None
+            trn_cls = getattr(trn_mod, "GeminiTransformService", None) if trn_mod else None
             gemini_is_invalid = bool(
                 current_k
                 and (
-                    current_k in UnifiedTranscriptionEngine._gemini_invalid_keys
-                    or current_k in GeminiTransformService._gemini_invalid_keys
+                    (eng_cls is not None and current_k in eng_cls._gemini_invalid_keys)
+                    or (trn_cls is not None and current_k in trn_cls._gemini_invalid_keys)
                 )
             )
         except Exception:
@@ -6605,26 +6551,20 @@ class SettingsDialog(QDialog):
             self.cb_caret_context.setChecked(bool(self.config.get("caret_context_enabled", True)))
         if hasattr(self, 'cb_auto_learner') and self.cb_auto_learner:
             self.cb_auto_learner.setChecked(bool(self.config.get("auto_learn_enabled", True)))
-        if hasattr(self, 'cleanup_level_combo') and self.cleanup_level_combo:
-            c_lvl = str(self.config.get("cleanup_level", "auto")).lower()
-            idx = self.cleanup_level_combo.findData(c_lvl)
-            if idx >= 0:
-                self.cleanup_level_combo.setCurrentIndex(idx)
-        if hasattr(self, 'writing_style_combo') and self.writing_style_combo:
-            w_style = str(self.config.get("writing_style", "auto")).lower()
-            idx = self.writing_style_combo.findData(w_style)
-            if idx >= 0:
-                self.writing_style_combo.setCurrentIndex(idx)
 
-        if not defer_heavy_tabs:
+        if not defer_heavy_tabs or getattr(self, "_deferred_langs_loaded", False):
             self._deferred_langs_loaded = True
             self._populate_languages_table()
 
-        # Auto Cost Mode
+        # Auto Cost Mode (always visible inside API General; refresh KPIs immediately)
         if hasattr(self, 'cb_auto_cost_mode') and self.cb_auto_cost_mode:
-            auto_cost = self.config.get("auto_cost_mode", True)
+            auto_cost = bool(self.config.get("auto_cost_mode", True))
+            self.cb_auto_cost_mode.blockSignals(True)
             self.cb_auto_cost_mode.setChecked(auto_cost)
-            self._on_auto_cost_toggled(auto_cost)
+            self.cb_auto_cost_mode.blockSignals(False)
+            self._on_auto_cost_toggled(auto_cost, persist=False)
+        self._deferred_cost_loaded = True
+        self._refresh_cost_stats()
 
         self._refresh_saved_prompts()
         self._refresh_dictionary()
@@ -6633,9 +6573,7 @@ class SettingsDialog(QDialog):
         self._on_vocab_test_changed(self.vocab_test_input.text())
         if not defer_heavy_tabs:
             self._deferred_history_loaded = True
-            self._deferred_cost_loaded = True
             self._refresh_history()
-            self._refresh_cost_stats()
 
     # --- Custom Prompts Library Management ---
     def _refresh_saved_prompts(self, select_id: Optional[str] = None):
@@ -6772,6 +6710,7 @@ class SettingsDialog(QDialog):
             # Live audio hardware hot-plug refresh off the GUI thread when Audio Device tab is visible
             if (
                 self.isVisible()
+                and not getattr(self, "_is_saving", False)
                 and hasattr(self, "tabs")
                 and hasattr(self, "mic_combo")
                 and not getattr(self, "_mic_test_active", False)
@@ -6781,7 +6720,7 @@ class SettingsDialog(QDialog):
             ):
                 curr_tab_text = self.tabs.tabText(self.tabs.currentIndex()).lower()
                 if "audio" in curr_tab_text:
-                    self._start_async_mic_scan(force_refresh=True, user_triggered=False)
+                    self._start_async_mic_scan(force_refresh=False, user_triggered=False)
 
             # Intentionally do not overwrite in-memory state from disk while user is configuring settings
             pass
@@ -8590,14 +8529,9 @@ class SettingsDialog(QDialog):
             updates["caret_context_enabled"] = self.cb_caret_context.isChecked()
         if hasattr(self, 'cb_auto_learner') and self.cb_auto_learner:
             updates["auto_learn_enabled"] = self.cb_auto_learner.isChecked()
-        if hasattr(self, 'cleanup_level_combo') and self.cleanup_level_combo:
-            updates["cleanup_level"] = self.cleanup_level_combo.currentData() or "auto"
-        else:
-            updates["cleanup_level"] = "auto"
-        if hasattr(self, 'writing_style_combo') and self.writing_style_combo:
-            updates["writing_style"] = self.writing_style_combo.currentData() or "auto"
-        else:
-            updates["writing_style"] = "auto"
+        # Smart Auto Cleanup & Adaptive Style run automatically in the backend without manual UI toggles
+        updates["cleanup_level"] = "auto"
+        updates["writing_style"] = "auto"
 
         if hasattr(self, 'lang_table') and self.lang_table and getattr(self, "_deferred_langs_loaded", True):
             checked_langs = []

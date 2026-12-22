@@ -81,8 +81,8 @@ class HistoryKeyboardNavigationTests(IsolatedE2ETestCase):
         self.addCleanup(sd.close)
         sd.resize(1120, 720)
         sd.show()
-        # History tab index is 6
-        sd.nav_buttons[6].click()
+        # History tab index is 5
+        sd.nav_buttons[5].click()
         _pump(40)
         return sd
 
@@ -268,7 +268,7 @@ class HistoryKeyboardNavigationTests(IsolatedE2ETestCase):
         # Switch away to another tab and back; focus returns and navigation continues
         sd.nav_buttons[0].click()
         _pump(25)
-        sd.nav_buttons[6].click()
+        sd.nav_buttons[5].click()
         _pump(25)
         self.assertTrue(tree.hasFocus())
         self._send_key(QApplication.focusWidget(), Qt.Key.Key_Up)
@@ -439,8 +439,8 @@ class HistoryKeyboardNavigationTests(IsolatedE2ETestCase):
     def test_09_vocab_dictionary_and_quick_text_arrow_navigation(self) -> None:
         sd = self._open_history_dialog([_make_entry("h1", "History note 1", minutes_offset=1)])
 
-        # 1. Vocabulary Engine (tab 3)
-        sd.nav_buttons[3].click()
+        # 1. Vocabulary Engine (tab 2)
+        sd.nav_buttons[2].click()
         _pump(25)
         vt = sd.vocab_table
         self.assertGreaterEqual(vt.rowCount(), 3)
@@ -461,8 +461,8 @@ class HistoryKeyboardNavigationTests(IsolatedE2ETestCase):
         self.assertEqual(vt.currentRow(), 0)
         self.assertEqual(vt.item(vt.currentRow(), 0).text(), v_row0)
 
-        # 2. Custom Dictionary (tab 4): Javascript -> Typescript -> Github -> Typescript
-        sd.nav_buttons[4].click()
+        # 2. Custom Dictionary (tab 3): Javascript -> Typescript -> Github -> Typescript
+        sd.nav_buttons[3].click()
         _pump(25)
         dt = sd.dict_table
         self.assertGreaterEqual(dt.rowCount(), 3)
@@ -480,8 +480,8 @@ class HistoryKeyboardNavigationTests(IsolatedE2ETestCase):
         self.assertEqual(dt.currentRow(), 1)
         self.assertIn("TypeScript", sd.dict_selection_info.text())
 
-        # 3. Quick Text (tab 5): Down/Up traverses rows and updates right-hand preview
-        sd.nav_buttons[5].click()
+        # 3. Quick Text (tab 4): Down/Up traverses rows and updates right-hand preview
+        sd.nav_buttons[4].click()
         _pump(25)
         st = sd.snippet_table
         self.assertGreaterEqual(st.rowCount(), 3)

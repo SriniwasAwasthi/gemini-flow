@@ -5,7 +5,7 @@ using an isolated temporary configuration (zero personal data, zero real API key
 - Compact Liquid Glass Floating HUD (36x36 idle / 156x40 active)
 - Obsidian Luxury Top Bar + Ctrl+K Command Palette
 - Grouped Left Navigation Sidebar (WORKSPACE / INTELLIGENCE / CAPTURE)
-- All 9 Settings Control Center tabs + Audio Device Segmented VU Meter
+- All 7 Settings Control Center tabs (Cost & Productivity inside API General; Vision-Guided Voice & Context Intelligence + Segmented VU Meter + 101+ Languages inside Audio Device)
 """
 import sys
 import os
@@ -155,17 +155,15 @@ def capture_all():
             app.processEvents()
             time.sleep(0.02)
 
-        # Map all 9 active tab indices (0..8) to showcase filenames
+        # Map all 7 active tab indices (0..6) to showcase filenames
         tab_mapping = {
             0: "01-main-dashboard.png",
-            8: "02-audio-device.png",
+            6: "02-audio-device.png",
             1: "03-hotkeys-mode.png",
-            2: "04-cost-productivity.png",
-            3: "05-vocabulary-engine.png",
-            4: "06-custom-dictionary.png",
-            5: "07-quick-text.png",
-            6: "08-history.png",
-            7: "09-ai-dictation.png",
+            2: "05-vocabulary-engine.png",
+            3: "06-custom-dictionary.png",
+            4: "07-quick-text.png",
+            5: "08-history.png",
         }
 
         for idx, filename in tab_mapping.items():
@@ -175,12 +173,12 @@ def capture_all():
                     b.set_active(False)
                 dlg.nav_buttons[idx].set_active(True)
 
-            if idx == 5 and hasattr(dlg, "_on_snippet_selected"):
+            if idx == 4 and hasattr(dlg, "_on_snippet_selected"):
                 dlg._on_snippet_selected()
                 QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-            if idx == 6 and hasattr(dlg, "_refresh_history"):
+            if idx == 5 and hasattr(dlg, "_refresh_history"):
                 dlg._refresh_history()
-            if idx == 8 and hasattr(dlg, "_mic_scan_in_flight"):
+            if idx == 6 and hasattr(dlg, "_mic_scan_in_flight"):
                 deadline = time.time() + 3.0
                 while getattr(dlg, "_mic_scan_in_flight", False) and time.time() < deadline:
                     app.processEvents()
@@ -190,7 +188,7 @@ def capture_all():
                 app.processEvents()
                 time.sleep(0.02)
 
-            if idx == 8:
+            if idx == 6:
                 if hasattr(dlg, "mic_level_bar") and dlg.mic_level_bar:
                     dlg.mic_level_bar.setValue(68)
                 if hasattr(dlg, "mic_level_label") and dlg.mic_level_label:
@@ -207,8 +205,22 @@ def capture_all():
             pix.save(str(save_p), "PNG")
             print(f"Captured Tab {idx} -> {save_p.name} [{pix.width()}x{pix.height()}]")
 
-            if idx == 8:
-                scroll_w = dlg.tabs.widget(8)
+            if idx == 0:
+                scroll_w = dlg.tabs.widget(0)
+                if hasattr(scroll_w, "verticalScrollBar"):
+                    sb = scroll_w.verticalScrollBar()
+                    sb.setValue(sb.maximum())
+                    for _ in range(10):
+                        app.processEvents()
+                        time.sleep(0.02)
+                    cost_p = out_dir / "01b-api-cost-productivity.png"
+                    cost_pix = dlg.grab()
+                    cost_pix.save(str(cost_p), "PNG")
+                    print(f"Captured Tab {idx} (Cost & Productivity) -> {cost_p.name} [{cost_pix.width()}x{cost_pix.height()}]")
+                    sb.setValue(0)
+
+            if idx == 6:
+                scroll_w = dlg.tabs.widget(6)
                 if hasattr(scroll_w, "verticalScrollBar"):
                     sb = scroll_w.verticalScrollBar()
                     sb.setValue(sb.maximum())
@@ -224,12 +236,13 @@ def capture_all():
         # 2. Capture Ctrl+K Command Palette overlay (10-command-palette.png)
         try:
             items = [
-                ("API General & Failover Routing", "Switch to tab: API credentials, Groq LPU, Faster-Whisper", lambda: None),
-                ("Audio Device & Acoustic DSP", "Switch to tab: Segmented VU meter, 85 Hz fan filter, 101+ languages", lambda: None),
-                ("AI Dictation & Vision-Guided Voice", "Switch to tab: Auto cleanup, writing style, password guard", lambda: None),
-                ("Hotkeys Mode & Push-to-Talk", "Switch to tab: Ctrl+Space toggle, Alt+P prompt, Alt+T transform", lambda: None),
-                ("Vocabulary Engine & Phonetic Dictionary", "Switch to tab: Technical jargon & sound-alike normalization", lambda: None),
-                ("Quick Text Voice Macros", "Switch to tab: Expand spoken triggers into reusable snippets", lambda: None),
+                ("Go to API & Routing (Cost & Behavior)", "Section 01", lambda: None),
+                ("Go to Hotkeys Mode (35ms PTT)", "Section 02", lambda: None),
+                ("Go to Vocabulary Engine", "Section 03", lambda: None),
+                ("Go to Custom Dictionary", "Section 04", lambda: None),
+                ("Go to Quick Text Macros", "Section 05", lambda: None),
+                ("Go to Dictation History", "Section 06", lambda: None),
+                ("Go to Audio Device & Vision Context", "Section 07", lambda: None),
             ]
             pal = CommandPaletteDialog(items, is_light=False, parent=dlg)
             pal.show()

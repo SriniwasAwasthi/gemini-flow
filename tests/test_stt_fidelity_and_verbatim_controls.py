@@ -163,26 +163,22 @@ class TestSTTFidelityAndVerbatimControls(IsolatedE2ETestCase):
             "Make it green.",
         )
 
-    def test_settings_dialog_exposes_and_persists_cleanup_level_and_style(self):
+    def test_settings_dialog_removes_ai_dictation_and_enforces_backend_auto_routing(self):
         cfg = self.workspace.create_config({"cleanup_level": "none", "writing_style": "formal"})
         gem = GeminiEngine(api_key="")
         sd = SettingsDialog(cfg, gem)
         try:
-            self.assertTrue(hasattr(sd, "cleanup_level_combo"))
-            self.assertTrue(hasattr(sd, "writing_style_combo"))
-            self.assertEqual(sd.cleanup_level_combo.currentData(), "none")
-            self.assertEqual(sd.writing_style_combo.currentData(), "formal")
+            self.assertFalse(hasattr(sd, "cleanup_level_combo"))
+            self.assertFalse(hasattr(sd, "writing_style_combo"))
+            tab_names = [sd.tabs.tabText(i) for i in range(sd.tabs.count())]
+            self.assertNotIn("AI Dictation", tab_names)
 
-            idx_light = sd.cleanup_level_combo.findData("light")
-            sd.cleanup_level_combo.setCurrentIndex(idx_light)
-            idx_casual = sd.writing_style_combo.findData("casual")
-            sd.writing_style_combo.setCurrentIndex(idx_casual)
             sd.save_settings()
 
-            self.assertEqual(cfg.get("cleanup_level"), "light")
-            self.assertEqual(cfg.get("writing_style"), "casual")
+            self.assertEqual(cfg.get("cleanup_level"), "auto")
+            self.assertEqual(cfg.get("writing_style"), "auto")
 
-            # Verify 'none' verbatim mode preserves exact wording in UniversalPipeline
+            # Verify 'none' verbatim mode preserves exact wording in UniversalPipeline when routed automatically
             pipe = UniversalPipeline(cfg)
             exact = pipe.process(
                 "What I mean is actually please check if he reads that case",

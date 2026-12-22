@@ -110,10 +110,11 @@ class VisionEngine:
                 return True, f"Sensitive window ({kw})"
 
         if extra_blocklist:
-            for item in extra_blocklist:
+            bl_items = extra_blocklist.split(",") if isinstance(extra_blocklist, str) else extra_blocklist
+            for item in bl_items:
                 kw = str(item or "").strip().lower()
                 if kw and (kw in proc_low or kw in title_low):
-                    return True, f"Custom blocklist ({item})"
+                    return True, f"Custom blocklist ({str(item).strip()})"
 
         return False, ""
 
@@ -201,44 +202,106 @@ class VisionEngine:
 
             # Grab strictly the active window bbox (all_screens=True allows negative multi-monitor coords with bbox)
             if ImageGrab is not None:
-                img = ImageGrab.grab(bbox=bbox, all_screens=True)
-                if img is None:
-                    return None
+                try:
+                    img = ImageGrab.grab(bbox=bbox, all_screens=True)
+                    if img is not None:
+                        if getattr(img, "mode", "RGB") != "RGB":
+                            img = img.convert("RGB")
 
-                if getattr(img, "mode", "RGB") != "RGB":
-                    img = img.convert("RGB")
+                        # Downsample to preserve bandwidth and keep payload ~100 KB
+                        img.thumbnail((max_dim, int(max_dim * 0.75)))
 
-                # Downsample to preserve bandwidth and keep payload ~100 KB
-                img.thumbnail((max_dim, int(max_dim * 0.75)))
+                        bio = io.BytesIO()
+                        img.save(bio, format="JPEG", quality=quality, optimize=True)
+                        jpeg_bytes = bio.getvalue()
 
-                bio = io.BytesIO()
-                img.save(bio, format="JPEG", quality=quality, optimize=True)
-                jpeg_bytes = bio.getvalue()
+                        b64_str = base64.b64encode(jpeg_bytes).decode("utf-8")
+                        logger.info(f"[VISION ENGINE] Captured single-window snippet: {img.size[0]}x{img.size[1]} ({len(jpeg_bytes)} bytes)")
+                        return b64_str
+                except Exception as pil_err:
+                    logger.debug(f"[VISION ENGINE] PIL ImageGrab fallback to Qt grabWindow: {pil_err}")
 
-                b64_str = base64.b64encode(jpeg_bytes).decode("utf-8")
-                logger.info(f"[VISION ENGINE] Captured single-window snippet: {img.size[0]}x{img.size[1]} ({len(jpeg_bytes)} bytes)")
-                return b64_str
+            # Thread-safe fallback when Pillow is absent: Win32 GDI BitBlt + QImage (never uses QPixmap on worker threads)
+            width = max(1, int(rect.right - rect.left))
+            height = max(1, int(rect.bottom - rect.top))
+            gdi32 = ctypes.windll.gdi32
+            SRCCOPY = 0x00CC0020
+            CAPTUREBLT = 0x40000000
+            DIB_RGB_COLORS = 0
 
-            # Fallback when Pillow is absent: PyQt6 QScreen grabWindow -> JPEG
-            from PyQt6.QtWidgets import QApplication
-            from PyQt6.QtCore import QBuffer, QIODevice, Qt
-            qapp = QApplication.instance()
-            screen = qapp.primaryScreen() if qapp is not None else None
-            if screen is None:
+            class BITMAPINFOHEADER(Structure):
+                _fields_ = [
+                    ("biSize", wintypes.DWORD),
+                    ("biWidth", wintypes.LONG),
+                    ("biHeight", wintypes.LONG),
+                    ("biPlanes", wintypes.WORD),
+                    ("biBitCount", wintypes.WORD),
+                    ("biCompression", wintypes.DWORD),
+                    ("biSizeImage", wintypes.DWORD),
+                    ("biXPelsPerMeter", wintypes.LONG),
+                    ("biYPelsPerMeter", wintypes.LONG),
+                    ("biClrUsed", wintypes.DWORD),
+                    ("biClrImportant", wintypes.DWORD),
+                ]
+
+            hdc_screen = user32.GetDC(0)
+            if not hdc_screen:
                 return None
-            pixmap = screen.grabWindow(int(hwnd))
-            if pixmap.isNull():
+            hdc_mem = gdi32.CreateCompatibleDC(hdc_screen)
+            hbmp = gdi32.CreateCompatibleBitmap(hdc_screen, width, height)
+            if not hdc_mem or not hbmp:
+                if hdc_mem:
+                    gdi32.DeleteDC(hdc_mem)
+                if hbmp:
+                    gdi32.DeleteObject(hbmp)
+                user32.ReleaseDC(0, hdc_screen)
+                return None
+
+            raw_bgra = None
+            try:
+                old_obj = gdi32.SelectObject(hdc_mem, hbmp)
+                try:
+                    ok = gdi32.BitBlt(hdc_mem, 0, 0, width, height, hdc_screen, rect.left, rect.top, SRCCOPY | CAPTUREBLT)
+                    if not ok:
+                        ok = gdi32.BitBlt(hdc_mem, 0, 0, width, height, hdc_screen, rect.left, rect.top, SRCCOPY)
+                    if ok:
+                        bmi = BITMAPINFOHEADER()
+                        bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+                        bmi.biWidth = width
+                        bmi.biHeight = -height  # top-down DIB
+                        bmi.biPlanes = 1
+                        bmi.biBitCount = 32
+                        bmi.biCompression = 0  # BI_RGB
+                        buf_sz = width * height * 4
+                        pixel_buf = ctypes.create_string_buffer(buf_sz)
+                        lines = gdi32.GetDIBits(hdc_mem, hbmp, 0, height, pixel_buf, byref(bmi), DIB_RGB_COLORS)
+                        if lines:
+                            raw_bgra = pixel_buf.raw
+                finally:
+                    gdi32.SelectObject(hdc_mem, old_obj)
+            finally:
+                gdi32.DeleteObject(hbmp)
+                gdi32.DeleteDC(hdc_mem)
+                user32.ReleaseDC(0, hdc_screen)
+
+            if not raw_bgra:
+                return None
+
+            from PyQt6.QtGui import QImage
+            from PyQt6.QtCore import QBuffer, QIODevice, Qt
+            qimg = QImage(raw_bgra, width, height, width * 4, QImage.Format.Format_RGB32).copy()
+            if qimg.isNull():
                 return None
             max_h = int(max_dim * 0.75)
-            if pixmap.width() > max_dim or pixmap.height() > max_h:
-                pixmap = pixmap.scaled(max_dim, max_h, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            if qimg.width() > max_dim or qimg.height() > max_h:
+                qimg = qimg.scaled(max_dim, max_h, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             buf = QBuffer()
             buf.open(QIODevice.OpenModeFlag.WriteOnly)
-            if not pixmap.save(buf, "JPEG", quality):
+            if not qimg.save(buf, "JPEG", quality):
                 return None
             jpeg_bytes = bytes(buf.data())
             b64_str = base64.b64encode(jpeg_bytes).decode("utf-8")
-            logger.info(f"[VISION ENGINE] Captured Qt screen snippet: {pixmap.width()}x{pixmap.height()} ({len(jpeg_bytes)} bytes)")
+            logger.info(f"[VISION ENGINE] Captured GDI/QImage snippet: {qimg.width()}x{qimg.height()} ({len(jpeg_bytes)} bytes)")
             return b64_str
         except Exception as e:
             logger.warning(f"[VISION ENGINE] Failed to capture active screen: {e}")

@@ -71,16 +71,16 @@ class TestSixPriorityFixesE2E(unittest.TestCase):
                 self.assertLess(init_s, 4.5, f"SettingsDialog.__init__ too slow: {init_s:.2f}s")
                 self.assertFalse(dlg.windowIcon().isNull())
 
-                # Physically show & paint the dialog, then visit History (6) and Audio (8) tabs
+                # Physically show & paint the dialog, then visit History (5) and Audio (6) tabs
                 dlg.show()
                 self.app.processEvents()
                 self.assertTrue(dlg.isVisible())
 
-                dlg.tabs.setCurrentIndex(6)  # History tab
+                dlg.tabs.setCurrentIndex(5)  # History tab
                 self.app.processEvents()
                 self.assertTrue(getattr(dlg, "_deferred_history_loaded", False))
 
-                dlg.tabs.setCurrentIndex(8)  # Audio Device tab
+                dlg.tabs.setCurrentIndex(6)  # Audio Device tab
                 self.app.processEvents()
                 self.assertTrue(getattr(dlg, "_deferred_langs_loaded", False))
                 self.assertGreater(dlg.lang_table.rowCount(), 10)

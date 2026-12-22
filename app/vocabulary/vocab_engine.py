@@ -847,7 +847,7 @@ class VocabularyEngine:
         return text
 
     @staticmethod
-    def collapse_repetitions_and_stutters(text: str) -> str:
+    def collapse_repetitions_and_stutters(text: str, preserve_initial_case: bool = False) -> str:
         """
         AI Brain post-processing: Detects and collapses identical repeated words, phrases,
         sentence re-takes, and false starts with intervening filler spoken due to mic checks,
@@ -984,7 +984,25 @@ class VocabularyEngine:
         result = _V_SPACE_PUNCT_RE.sub(r'\1', result)
         result = _V_MULTI_SPACE_RE.sub(' ', result).strip()
 
-        if result and result[0].islower() and not result.startswith("http"):
+        _lead_tok = result.split(None, 1)[0] if result else ""
+        _looks_like_code_tok = bool(
+            _lead_tok
+            and (
+                "_" in _lead_tok
+                or "/" in _lead_tok
+                or "\\" in _lead_tok
+                or _lead_tok.startswith(("--", "@", "__", "http"))
+                or bool(re.search(r'[a-z][A-Z]', _lead_tok))
+                or bool(re.match(r'^[\w\-]+\.(?:py|ts|tsx|js|jsx|json|yaml|yml|md|sql|sh|ps1|go|rs|cpp)$', _lead_tok))
+            )
+        )
+        if (
+            result
+            and not preserve_initial_case
+            and not _looks_like_code_tok
+            and result[0].islower()
+            and not ('\u10d0' <= result[0] <= '\u10ff')
+        ):
             result = result[0].upper() + result[1:]
 
         return result
@@ -1028,7 +1046,7 @@ class VocabularyEngine:
 
         import difflib
         active_scope = str(app_scope or "global").strip().lower()
-        result = self.collapse_repetitions_and_stutters(text)
+        result = self.collapse_repetitions_and_stutters(text, preserve_initial_case=(active_scope == "code"))
         # Phonetic & contextual acoustic confusion guards (generic ESL/code contexts)
         result = re.sub(r'\bpass(?:ed)?\s+the\s+neutral\b', 'personal', result, flags=re.IGNORECASE)
         result = re.sub(r'\bpast\s+neutral\b', 'personal', result, flags=re.IGNORECASE)

@@ -108,7 +108,7 @@ class TestMicTestAndAudioDeviceNoFreeze(unittest.TestCase):
         dlg = self._make_dialog()
         try:
             # Switch to Audio Device tab
-            dlg.tabs.setCurrentIndex(8)
+            dlg.tabs.setCurrentIndex(6)
 
             created_recorders = []
 
@@ -201,7 +201,7 @@ class TestMicTestAndAudioDeviceNoFreeze(unittest.TestCase):
     def test_tab_switch_and_reject_stop_active_mic_test(self):
         dlg = self._make_dialog()
         try:
-            dlg.tabs.setCurrentIndex(8)
+            dlg.tabs.setCurrentIndex(6)
             fake_rec = mock.MagicMock()
             fake_rec.is_recording = True
             fake_rec.device_disconnected = False
@@ -214,7 +214,7 @@ class TestMicTestAndAudioDeviceNoFreeze(unittest.TestCase):
             self.assertIsNone(dlg.test_recorder)
 
             # Pressing Escape / reject() while on Audio Device tab must also stop mic test
-            dlg.tabs.setCurrentIndex(8)
+            dlg.tabs.setCurrentIndex(6)
             fake_rec2 = mock.MagicMock()
             fake_rec2.is_recording = True
             fake_rec2.device_disconnected = False
@@ -229,7 +229,7 @@ class TestMicTestAndAudioDeviceNoFreeze(unittest.TestCase):
     def test_poll_live_updates_and_rescan_never_block_gui_thread(self):
         dlg = self._make_dialog()
         try:
-            dlg.tabs.setCurrentIndex(8)
+            dlg.tabs.setCurrentIndex(6)
             dlg.show()
             self.app.processEvents()
 

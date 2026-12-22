@@ -16,6 +16,42 @@ logger = logging.getLogger("GeminiFlow.CostAwareness")
 # Google Gemini Official API Pricing Matrix (USD)
 # Units: Tokens per 1,000,000, Audio input in seconds (1 min = ~150-200 words = ~9,000 audio tokens)
 MODEL_PRICING: Dict[str, Dict[str, Any]] = {
+    "gemini-2.5-flash-lite": {
+        "display_name": "Gemini 2.5 Flash-Lite",
+        "input_per_m": 0.075,
+        "output_per_m": 0.30,
+        "audio_per_sec": 0.000020,
+        "tier": "Ultra Budget (Lowest Cost)",
+        "cost_rank": 1,
+        "speed_rating": 5
+    },
+    "gemini-flash-lite-latest": {
+        "display_name": "Gemini Flash-Lite Latest",
+        "input_per_m": 0.075,
+        "output_per_m": 0.30,
+        "audio_per_sec": 0.000020,
+        "tier": "Ultra Budget (Lowest Cost)",
+        "cost_rank": 1,
+        "speed_rating": 5
+    },
+    "groq-whisper-turbo": {
+        "display_name": "Groq Whisper Large V3 Turbo",
+        "input_per_m": 0.0,
+        "output_per_m": 0.0,
+        "audio_per_sec": 0.00001111,  # $0.04 / hour Groq LPU audio
+        "tier": "Ultra-Fast LPU Cloud",
+        "cost_rank": 1,
+        "speed_rating": 5
+    },
+    "deepgram-nova-3": {
+        "display_name": "Deepgram Nova-3",
+        "input_per_m": 0.0,
+        "output_per_m": 0.0,
+        "audio_per_sec": 0.00007167,  # $0.0043 / minute Nova-3
+        "tier": "Cloud Streaming ASR",
+        "cost_rank": 2,
+        "speed_rating": 5
+    },
     "gemini-3.5-flash-lite": {
         "display_name": "Gemini 3.5 Flash-Lite",
         "input_per_m": 0.075,      # $0.075 per 1M input tokens
@@ -149,24 +185,60 @@ def format_duration(seconds: float) -> str:
     return f"{hours} hours"
 
 
+def _is_local_zero_cost_model(model_name: str) -> bool:
+    """Returns True for 100% on-device / local models with zero cloud API cost."""
+    low = (model_name or "").strip().lower()
+    if not low:
+        return False
+    if "groq" in low:
+        return False
+    return any(
+        tok in low
+        for tok in ("offline", "whisper", "moonshine", "ollama", "qwen", "gemma", "sherpa", "on-device", "local")
+    )
+
+
+def _is_gemini_cloud_model(model_name: str) -> bool:
+    """Returns True for Gemini cloud API models billed against Gemini's daily free-tier token quota."""
+    low = (model_name or "").strip().lower()
+    return bool(low and "gemini" in low and not _is_local_zero_cost_model(low))
+
+
 def calculate_entry_cost(
     model_name: str,
     duration_sec: float = 0.0,
     input_chars: int = 0,
     output_chars: int = 0
 ) -> float:
-    """Calculates estimated API cost in USD for a single Gemini invocation."""
-    clean_model = model_name.strip().lower() if model_name else "gemini-2.5-flash"
-    pricing = MODEL_PRICING.get(clean_model, MODEL_PRICING["gemini-2.5-flash"])
+    """Calculates estimated API cost in USD for a single speech/text invocation ($0.00 for local models)."""
+    if _is_local_zero_cost_model(model_name):
+        return 0.0
 
-    # Estimate tokens (~4 characters per token average)
-    input_tokens = max(1, input_chars // 4)
-    output_tokens = max(1, output_chars // 4)
+    clean_model = model_name.strip().lower() if model_name else "gemini-2.5-flash"
+    if clean_model in MODEL_PRICING:
+        pricing = MODEL_PRICING[clean_model]
+    elif "groq" in clean_model:
+        pricing = MODEL_PRICING["groq-whisper-turbo"]
+    elif "deepgram" in clean_model or "nova" in clean_model:
+        pricing = MODEL_PRICING["deepgram-nova-3"]
+    elif "flash-lite" in clean_model:
+        pricing = MODEL_PRICING["gemini-3.5-flash-lite"]
+    elif "2.5-pro" in clean_model:
+        pricing = MODEL_PRICING["gemini-2.5-pro"]
+    elif "3.7-flash" in clean_model:
+        pricing = MODEL_PRICING["gemini-3.7-flash"]
+    elif "3.5-flash" in clean_model:
+        pricing = MODEL_PRICING["gemini-3.5-flash"]
+    else:
+        pricing = MODEL_PRICING["gemini-2.5-flash"]
+
+    input_tokens = max(1, input_chars // 4) if input_chars > 0 else 0
+    output_tokens = max(1, output_chars // 4) if output_chars > 0 else 0
 
     token_cost = (input_tokens * (pricing["input_per_m"] / 1_000_000.0)) + \
                  (output_tokens * (pricing["output_per_m"] / 1_000_000.0))
 
-    audio_cost = duration_sec * pricing["audio_per_sec"] if duration_sec > 0 else 0.0
+    audio_cost = max(0.0, float(duration_sec or 0.0)) * pricing["audio_per_sec"]
     return token_cost + audio_cost
 
 
@@ -278,7 +350,13 @@ class CostAwarenessTracker:
 
             all_entries.append(entry)
             try:
-                entry_date = datetime.datetime.fromisoformat(ts_str).date()
+                norm_ts = str(ts_str).strip()
+                if norm_ts.endswith("Z"):
+                    norm_ts = norm_ts[:-1] + "+00:00"
+                parsed_dt = datetime.datetime.fromisoformat(norm_ts)
+                if parsed_dt.tzinfo is not None:
+                    parsed_dt = parsed_dt.astimezone()
+                entry_date = parsed_dt.date()
                 if entry_date == today_date:
                     today_entries.append(entry)
                 if entry_date >= week_start_date:
@@ -292,6 +370,8 @@ class CostAwarenessTracker:
             total_words = 0
             total_speaking_sec = 0.0
             total_cost_usd = 0.0
+            gemini_speaking_sec = 0.0
+            gemini_words = 0
             model_usage: Dict[str, int] = {}
             model_costs: Dict[str, float] = {}
 
@@ -320,11 +400,15 @@ class CostAwarenessTracker:
                 w_count = len(primary_text.split()) if primary_text else 0
                 total_words += w_count
 
-                dur = float(e.get("duration", 0.0) or 0.0)
+                raw_dur = e.get("duration") if e.get("duration") is not None else e.get("duration_sec", 0.0)
+                dur = max(0.0, float(raw_dur or 0.0))
                 total_speaking_sec += dur
 
                 model = e.get("model", "gemini-2.5-flash")
                 model_usage[model] = model_usage.get(model, 0) + 1
+                if _is_gemini_cloud_model(model):
+                    gemini_speaking_sec += dur
+                    gemini_words += w_count
 
                 cost = calculate_entry_cost(
                     model_name=model,
@@ -335,9 +419,10 @@ class CostAwarenessTracker:
                 total_cost_usd += cost
                 model_costs[model] = model_costs.get(model, 0.0) + cost
 
-            # Token calculations (Audio: ~25 tokens/sec, Text: ~1.35 tokens/word)
-            audio_tokens = int(total_speaking_sec * 25)
-            text_tokens = int(total_words * 1.35)
+            # Gemini Token calculations (Audio: ~25 tokens/sec, Text: ~1.35 tokens/word)
+            # Only Gemini cloud calls consume Gemini API free-tier token quota (offline/local models = 0).
+            audio_tokens = int(gemini_speaking_sec * 25)
+            text_tokens = int(gemini_words * 1.35)
             total_tokens_used = audio_tokens + text_tokens
 
             # Daily Free Tier Quota (1,000,000 tokens / day per API key)
@@ -392,10 +477,17 @@ class CostAwarenessTracker:
         week_metrics = _compute_bucket_metrics(week_entries)
         all_metrics = _compute_bucket_metrics(all_entries)
 
-        # Overwrite today's token quota with active key's specific usage
+        # Overwrite today's Gemini token quota with active key's Gemini cloud usage only
         if curr_tag:
-            active_audio_sec = sum(float(e.get("duration", 0.0) or 0.0) for e in today_active_key_entries)
-            active_words = sum(len((e.get("text") or e.get("raw_text") or "").split()) for e in today_active_key_entries)
+            gemini_today_active = [
+                e for e in today_active_key_entries
+                if _is_gemini_cloud_model(e.get("model", "gemini-2.5-flash"))
+            ]
+            active_audio_sec = sum(
+                max(0.0, float((e.get("duration") if e.get("duration") is not None else e.get("duration_sec", 0.0)) or 0.0))
+                for e in gemini_today_active
+            )
+            active_words = sum(len((e.get("text") or e.get("raw_text") or "").split()) for e in gemini_today_active)
             active_tokens_used = int(active_audio_sec * 25) + int(active_words * 1.35)
             active_tokens_left = max(0, 1_000_000 - active_tokens_used)
             active_tokens_pct = (active_tokens_left / 1_000_000) * 100.0

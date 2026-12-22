@@ -172,8 +172,8 @@ class CaretContextReader:
             clean_preceding = preceding.rstrip()
             if clean_preceding:
                 last_char = clean_preceding[-1]
-                # If preceding text ends with a letter, number, or comma/semicolon without trailing space
-                if preceding[-1] not in (" ", "\t", "\n"):
+                # If preceding text ends with a letter, number, or closing punctuation without trailing space
+                if preceding[-1] not in (" ", "\t", "\n", "\r", "(", "[", "{", '"', "'", "/", "\\"):
                     needs_leading_space = True
 
                 # If preceding character is inside an unclosed quote or open paren

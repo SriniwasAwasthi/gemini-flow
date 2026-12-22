@@ -30,11 +30,69 @@ try:
 except ImportError:
     sd = None
 
-_PA_REFRESH_LOCK = threading.Lock()
+_PA_REFRESH_LOCK = threading.RLock()
 _LAST_PA_REFRESH_TS = time.monotonic()
 _LAST_MMDEV_SIGNATURE: Optional[Tuple[Tuple[str, int], ...]] = None
 _ACTIVE_STREAM_COUNT = 0
 _STANDBY_RELEASERS: List[Any] = []
+_WIN32_TYPES_CONFIGURED = False
+
+
+class _PortAudioOpGuard:
+    """Re-entrant guard serializing PortAudio C library calls with device resets."""
+
+    def __enter__(self):
+        _PA_REFRESH_LOCK.acquire()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        _PA_REFRESH_LOCK.release()
+        return False
+
+
+def portaudio_op_guard() -> _PortAudioOpGuard:
+    """Returns a re-entrant context manager protecting sounddevice/PortAudio C calls."""
+    return _PortAudioOpGuard()
+
+
+def _configure_win32_ctypes_signatures() -> None:
+    """Configures explicit 64-bit Win32 ctypes argtypes/restype to avoid handle truncation."""
+    global _WIN32_TYPES_CONFIGURED
+    if _WIN32_TYPES_CONFIGURED or sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        advapi32 = ctypes.windll.advapi32
+        advapi32.RegNotifyChangeKeyValue.argtypes = [
+            wintypes.HKEY,
+            wintypes.BOOL,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+            wintypes.BOOL,
+        ]
+        advapi32.RegNotifyChangeKeyValue.restype = wintypes.LONG
+
+        ole32 = ctypes.windll.ole32
+        ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+        ole32.CoInitializeEx.restype = ctypes.c_long
+        ole32.CoCreateInstance.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        ole32.CoCreateInstance.restype = ctypes.c_long
+        ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        ole32.CoTaskMemFree.restype = None
+        ole32.CoUninitialize.argtypes = []
+        ole32.CoUninitialize.restype = None
+
+        _WIN32_TYPES_CONFIGURED = True
+    except Exception:
+        pass
 _USB_DESC_CACHE: Dict[str, str] = {}
 _USB_DESC_CACHE_TS = 0.0
 _USB_DESC_CACHE_TTL_SEC = 60.0
@@ -80,9 +138,10 @@ def start_audio_topology_monitor() -> None:
         last_sig = get_capture_topology_signature()
         while True:
             try:
+                _configure_win32_ctypes_signatures()
                 with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base, 0, winreg.KEY_NOTIFY) as key:
                     advapi32.RegNotifyChangeKeyValue(
-                        int(key.handle),
+                        ctypes.c_void_p(int(key.handle)),
                         True,
                         REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET,
                         None,
@@ -396,6 +455,7 @@ def _get_default_windows_capture_guids() -> Tuple[str, str]:
         import uuid
         from ctypes import wintypes
 
+        _configure_win32_ctypes_signatures()
         ole32 = ctypes.windll.ole32
         # Use STA (0x2) so calling on Qt's GUI thread never conflicts with its COM apartment,
         # and balance CoInitializeEx with CoUninitialize when S_OK (0) or S_FALSE (1).

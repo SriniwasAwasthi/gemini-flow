@@ -20,6 +20,8 @@ import uuid
 
 import logging
 
+import faulthandler
+
 import threading
 
 import winsound
@@ -45,6 +47,54 @@ from .config import APP_DIR
 PID_FILE = APP_DIR / "gemini_flow.pid"
 
 _mutex_handle = None
+_FAULT_LOG_HANDLE = None
+_MAIN_WIN32_TYPES_CONFIGURED = False
+
+
+def _configure_main_win32_ctypes():
+    """Configures 64-bit Win32 ctypes argtypes and restype to prevent handle truncation."""
+    global _MAIN_WIN32_TYPES_CONFIGURED
+    if _MAIN_WIN32_TYPES_CONFIGURED or sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, wintypes.UINT]
+        kernel32.TerminateProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.GetLastError.argtypes = []
+        kernel32.GetLastError.restype = wintypes.DWORD
+
+        user32 = ctypes.windll.user32
+        user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        user32.GetSystemMetrics.restype = ctypes.c_int
+        user32.LoadImageW.argtypes = [
+            ctypes.c_void_p, wintypes.LPCWSTR, wintypes.UINT,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        ]
+        user32.LoadImageW.restype = ctypes.c_void_p
+        user32.SendMessageW.argtypes = [
+            ctypes.c_void_p, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+        ]
+        user32.SendMessageW.restype = ctypes.c_ssize_t
+        user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+        user32.BringWindowToTop.argtypes = [ctypes.c_void_p]
+        user32.BringWindowToTop.restype = wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        user32.SetForegroundWindow.restype = wintypes.BOOL
+
+        _MAIN_WIN32_TYPES_CONFIGURED = True
+    except Exception:
+        pass
+
 
 def acquire_app_mutex() -> bool:
 
@@ -55,6 +105,8 @@ def acquire_app_mutex() -> bool:
     try:
 
         import ctypes
+
+        _configure_main_win32_ctypes()
 
         kernel32 = ctypes.windll.kernel32
 
@@ -68,7 +120,7 @@ def acquire_app_mutex() -> bool:
 
             if handle:
 
-                kernel32.CloseHandle(handle)
+                kernel32.CloseHandle(ctypes.c_void_p(int(handle)))
 
             return False
 
@@ -92,7 +144,9 @@ def release_app_mutex():
 
             import ctypes
 
-            ctypes.windll.kernel32.CloseHandle(_mutex_handle)
+            _configure_main_win32_ctypes()
+
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(int(_mutex_handle)))
 
             _mutex_handle = None
 
@@ -455,12 +509,15 @@ def apply_native_window_icon(window) -> None:
         ico_path, _ = _resolve_app_icon_paths()
         if ico_path and sys.platform == "win32":
             import ctypes
+            from ctypes import wintypes
+            _configure_main_win32_ctypes()
             user32 = ctypes.windll.user32
             hwnd = int(window.winId())
             if hwnd:
                 IMAGE_ICON = 1
                 LR_LOADFROMFILE = 0x0010
                 LR_DEFAULTSIZE = 0x0040
+                LR_SHARED = 0x8000
                 WM_SETICON = 0x0080
                 ICON_SMALL = 0
                 ICON_BIG = 1
@@ -468,16 +525,21 @@ def apply_native_window_icon(window) -> None:
                 cy_sm = user32.GetSystemMetrics(50) or 16   # SM_CYSMICON
                 cx_lg = user32.GetSystemMetrics(11) or 32   # SM_CXICON
                 cy_lg = user32.GetSystemMetrics(12) or 32   # SM_CYICON
-                h_small = user32.LoadImageW(0, str(ico_path), IMAGE_ICON, cx_sm, cy_sm, LR_LOADFROMFILE)
-                h_big = user32.LoadImageW(0, str(ico_path), IMAGE_ICON, cx_lg, cy_lg, LR_LOADFROMFILE)
+                h_small = user32.LoadImageW(None, str(ico_path), IMAGE_ICON, cx_sm, cy_sm, LR_LOADFROMFILE | LR_SHARED)
+                h_big = user32.LoadImageW(None, str(ico_path), IMAGE_ICON, cx_lg, cy_lg, LR_LOADFROMFILE | LR_SHARED)
                 if not h_small:
-                    h_small = user32.LoadImageW(0, str(ico_path), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
+                    h_small = user32.LoadImageW(
+                        None, str(ico_path), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE | LR_SHARED
+                    )
                 if not h_big:
-                    h_big = user32.LoadImageW(0, str(ico_path), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
+                    h_big = user32.LoadImageW(
+                        None, str(ico_path), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE | LR_SHARED
+                    )
+                hwnd_ptr = ctypes.c_void_p(hwnd)
                 if h_small:
-                    user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, h_small)
+                    user32.SendMessageW(hwnd_ptr, WM_SETICON, ICON_SMALL, wintypes.LPARAM(int(h_small)))
                 if h_big:
-                    user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, h_big)
+                    user32.SendMessageW(hwnd_ptr, WM_SETICON, ICON_BIG, wintypes.LPARAM(int(h_big)))
     except Exception:
         pass
 
@@ -505,6 +567,7 @@ def force_window_to_foreground(window):
         # 2. Native Win32 foreground activation (clean, non-blocking, and non-destructive to Qt backing store)
         import ctypes
         from ctypes import c_void_p
+        _configure_main_win32_ctypes()
         user32 = ctypes.windll.user32
         hwnd = c_void_p(int(window.winId()))
 
@@ -718,13 +781,15 @@ class GeminiFlowApp:
         self._notified_invalid_keys = set()
         self._last_auth_error = ""
         self._last_uncertain_spans: List[str] = []
+        self._standby_watchdog_lock = threading.Lock()
+        self._standby_watchdog_in_flight = False
 
         # UI Components
 
         self.hud = FloatingHUD(self.config, main_app=self)
-        self.hud.mic_clicked.connect(self.on_start_speech)
-        self.hud.cancel_clicked.connect(self.on_cancel_speech)
-        self.hud.send_clicked.connect(self.on_stop_speech)
+        self.hud.mic_clicked.connect(self._on_hud_mic_clicked)
+        self.hud.cancel_clicked.connect(self._on_hud_cancel_clicked)
+        self.hud.send_clicked.connect(self._on_hud_send_clicked)
         self.hud.uncertain_fix_applied.connect(self._on_hud_uncertain_fix_applied)
 
         self.tray = SystemTrayManager(self)
@@ -1115,16 +1180,18 @@ class GeminiFlowApp:
         session_id = self._active_session_id
 
         # 1b. Fast Password Field Guard (<2ms, non-blocking SendMessageTimeoutW)
-        try:
-            from app.intelligence.caret_context_reader import CaretContextReader
-            if CaretContextReader.is_password_field():
-                logger.warning("[PASSWORD GUARD] Focused control is a password field. Blocking dictation for security.")
-                self.hotkey_mgr.set_recording_state(False)
-                if hasattr(self, 'hud') and self.hud:
-                    self.hud.show_state(FloatingHUD.STATE_ERROR, "🔒 Password Field - Blocked")
-                return
-        except Exception as e:
-            logger.debug(f"Password guard check error: {e}")
+        caret_enabled = bool(self.config.get("caret_context_enabled", True))
+        if caret_enabled:
+            try:
+                from app.intelligence.caret_context_reader import CaretContextReader
+                if CaretContextReader.is_password_field():
+                    logger.warning("[PASSWORD GUARD] Focused control is a password field. Blocking dictation for security.")
+                    self.hotkey_mgr.set_recording_state(False)
+                    if hasattr(self, 'hud') and self.hud:
+                        self.hud.show_state(FloatingHUD.STATE_ERROR, "🔒 Password Field - Blocked")
+                    return
+            except Exception as e:
+                logger.debug(f"Password guard check error: {e}")
 
         # 2. Start Recording IMMEDIATELY (standby fast-path opens mic in <25ms before UI/Vision/Context work)
         device_idx = self.config.get("input_device_index")
@@ -1251,16 +1318,17 @@ class GeminiFlowApp:
                 threading.Thread(target=_verify_live_capture, daemon=True, name="CaptureLivenessCheck").start()
 
             # 4. Collect full caret text context asynchronously so it never delays audio onset
-            def _async_caret_context():
-                try:
-                    from app.intelligence.caret_context_reader import CaretContextReader
-                    ctx = CaretContextReader.get_context()
-                    if getattr(self, "_active_session_id", None) == session_id:
-                        self._active_caret_context = ctx
-                except Exception as ctx_err:
-                    logger.debug(f"Async caret context note: {ctx_err}")
+            if caret_enabled:
+                def _async_caret_context():
+                    try:
+                        from app.intelligence.caret_context_reader import CaretContextReader
+                        ctx = CaretContextReader.get_context()
+                        if getattr(self, "_active_session_id", None) == session_id:
+                            self._active_caret_context = ctx
+                    except Exception as ctx_err:
+                        logger.debug(f"Async caret context note: {ctx_err}")
 
-            threading.Thread(target=_async_caret_context, daemon=True, name="CaretContextAsync").start()
+                threading.Thread(target=_async_caret_context, daemon=True, name="CaretContextAsync").start()
 
             # 5. Screen-Aware Vision capture asynchronously (never delays audio onset)
             vision_active = False
@@ -1270,11 +1338,17 @@ class GeminiFlowApp:
             except Exception as ve_err:
                 logger.debug(f"Vision check error: {ve_err}")
 
+            has_gemini_key_for_vision = bool(
+                (hasattr(self.config, "get_api_key") and isinstance(self.config.get_api_key(), str) and self.config.get_api_key().strip())
+                or (isinstance(self.config.get("api_key", ""), str) and str(self.config.get("api_key", "")).strip())
+            )
+            vision_can_route = vision_active and has_gemini_key_for_vision
+
             if not hasattr(self, "_vision_capture_done") or self._vision_capture_done is None:
                 self._vision_capture_done = threading.Event()
                 self._vision_capture_done.set()
 
-            if vision_active:
+            if vision_can_route:
                 self._vision_capture_done.clear()
 
                 def _async_vision_capture():
@@ -1299,7 +1373,7 @@ class GeminiFlowApp:
                 self._vision_capture_done.set()
 
             # 6. Background Rolling Chunk Coordinator (skip when Vision-Guided screenshot is active so Gemini processes full multimodal audio+image)
-            if self.config.get("enable_marathon_streaming", True) and not vision_active:
+            if self.config.get("enable_marathon_streaming", True) and not vision_can_route:
                 self._start_streaming_chunk_worker()
         else:
 
@@ -1332,10 +1406,43 @@ class GeminiFlowApp:
             return False
 
     def _get_language_system_instruction(self) -> str:
-        """Builds ASR system instruction enforcing selected native-script retention and unselected translation to English."""
+        """Builds ASR system instruction honoring Cleanup Mode and active spoken language constraints."""
         try:
             from app.transcription.engine import VERBATIM_PROMPT
             from app.languages import format_language_prompt_instruction
+            cfg_cleanup = str(
+                self.config.get_cleanup_level()
+                if hasattr(self.config, "get_cleanup_level")
+                else self.config.get("cleanup_level", "auto")
+            ).strip().lower()
+            if cfg_cleanup == "none":
+                base_prompt = (
+                    "You are a 100% literal, word-for-word speech transcriber. "
+                    "Transcribe every spoken word, hesitation ('um', 'uh', 'ah'), repetition, and false start verbatim "
+                    "without omitting, correcting, or rewriting anything. Output ONLY the raw transcript."
+                )
+            elif cfg_cleanup == "medium":
+                base_prompt = (
+                    f"{VERBATIM_PROMPT} "
+                    "When the speaker dictates sequential points or a list, format each item cleanly as bullet points ('• ')."
+                )
+            else:
+                base_prompt = VERBATIM_PROMPT
+
+            if cfg_cleanup != "none":
+                cfg_style = str(
+                    self.config.get_writing_style()
+                    if hasattr(self.config, "get_writing_style")
+                    else self.config.get("writing_style", "auto")
+                ).strip().lower()
+                style_hints = {
+                    "formal": "Style preference: Use formal, complete grammar and standard terminal punctuation.",
+                    "casual": "Style preference: Use natural, relaxed conversational phrasing.",
+                    "very_casual": "Style preference: Use ultra-concise, very casual conversational phrasing.",
+                    "excited": "Style preference: Preserve expressive, energetic tone and exclamation marks where appropriate.",
+                }
+                if cfg_style in style_hints:
+                    base_prompt = f"{base_prompt} {style_hints[cfg_style]}"
             langs = (
                 self.config.get_selected_languages()
                 if hasattr(self.config, "get_selected_languages")
@@ -1345,8 +1452,8 @@ class GeminiFlowApp:
                 langs = ["English"]
             lang_directive = format_language_prompt_instruction(list(langs))
             if lang_directive:
-                return f"{VERBATIM_PROMPT}\n\n{lang_directive}"
-            return VERBATIM_PROMPT
+                return f"{base_prompt}\n\n{lang_directive}"
+            return base_prompt
         except Exception:
             return ""
 
@@ -1429,6 +1536,31 @@ class GeminiFlowApp:
         # Bundled local models (tiny.en / base.en / small.en / moonshine) are English-only;
         # auto-upgrade multilingual selections to cloud ASR when a key is present.
         low_m = str(active_model or "").lower()
+        if ("groq" in low_m or "whisper-large" in low_m) and not groq_key and gem_key:
+            active_model = "gemini-2.5-flash"
+            low_m = "gemini-2.5-flash"
+        elif "gemini" in low_m and not gem_key and groq_key:
+            active_model = "groq-whisper-turbo"
+            low_m = "groq-whisper-turbo"
+        if "deepgram" in low_m or "nova" in low_m:
+            try:
+                from app.languages import is_language_supported_by_backend
+                langs = (
+                    self.config.get_selected_languages()
+                    if hasattr(self.config, "get_selected_languages")
+                    else ["English"]
+                )
+                if isinstance(langs, (list, tuple, set)) and any(
+                    str(l).strip().lower() == "all" or not is_language_supported_by_backend(str(l), "deepgram")
+                    for l in langs
+                ):
+                    if gem_key:
+                        active_model = "gemini-2.5-flash"
+                    elif groq_key:
+                        active_model = "groq-whisper-turbo"
+            except Exception:
+                pass
+            low_m = str(active_model or "").lower()
         is_en_only_local = any(tok in low_m for tok in ("offline", "whisper", "moonshine")) and "groq" not in low_m
         if is_multi and is_en_only_local:
             if gem_key:
@@ -1734,9 +1866,10 @@ class GeminiFlowApp:
                                                         sh_in,
                                                         cleanup_level=cleanup_lvl,
                                                         writing_style=resolved_style,
+                                                        language=primary_lang,
                                                     ) or sh_in
                                                 pol = VoiceTriggerExpander.restore_snippets(pol_sh, sh_pairs)
-                                                self._incremental_polished_prefix = (preview_raw, pol, active_mode, primary_lang, session_id)
+                                                self._incremental_polished_prefix = (preview_raw, pol, active_mode, primary_lang, session_id, cfg_cleanup, cfg_style)
                                                 pipe = getattr(self, "_universal_pipeline_instance", None)
                                                 if pipe is None:
                                                     pipe = UniversalPipeline(self.config)
@@ -1753,7 +1886,7 @@ class GeminiFlowApp:
                                                     auto_routed=is_auto_rt,
                                                     writing_style=resolved_style,
                                                 )
-                                                self._pre_polished_cache = (preview_raw, fin, active_mode, primary_lang, session_id)
+                                                self._pre_polished_cache = (preview_raw, fin, active_mode, primary_lang, session_id, cfg_cleanup, cfg_style)
 
                                                 # Option #4: Non-blocking background cloud OR local Ollama clause polish
                                                 has_cloud_polish = bool(
@@ -1761,17 +1894,18 @@ class GeminiFlowApp:
                                                     or (hasattr(self.config, "get") and self.config.get("groq_api_key"))
                                                 )
                                                 explicit_ollama = any(tok in active_low for tok in ("ollama", "qwen", "gemma"))
+                                                is_stream_en = (primary_lang is not None and str(primary_lang).strip().lower().startswith("en"))
                                                 if (
                                                     cleanup_lvl != "none"
                                                     and has_cloud_polish
                                                     and not explicit_ollama
-                                                    and str(primary_lang or "en").lower().startswith("en")
+                                                    and is_stream_en
                                                     and len(preview_raw) >= 12
                                                     and not getattr(self, "_bg_cloud_polish_in_flight", False)
                                                     and self.recorder.is_recording
                                                 ):
                                                     self._bg_cloud_polish_in_flight = True
-                                                    def _bg_cloud_clause_polish(snap_raw=preview_raw, snap_sh=sh_in, snap_pairs=sh_pairs, snap_snips=snips_bg, snap_mode=active_mode, snap_lang=primary_lang, snap_lvl=cleanup_lvl, snap_style=resolved_style, snap_auto=is_auto_rt, snap_sess=session_id):
+                                                    def _bg_cloud_clause_polish(snap_raw=preview_raw, snap_sh=sh_in, snap_pairs=sh_pairs, snap_snips=snips_bg, snap_mode=active_mode, snap_lang=primary_lang, snap_lvl=cleanup_lvl, snap_style=resolved_style, snap_auto=is_auto_rt, snap_sess=session_id, snap_cfg_c=cfg_cleanup, snap_cfg_s=cfg_style):
                                                         try:
                                                             svc = getattr(self, "gemini_transform_service", None)
                                                             if svc is None:
@@ -1807,8 +1941,8 @@ class GeminiFlowApp:
                                                                 )
                                                                 with self._streaming_lock:
                                                                     if snap_sess == getattr(self, "_active_session_id", snap_sess):
-                                                                        self._incremental_polished_prefix = (snap_raw, c_pol, snap_mode, snap_lang, snap_sess)
-                                                                        self._pre_polished_cache = (snap_raw, c_fin, snap_mode, snap_lang, snap_sess)
+                                                                        self._incremental_polished_prefix = (snap_raw, c_pol, snap_mode, snap_lang, snap_sess, snap_cfg_c, snap_cfg_s)
+                                                                        self._pre_polished_cache = (snap_raw, c_fin, snap_mode, snap_lang, snap_sess, snap_cfg_c, snap_cfg_s)
                                                         except Exception:
                                                             pass
                                                         finally:
@@ -1817,7 +1951,7 @@ class GeminiFlowApp:
                                                 elif (
                                                     cleanup_lvl != "none"
                                                     and is_offline_local
-                                                    and str(primary_lang or "en").lower().startswith("en")
+                                                    and is_stream_en
                                                     and len(preview_raw) >= 12
                                                     and not getattr(self, "_bg_cloud_polish_in_flight", False)
                                                     and self.recorder.is_recording
@@ -1830,7 +1964,7 @@ class GeminiFlowApp:
                                                         if ollama_ready:
                                                             self._bg_cloud_polish_in_flight = True
                                                             bg_terms = self.transcription_engine._build_biasing_terms(max_terms=25) if hasattr(self.transcription_engine, "_build_biasing_terms") else []
-                                                            def _bg_ollama_clause_polish(snap_raw=preview_raw, snap_sh=sh_in, snap_pairs=sh_pairs, snap_snips=snips_bg, snap_mode=active_mode, snap_lang=primary_lang, snap_lvl=cleanup_lvl, snap_style=resolved_style, snap_auto=is_auto_rt, snap_sess=session_id, snap_terms=bg_terms):
+                                                            def _bg_ollama_clause_polish(snap_raw=preview_raw, snap_sh=sh_in, snap_pairs=sh_pairs, snap_snips=snips_bg, snap_mode=active_mode, snap_lang=primary_lang, snap_lvl=cleanup_lvl, snap_style=resolved_style, snap_auto=is_auto_rt, snap_sess=session_id, snap_terms=bg_terms, snap_cfg_c=cfg_cleanup, snap_cfg_s=cfg_style):
                                                                 try:
                                                                     pref_cand = self.config.get("ollama_model") or ("qwen3:1.7b" if "qwen" in active_low else ("gemma2:2b" if "gemma" in active_low else None))
                                                                     if pref_cand and "qwen2.5" in str(pref_cand).lower():
@@ -1873,8 +2007,8 @@ class GeminiFlowApp:
                                                                         )
                                                                         with self._streaming_lock:
                                                                             if snap_sess == getattr(self, "_active_session_id", snap_sess):
-                                                                                self._incremental_polished_prefix = (snap_raw, c_pol, snap_mode, snap_lang, snap_sess)
-                                                                                self._pre_polished_cache = (snap_raw, c_fin, snap_mode, snap_lang, snap_sess)
+                                                                                self._incremental_polished_prefix = (snap_raw, c_pol, snap_mode, snap_lang, snap_sess, snap_cfg_c, snap_cfg_s)
+                                                                                self._pre_polished_cache = (snap_raw, c_fin, snap_mode, snap_lang, snap_sess, snap_cfg_c, snap_cfg_s)
                                                                 except Exception:
                                                                     pass
                                                                 finally:
@@ -1944,6 +2078,7 @@ class GeminiFlowApp:
                                         model_name=active_model,
                                         language=primary_lang,
                                         previous_context=ctx_prompt,
+                                        system_instruction=self._get_language_system_instruction(),
                                         decode_mode="streaming",
                                         pre_vad_trimmed=True,
                                         app_category=stream_cat,
@@ -1973,19 +2108,37 @@ class GeminiFlowApp:
                                     if s_txt:
                                         try:
                                             active_mode = self.config.get("mode_preset", "quick_grammar")
-                                            cleanup_lvl = self.config.get_cleanup_level() if hasattr(self.config, 'get_cleanup_level') else self.config.get("cleanup_level", "light")
+                                            cfg_cleanup = self.config.get_cleanup_level() if hasattr(self.config, 'get_cleanup_level') else self.config.get("cleanup_level", "auto")
+                                            cfg_style = self.config.get("writing_style", "auto") if hasattr(self.config, "get") else "auto"
                                             is_qg = active_mode in ("quick_grammar", "clean_dictation", "light", "default", "standard") or not active_mode
-                                            if is_qg and cleanup_lvl != "heavy":
+                                            if is_qg and str(cfg_cleanup).strip().lower() != "heavy":
                                                 preview_raw = self._context_reconciler.preview_finalize(
                                                     tail_text=s_txt,
                                                     language=primary_lang,
                                                     session_id=session_id,
                                                 )
                                                 from app.intelligence.ai_polish_brain import AIPolishBrain
+                                                from app.intelligence.app_intelligence import AutoCleanupRouter
                                                 from app.transcription.universal_pipeline import UniversalPipeline, VoiceTriggerExpander
+                                                cleanup_lvl, resolved_style, preview_routed, _ = AutoCleanupRouter.decide(
+                                                    preview_raw,
+                                                    app_name=stream_app_name,
+                                                    app_category=stream_cat,
+                                                    configured_cleanup=cfg_cleanup,
+                                                    configured_style=cfg_style,
+                                                )
+                                                is_auto_rt = str(cfg_cleanup).strip().lower() in ("auto", "")
                                                 snips_bg = self.config.get_snippets() if hasattr(self.config, "get_snippets") else []
-                                                sh_in, sh_pairs = VoiceTriggerExpander.shield_snippets(preview_raw, snips_bg)
-                                                pol_sh = AIPolishBrain.polish_speech(sh_in) or sh_in
+                                                sh_in, sh_pairs = VoiceTriggerExpander.shield_snippets(preview_routed, snips_bg)
+                                                if cleanup_lvl == "none":
+                                                    pol_sh = sh_in
+                                                else:
+                                                    pol_sh = AIPolishBrain.polish_speech(
+                                                        sh_in,
+                                                        cleanup_level=cleanup_lvl,
+                                                        writing_style=resolved_style,
+                                                        language=primary_lang,
+                                                    ) or sh_in
                                                 pol = VoiceTriggerExpander.restore_snippets(pol_sh, sh_pairs)
                                                 pipe = getattr(self, "_universal_pipeline_instance", None)
                                                 if pipe is None:
@@ -2000,8 +2153,10 @@ class GeminiFlowApp:
                                                     cleanup_level=cleanup_lvl,
                                                     app_name=stream_app_name,
                                                     app_category=stream_cat,
+                                                    auto_routed=is_auto_rt,
+                                                    writing_style=resolved_style,
                                                 )
-                                                self._pre_polished_cache = (preview_raw, fin, active_mode, primary_lang, session_id)
+                                                self._pre_polished_cache = (preview_raw, fin, active_mode, primary_lang, session_id, cfg_cleanup, cfg_style)
                                         except Exception:
                                             pass
                                     logger.debug(f"[INSTANT DELIVERY] Speculative tail cached ({t_dur:.2f}s @ {t_end_sample}): '{s_txt[:50]}...'")
@@ -2297,6 +2452,17 @@ class GeminiFlowApp:
 
         self.text_injector.capture_active_window()
 
+        if self.config.get("caret_context_enabled", True):
+            try:
+                from app.intelligence.caret_context_reader import CaretContextReader
+                if CaretContextReader.is_password_field():
+                    logger.warning("[PASSWORD GUARD] Focused control is a password field. Blocking prompt capture for security.")
+                    if hasattr(self, 'hud') and self.hud:
+                        self.hud.show_state(FloatingHUD.STATE_ERROR, "🔒 Password Field - Blocked")
+                    return
+            except Exception:
+                pass
+
         # 1. Strictly capture highlighted / selected text on screen while preserving clipboard backup
 
         raw_text, clip_backup = self.text_injector.get_selected_text_with_backup(require_selection=True)
@@ -2458,6 +2624,17 @@ class GeminiFlowApp:
         time.sleep(0.06)
 
         self.text_injector.capture_active_window()
+
+        if self.config.get("caret_context_enabled", True):
+            try:
+                from app.intelligence.caret_context_reader import CaretContextReader
+                if CaretContextReader.is_password_field():
+                    logger.warning("[PASSWORD GUARD] Focused control is a password field. Blocking text transform for security.")
+                    if hasattr(self, 'hud') and self.hud:
+                        self.hud.show_state(FloatingHUD.STATE_ERROR, "🔒 Password Field - Blocked")
+                    return
+            except Exception:
+                pass
 
         selected_text, clip_backup = self.text_injector.get_selected_text_with_backup(require_selection=True)
 
@@ -3000,6 +3177,7 @@ class GeminiFlowApp:
                         active_model = "gemini-2.5-flash"
                     else:
                         screen_img = None
+                        self._active_screen_b64 = None
                 vad_speech_sec = self.recorder.get_last_vad_speech_seconds() if hasattr(self.recorder, "get_last_vad_speech_seconds") else None
                 untrimmed_wav = self.recorder.get_last_untrimmed_wav_bytes() if hasattr(self.recorder, "get_last_untrimmed_wav_bytes") else None
                 transcript = self.transcription_engine.transcribe(
@@ -3111,13 +3289,17 @@ class GeminiFlowApp:
 
             # 5. Shared Universal Transcription Pipeline
             # Check pre-polished cache first (0ms when speculative tail already pre-polished during pause)
+            configured_cleanup = self.config.get_cleanup_level() if hasattr(self.config, 'get_cleanup_level') else self.config.get("cleanup_level", "auto")
+            configured_style = self.config.get("writing_style", "auto") if hasattr(self.config, "get") else "auto"
             pre_cache = getattr(self, "_pre_polished_cache", None)
             if (
                 pre_cache
+                and len(pre_cache) >= 5
                 and pre_cache[0] == raw_result
                 and pre_cache[2] == active_mode
                 and pre_cache[3] == primary_lang
                 and pre_cache[4] == session_id
+                and (len(pre_cache) < 7 or (pre_cache[5] == configured_cleanup and pre_cache[6] == configured_style))
             ):
                 final_text = pre_cache[1]
                 stage_timings["tier2_polish_ms"] = 0.0
@@ -3132,14 +3314,14 @@ class GeminiFlowApp:
                     "rtf": rtf,
                 })
                 self._last_timing_metrics = stage_timings
+                self._last_resolved_cleanup_level = str(configured_cleanup or "auto").strip().lower()
+                self._last_resolved_writing_style = str(configured_style or "auto").strip().lower()
                 logger.info(f"[INSTANT DELIVERY] ⚡ Pre-polished cache HIT! Total worker time: {total_ms}ms")
                 self.signals.finished.emit(True, final_text, duration, active_mode, app_name, transcript.model, raw_result)
                 return
 
             pre_tier2_raw = raw_result
             t_tier2_0 = time.perf_counter()
-            configured_cleanup = self.config.get_cleanup_level() if hasattr(self.config, 'get_cleanup_level') else self.config.get("cleanup_level", "auto")
-            configured_style = self.config.get("writing_style", "auto") if hasattr(self.config, "get") else "auto"
             is_auto_routed = str(configured_cleanup).strip().lower() in ("auto", "")
             from app.intelligence.app_intelligence import AutoCleanupRouter
             cleanup_lvl, auto_writing_style, raw_result, cleanup_reason = AutoCleanupRouter.decide(
@@ -3176,6 +3358,7 @@ class GeminiFlowApp:
                 inc_raw_prefix = (inc_prefix[0] or "").rstrip(".") if inc_prefix else ""
                 if (
                     inc_prefix
+                    and len(inc_prefix) >= 5
                     and not has_cloud_polish_avail
                     and is_quick_grammar_mode
                     and not has_complex_mode
@@ -3183,6 +3366,7 @@ class GeminiFlowApp:
                     and inc_prefix[2] == active_mode
                     and inc_prefix[3] == primary_lang
                     and inc_prefix[4] == session_id
+                    and (len(inc_prefix) < 7 or (inc_prefix[5] == configured_cleanup and inc_prefix[6] == configured_style))
                     and inc_raw_prefix
                     and raw_result.startswith(inc_raw_prefix)
                     and len(raw_result) > len(inc_raw_prefix)
@@ -3195,6 +3379,7 @@ class GeminiFlowApp:
                             sh_tail,
                             cleanup_level=cleanup_lvl,
                             writing_style=auto_writing_style,
+                            language=primary_lang,
                         ) or sh_tail
                         pol_tail = VoiceTriggerExpander.restore_snippets(pol_tail_sh, sh_tail_pairs)
                         raw_result = f"{inc_prefix[1].rstrip()} {pol_tail.lstrip()}".strip()
@@ -3242,7 +3427,7 @@ class GeminiFlowApp:
                         )
                         writing_style = auto_writing_style or "Formal"
 
-                        is_english_lang = str(primary_lang or "en").strip().lower().startswith("en")
+                        is_english_lang = (primary_lang is not None and str(primary_lang).strip().lower().startswith("en"))
                         explicit_ollama_mode = any(t in str(active_model or "").lower() for t in ("ollama", "qwen", "gemma"))
                         has_cloud_key = bool(
                             (service.get_api_key() and service.get_api_key() not in service._gemini_invalid_keys)
@@ -3263,7 +3448,7 @@ class GeminiFlowApp:
                         sel_langs = list(sel_langs)
                         is_english_only_sel = (
                             len(sel_langs) == 1
-                            and str(sel_langs[0] or "English").strip().lower().startswith("en")
+                            and str(sel_langs[0] or "English").strip().lower() in ("english", "en")
                         )
                         tr_meta = getattr(transcript, "metadata", None) or {}
                         detected_lang = str(tr_meta.get("detected_language", "") or "").strip() if isinstance(tr_meta, dict) else ""
@@ -3278,15 +3463,22 @@ class GeminiFlowApp:
                                 if "all" in sel_lows:
                                     detected_in_selection = True
                                 else:
+                                    sel_resolved = set(sel_lows)
+                                    for s_val in sel_langs:
+                                        s_item = get_language_by_name(str(s_val)) or get_language_by_code(str(s_val))
+                                        if s_item:
+                                            sel_resolved.add(s_item.name.lower())
+                                            sel_resolved.add(s_item.code.lower())
+                                            sel_resolved.add(s_item.code.lower().split("-")[0])
                                     det_names = {det_low, det_base}
                                     if det_item:
                                         det_names.add(det_item.name.lower())
                                         det_names.add(det_item.code.lower())
                                         det_names.add(det_item.code.lower().split("-")[0])
-                                    detected_in_selection = any(
-                                        s in det_names or any(dn in s for dn in det_names if len(dn) > 2)
-                                        for s in sel_lows
-                                    )
+                                    # Handle Whisper returning 'chinese' for zh-CN / zh-TW / yue
+                                    if det_low in ("chinese", "zh"):
+                                        det_names.update({"zh", "zh-cn", "zh-tw", "chinese (simplified)", "chinese (traditional)", "cantonese"})
+                                    detected_in_selection = bool(sel_resolved & det_names)
                             except Exception:
                                 detected_in_selection = True
                         has_non_latin_alpha = any(ord(ch) > 0x024F and ch.isalpha() for ch in str(shielded_input or ""))
@@ -3382,8 +3574,8 @@ class GeminiFlowApp:
                                         or not is_quick_grammar_mode
                                         or has_complex_mode
                                     )
-                                    ollama_already_up = OllamaEngine.is_available(timeout=0.10 if streaming_used else (0.25 if wants_ollama else 0.08))
-                                    if wants_ollama and not ollama_already_up and not streaming_used:
+                                    ollama_already_up = is_english_lang and OllamaEngine.is_available(timeout=0.10 if streaming_used else (0.25 if wants_ollama else 0.08))
+                                    if is_english_lang and wants_ollama and not ollama_already_up and not streaming_used:
                                         ollama_already_up = OllamaEngine.ensure_daemon_running(timeout=1.5) and OllamaEngine.is_available(timeout=0.25, force_refresh=True)
                                     if ollama_already_up:
                                         pref_cand = self.config.get("ollama_model") or (
@@ -3461,6 +3653,7 @@ class GeminiFlowApp:
                                     shielded_input,
                                     cleanup_level=cleanup_lvl,
                                     writing_style=auto_writing_style,
+                                    language=primary_lang,
                                 ) or shielded_input
                                 raw_result = VoiceTriggerExpander.restore_snippets(polished_local, shielded_pairs)
                                 logger.info("[OFFLINE POLISH] Polished via local on-device AIPolishBrain.")
@@ -3472,6 +3665,7 @@ class GeminiFlowApp:
                                 shielded_input,
                                 cleanup_level=cleanup_lvl,
                                 writing_style=auto_writing_style,
+                                language=primary_lang,
                             ) or shielded_input
                             raw_result = VoiceTriggerExpander.restore_snippets(polished_local, shielded_pairs)
                         except Exception:
@@ -3552,6 +3746,8 @@ class GeminiFlowApp:
                 logger.warning(f"[WATCHDOG GUARD] Dropping late result for timed-out session {session_id}.")
                 return
 
+            self._last_resolved_cleanup_level = "none" if is_vision_multimodal else cleanup_lvl
+            self._last_resolved_writing_style = auto_writing_style
             self.signals.finished.emit(True, final_text, duration, active_mode, app_name, transcript.model, pre_tier2_raw)
 
         except Exception as e:
@@ -3647,6 +3843,8 @@ class GeminiFlowApp:
 
             duration, _, _, _ = get_audio_info(wav_bytes)
 
+            self._active_screen_b64 = None
+            self._active_caret_context = None
             self.is_busy_processing = True
 
             self._busy_start_time = time.time()
@@ -3797,7 +3995,7 @@ class GeminiFlowApp:
                 self.settings_dialog.sync_active_profile(active_prof)
 
             # Apply Caret Context formatting (leading space, quote capitalization harmony)
-            caret_ctx = getattr(self, '_active_caret_context', None)
+            caret_ctx = getattr(self, '_active_caret_context', None) if self.config.get("caret_context_enabled", True) else None
             if caret_ctx and text_or_error and isinstance(text_or_error, str):
                 if caret_ctx.needs_leading_space and not text_or_error.startswith((' ', '\n', '\t', '.', ',', '!', '?', ';', ':')):
                     text_or_error = ' ' + text_or_error
@@ -3855,7 +4053,11 @@ class GeminiFlowApp:
 
                 elif is_offline_mode:
 
-                    paste_ok = self.text_injector.paste_text(text_or_error)
+                    paste_ok = self.text_injector.paste_text(
+                        text_or_error,
+                        writing_style=getattr(self, "_last_resolved_writing_style", None),
+                        cleanup_level=getattr(self, "_last_resolved_cleanup_level", None),
+                    )
 
                     if paste_ok:
 
@@ -3890,7 +4092,11 @@ class GeminiFlowApp:
 
                 else:
 
-                    paste_ok = self.text_injector.paste_text(text_or_error)
+                    paste_ok = self.text_injector.paste_text(
+                        text_or_error,
+                        writing_style=getattr(self, "_last_resolved_writing_style", None),
+                        cleanup_level=getattr(self, "_last_resolved_cleanup_level", None),
+                    )
 
                     if paste_ok:
 
@@ -3997,6 +4203,36 @@ class GeminiFlowApp:
                 self.hud.show_state(FloatingHUD.STATE_ERROR, text_or_error[:35])
                 self.tray.update_status("⚠️ Transcription Failed", state="ready")
 
+    def _on_hud_mic_clicked(self):
+        threading.Thread(target=self.on_start_speech, daemon=True, name="HUDStartSpeech").start()
+
+    def _on_hud_cancel_clicked(self):
+        threading.Thread(target=self.on_cancel_speech, daemon=True, name="HUDCancelSpeech").start()
+
+    def _on_hud_send_clicked(self):
+        threading.Thread(target=self.on_stop_speech, daemon=True, name="HUDStopSpeech").start()
+
+    def _trigger_standby_watchdog_async(self):
+        lock = getattr(self, "_standby_watchdog_lock", None)
+        if lock is not None:
+            with lock:
+                if getattr(self, "_standby_watchdog_in_flight", False):
+                    return
+                self._standby_watchdog_in_flight = True
+
+        def _worker():
+            try:
+                if hasattr(self, "recorder") and self.recorder and not self.recorder.is_recording:
+                    self.recorder.refresh_standby_if_needed()
+            except Exception as e:
+                logger.debug(f"Standby watchdog worker note: {e}")
+            finally:
+                if lock is not None:
+                    with lock:
+                        self._standby_watchdog_in_flight = False
+
+        threading.Thread(target=_worker, daemon=True, name="AudioStandbyWatchdog").start()
+
     def _on_watchdog_tick(self):
 
         """Monitors system sleep/resume, keyboard listener health, and recording safety limit."""
@@ -4011,7 +4247,10 @@ class GeminiFlowApp:
 
                 logger.info("System resumed from sleep or standby. Reinitializing keyboard listener and warming up sockets...")
 
-                self.hotkey_mgr.restart()
+                if hasattr(self.hotkey_mgr, "restart_async"):
+                    self.hotkey_mgr.restart_async()
+                else:
+                    threading.Thread(target=self.hotkey_mgr.restart, daemon=True, name="HotkeyWakeRestart").start()
 
                 self.hotkey_mgr.reset_keys()
 
@@ -4027,7 +4266,7 @@ class GeminiFlowApp:
 
                 self.hotkey_mgr.check_health()
                 if hasattr(self, 'recorder') and self.recorder and not self.recorder.is_recording:
-                    threading.Thread(target=self.recorder.refresh_standby_if_needed, daemon=True, name="AudioStandbyWatchdog").start()
+                    self._trigger_standby_watchdog_async()
 
             self._last_watchdog_time = now
 
@@ -4581,6 +4820,17 @@ class GeminiFlowApp:
             release_app_mutex()
 
 def start_app(show_window: bool = True):
+
+    global _FAULT_LOG_HANDLE
+
+    _configure_main_win32_ctypes()
+
+    try:
+        fault_path = APP_DIR / "gemini_flow_fault.log"
+        _FAULT_LOG_HANDLE = open(fault_path, "a", encoding="utf-8")
+        faulthandler.enable(file=_FAULT_LOG_HANDLE, all_threads=True)
+    except Exception:
+        pass
 
     from PyQt6.QtWidgets import QApplication
 

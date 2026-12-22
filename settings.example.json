@@ -28,6 +28,8 @@
   "auto_prompt_conversion": false,
   "whisper_mode": false,
   "vision_guided_enabled": false,
+  "vision_privacy_blocklist": [],
+  "caret_context_enabled": true,
   "dsp_fan_filter_enabled": false,
   "dsp_noise_gate_enabled": false,
   "dsp_noise_gate_threshold_db": -52.0,

@@ -464,6 +464,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "whisper_mode": False,
     "whisper_mode_enabled": False,
     "vision_guided_enabled": False,
+    "vision_privacy_blocklist": [],
+    "caret_context_enabled": True,
     "dsp_fan_filter_enabled": True,  # 85 Hz Butterworth High-Pass Filter (strips DC offset & fan rumble without vocal distortion)
     "noise_suppression_enabled": False,  # Wiener STFT OFF by default when neural RNNoise/GTCRN unavailable (preserves /s/, /t/, /k/ consonants)
     "dsp_noise_gate_enabled": False,  # Dynamic noise gate (OFF by default to avoid degrading Whisper WER)
@@ -1312,12 +1314,15 @@ class ConfigManager:
 
     def get_primary_language_code(self) -> Optional[str]:
         langs = self.get_selected_languages()
-        if not langs or ("English" in langs and len(langs) == 1):
+        if not langs:
             return "en"
-        if "All" in langs or len(langs) > 1:
+        if len(langs) == 1 and str(langs[0]).strip().lower() in ("english", "en"):
+            return "en"
+        if any(str(l).strip().lower() == "all" for l in langs) or len(langs) > 1:
             return None
-        from app.languages import get_language_by_name
-        item = get_language_by_name(langs[0])
+        from app.languages import get_language_by_name, get_language_by_code
+        raw = str(langs[0] or "").strip()
+        item = get_language_by_name(raw) or get_language_by_code(raw)
         if item:
             return item.code
         return None

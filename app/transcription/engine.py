@@ -280,7 +280,10 @@ class UnifiedTranscriptionEngine:
                 raw_lang = ""
         if not raw_lang or raw_lang in ("auto", "all"):
             return None
-        return raw_lang.split("-")[0].strip()
+        base_code = raw_lang.split("-")[0].strip()
+        # Whisper / Groq use 'jw' for Javanese (ISO 639-1 is 'jv')
+        whisper_code_map = {"jv": "jw"}
+        return whisper_code_map.get(base_code, base_code)
 
     def _build_whisper_prompt(
         self,
@@ -289,11 +292,12 @@ class UnifiedTranscriptionEngine:
         max_terms: int = 30,
         app_category: str = "",
         app_name: str = "",
+        language: Optional[str] = None,
     ) -> str:
         """
         Constructs a priority-packed Whisper decoder prompt without metadata labels.
         Prioritizes: (1) app-scoped custom vocabulary/dictionary terms + (2) recent spoken/caret
-        continuity context, then prepends style priming if space allows.
+        continuity context, then prepends language-appropriate style priming if space allows.
         """
         vocab_terms = self._build_biasing_terms(
             max_terms=max_terms,
@@ -317,6 +321,41 @@ class UnifiedTranscriptionEngine:
 
         core_parts = [p for p in (terms_str, ctx_tail) if p]
         core = " ".join(core_parts).strip()
+
+        # Select language-appropriate primer so non-English speech is never biased toward Latin/English
+        sel_langs: List[str] = []
+        try:
+            if self.config and hasattr(self.config, "get_selected_languages"):
+                sel_langs = self.config.get_selected_languages() or []
+        except Exception:
+            sel_langs = []
+        sel_low = {s.strip().lower() for s in sel_langs if isinstance(s, str) and s.strip()}
+        raw_l = (language or "").strip()
+        is_english_only = (
+            (not sel_low or (len(sel_low) == 1 and ("english" in sel_low or "en" in sel_low)))
+            and raw_l.lower() in ("", "en", "eng", "english")
+        )
+        if not is_english_only:
+            native_primer = ""
+            try:
+                from app.languages import get_language_by_code, get_language_by_name
+                target_item = None
+                if raw_l and raw_l.lower() not in ("auto", "all"):
+                    target_item = get_language_by_code(raw_l) or get_language_by_name(raw_l)
+                elif len(sel_langs) == 1 and str(sel_langs[0]).strip().lower() != "all":
+                    target_item = get_language_by_name(str(sel_langs[0])) or get_language_by_code(str(sel_langs[0]))
+                if target_item and target_item.sample_hints:
+                    native_primer = f"{target_item.native_name}: {target_item.sample_hints}."
+            except Exception:
+                native_primer = ""
+            primers = [p for p in (native_primer,) if p]
+            if not core:
+                return (native_primer or "")[:max_chars]
+            for primer in primers:
+                candidate = f"{primer} {core}".strip()
+                if len(candidate) <= max_chars:
+                    return candidate
+            return core[:max_chars]
 
         if not core:
             return WHISPER_INITIAL_PROMPT[:max_chars]
@@ -1069,6 +1108,7 @@ class UnifiedTranscriptionEngine:
             max_terms=25,
             app_category=app_category,
             app_name=app_name,
+            language=language,
         )
 
         # Directive 3 (SYSTRAN/faster-whisper & snakers4/silero-vad benchmarks)
@@ -1308,7 +1348,7 @@ class UnifiedTranscriptionEngine:
         - Offline detection & automatic fallback to faster-whisper
         """
         if image_b64 and ("multimodal" not in (system_instruction or "").lower()):
-            system_instruction = (
+            vision_prompt = (
                 "You are an expert multimodal AI voice assistant with visual screen awareness. "
                 "You have been provided with an image of the user's active screen and an audio recording of their spoken voice.\n\n"
                 "CRITICAL INSTRUCTIONS:\n"
@@ -1320,6 +1360,20 @@ class UnifiedTranscriptionEngine:
                 "   - COMPOSE AND GENERATE THE ACTUAL REQUESTED CONTENT (e.g. the full, professional, impressive email reply ready to send, or the code fix).\n"
                 "3. Output ONLY the finalized text to be inserted directly at the user's cursor. Do NOT include conversational filler, meta-commentary, introductory notes, or markdown fences."
             )
+            try:
+                from app.languages import format_language_prompt_instruction
+                sel_langs_vis = None
+                if self.config and hasattr(self.config, "get_selected_languages"):
+                    sel_langs_vis = self.config.get_selected_languages()
+                elif language and str(language).strip().lower() not in ("", "auto"):
+                    sel_langs_vis = [str(language).strip()]
+                if sel_langs_vis:
+                    vis_lang_instr = format_language_prompt_instruction(sel_langs_vis)
+                    if vis_lang_instr:
+                        vision_prompt = f"{vision_prompt}\n\n{vis_lang_instr}"
+            except Exception:
+                pass
+            system_instruction = vision_prompt
         pinned_lang = self._resolve_single_language_code(language)
         if pinned_lang and "[active spoken" not in (system_instruction or "").lower():
             try:
@@ -1791,6 +1845,7 @@ class UnifiedTranscriptionEngine:
             max_terms=15,
             app_category=app_category,
             app_name=app_name,
+            language=language,
         )
         if groq_prompt:
             data["prompt"] = groq_prompt

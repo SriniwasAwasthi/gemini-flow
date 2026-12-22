@@ -173,14 +173,29 @@ class ModelRouter:
 
         # 2. Voice Audio Dictation Routing
         if task in ("DICTATE", "VOICE", "TRANSCRIPTION", "SPEECH", "AUDIO"):
+            is_code_ctx = str(app_category or "").strip().lower() in ("dev", "code", "terminal", "ide", "developer")
+            if auto_cost_mode and not is_code_ctx and float(duration_sec or 0.0) <= 45.0:
+                return RoutingResult(
+                    model_name="gemini-3.5-flash-lite",
+                    metadata=text_meta,
+                    reason="Auto Cost Mode (~85% cheaper): everyday dictation via Gemini 3.5 Flash-Lite",
+                    is_auto=True
+                )
             return RoutingResult(
                 model_name="gemini-2.5-flash",
                 metadata=speech_meta,
-                reason="High-accuracy Gemini 3.5 Flash (< 1.5s turnaround, multimodal speech)",
+                reason="High-accuracy Gemini 2.5 Flash (< 1.5s turnaround, multimodal speech)",
                 is_auto=True
             )
 
         # 3. Text Transformations & Prompt Polish
+        if not auto_cost_mode and (int(text_length or 0) > 1500 or str(app_category or "").strip().lower() in ("dev", "code", "terminal", "ide", "developer")):
+            return RoutingResult(
+                model_name="gemini-2.5-flash",
+                metadata=speech_meta,
+                reason="Long/technical transformation via Gemini 2.5 Flash",
+                is_auto=True
+            )
         return RoutingResult(
             model_name="gemini-3.5-flash-lite",
             metadata=text_meta,

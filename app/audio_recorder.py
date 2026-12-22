@@ -16,6 +16,7 @@ import wave
 import logging
 import threading
 from collections import deque
+from contextlib import nullcontext
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Callable, Tuple, Union
 
@@ -42,6 +43,15 @@ try:
 except ImportError:
     sd = None
     logger.warning("sounddevice is not installed or available.")
+
+
+def _pa_guard():
+    """Returns the shared re-entrant PortAudio C-library guard when available."""
+    try:
+        from app.audio.device_detector import portaudio_op_guard
+        return portaudio_op_guard()
+    except Exception:
+        return nullcontext()
 
 
 def get_recordings_dir() -> Path:
@@ -413,7 +423,8 @@ class AudioRecorder:
         # Fallback for mocked or non-standard PortAudio environments
         devices = []
         try:
-            device_list = sd.query_devices()
+            with _pa_guard():
+                device_list = sd.query_devices()
             for idx, dev in enumerate(device_list):
                 if dev.get("max_input_channels", 0) > 0:
                     name = str(dev.get("name", f"Device {idx}"))
@@ -447,65 +458,66 @@ class AudioRecorder:
         if sd is None:
             return None, 16000, 1
         try:
-            if dev_idx is not None:
-                info = sd.query_devices(dev_idx)
-                if int(info.get("max_input_channels", 0)) <= 0:
-                    raise ValueError(f"Device index {dev_idx} is not an input device (max_input_channels=0)")
-            else:
-                info = None
-                try:
-                    from app.audio.device_detector import AudioDeviceDetector, get_capture_topology_signature
-                    curr_sig = get_capture_topology_signature()
-                    if force_refresh is None:
-                        force_refresh = (
-                            self._last_resolved_topology_sig is not None
-                            and curr_sig != self._last_resolved_topology_sig
-                        )
-                    self._last_resolved_topology_sig = curr_sig
-                    best = AudioDeviceDetector.select_best_microphone(force_refresh=bool(force_refresh))
-                    if best and best.get("index") is not None:
-                        cand_idx = int(best["index"])
-                        cand_info = sd.query_devices(cand_idx)
-                        if int(cand_info.get("max_input_channels", 0)) > 0:
-                            dev_idx = cand_idx
-                            info = cand_info
-                            self._last_selected_conn_type = str(best.get("connection_type", "") or "")
-                            logger.info(
-                                f"Auto-selected {best.get('connection_type')} {best.get('device_category')}: "
-                                f"{best.get('friendly_name')} (Index {dev_idx})"
-                            )
-                except Exception as det_err:
-                    logger.debug(f"Intelligent mic auto-selection note: {det_err}")
-
-                if info is None:
-                    info = sd.query_devices(kind="input")
-                    dev_idx = info.get("index", None)
-            native_rate = int(info.get("default_samplerate", 16000))
-            max_ch = int(info.get("max_input_channels", 1))
-
-            # Query candidate rates in priority order: native rate first, then standard audio rates
-            rate_candidates = [native_rate, 48000, 44100, 16000, 32000, 96000]
-            seen = set()
-            candidates = [r for r in rate_candidates if not (r in seen or seen.add(r))]
-
-            working_rate = native_rate
-            working_ch = 1 if max_ch >= 1 else 1
-            rate_resolved = False
-
-            for rate in candidates:
-                for ch in ([1, 2] if max_ch >= 2 else [1]):
+            with _pa_guard():
+                if dev_idx is not None:
+                    info = sd.query_devices(dev_idx)
+                    if int(info.get("max_input_channels", 0)) <= 0:
+                        raise ValueError(f"Device index {dev_idx} is not an input device (max_input_channels=0)")
+                else:
+                    info = None
                     try:
-                        sd.check_input_settings(device=dev_idx, channels=ch, dtype="float32", samplerate=rate)
-                        working_rate = rate
-                        working_ch = ch
-                        rate_resolved = True
-                        break
-                    except Exception:
-                        continue
-                if rate_resolved:
-                    break
+                        from app.audio.device_detector import AudioDeviceDetector, get_capture_topology_signature
+                        curr_sig = get_capture_topology_signature()
+                        if force_refresh is None:
+                            force_refresh = (
+                                self._last_resolved_topology_sig is not None
+                                and curr_sig != self._last_resolved_topology_sig
+                            )
+                        self._last_resolved_topology_sig = curr_sig
+                        best = AudioDeviceDetector.select_best_microphone(force_refresh=bool(force_refresh))
+                        if best and best.get("index") is not None:
+                            cand_idx = int(best["index"])
+                            cand_info = sd.query_devices(cand_idx)
+                            if int(cand_info.get("max_input_channels", 0)) > 0:
+                                dev_idx = cand_idx
+                                info = cand_info
+                                self._last_selected_conn_type = str(best.get("connection_type", "") or "")
+                                logger.info(
+                                    f"Auto-selected {best.get('connection_type')} {best.get('device_category')}: "
+                                    f"{best.get('friendly_name')} (Index {dev_idx})"
+                                )
+                    except Exception as det_err:
+                        logger.debug(f"Intelligent mic auto-selection note: {det_err}")
 
-            return dev_idx, working_rate, working_ch
+                    if info is None:
+                        info = sd.query_devices(kind="input")
+                        dev_idx = info.get("index", None)
+                native_rate = int(info.get("default_samplerate", 16000))
+                max_ch = int(info.get("max_input_channels", 1))
+
+                # Query candidate rates in priority order: native rate first, then standard audio rates
+                rate_candidates = [native_rate, 48000, 44100, 16000, 32000, 96000]
+                seen = set()
+                candidates = [r for r in rate_candidates if not (r in seen or seen.add(r))]
+
+                working_rate = native_rate
+                working_ch = 1 if max_ch >= 1 else 1
+                rate_resolved = False
+
+                for rate in candidates:
+                    for ch in ([1, 2] if max_ch >= 2 else [1]):
+                        try:
+                            sd.check_input_settings(device=dev_idx, channels=ch, dtype="float32", samplerate=rate)
+                            working_rate = rate
+                            working_ch = ch
+                            rate_resolved = True
+                            break
+                        except Exception:
+                            continue
+                    if rate_resolved:
+                        break
+
+                return dev_idx, working_rate, working_ch
         except Exception as ex:
             logger.warning(f"Could not resolve device parameters for index {dev_idx}: {ex}")
             if dev_idx is not None:
@@ -516,41 +528,43 @@ class AudioRecorder:
 
     def _open_input_stream(self, dev_idx: Optional[int], rate: int, channels: int) -> Any:
         """Opens a PortAudio InputStream with low-latency buffering, compatible with test mocks."""
-        try:
-            return sd.InputStream(
-                samplerate=rate,
-                channels=channels,
-                dtype="float32",
-                device=dev_idx,
-                callback=self._audio_callback,
-                blocksize=1024,
-                latency="low",
-            )
-        except TypeError:
-            return sd.InputStream(
-                samplerate=rate,
-                channels=channels,
-                dtype="float32",
-                device=dev_idx,
-                callback=self._audio_callback,
-                blocksize=1024,
-            )
+        with _pa_guard():
+            try:
+                return sd.InputStream(
+                    samplerate=rate,
+                    channels=channels,
+                    dtype="float32",
+                    device=dev_idx,
+                    callback=self._audio_callback,
+                    blocksize=1024,
+                    latency="low",
+                )
+            except TypeError:
+                return sd.InputStream(
+                    samplerate=rate,
+                    channels=channels,
+                    dtype="float32",
+                    device=dev_idx,
+                    callback=self._audio_callback,
+                    blocksize=1024,
+                )
 
     def close_standby_stream(self) -> None:
         """Safely closes any pre-opened idle standby InputStream."""
-        with self._standby_lock:
-            stream_to_close = self._standby_stream
-            self._standby_stream = None
-            self._standby_meta = None
-        if stream_to_close is not None:
-            try:
-                stream_to_close.stop()
-            except Exception:
-                pass
-            try:
-                stream_to_close.close()
-            except Exception:
-                pass
+        with _pa_guard():
+            with self._standby_lock:
+                stream_to_close = self._standby_stream
+                self._standby_stream = None
+                self._standby_meta = None
+            if stream_to_close is not None:
+                try:
+                    stream_to_close.stop()
+                except Exception:
+                    pass
+                try:
+                    stream_to_close.close()
+                except Exception:
+                    pass
 
     def _arm_standby_stream(self, force_refresh: bool = False) -> None:
         """Pre-opens a stopped WASAPI/PortAudio InputStream so start_recording() begins in <25ms."""
@@ -572,47 +586,48 @@ class AudioRecorder:
             except Exception:
                 pass
 
-            with self._standby_lock:
-                existing = self._standby_stream
-                meta = self._standby_meta
-                if (
-                    existing is not None
-                    and meta is not None
-                    and not force_refresh
-                    and meta[0] == target
-                    and (target is not None or meta[4] == curr_sig)
-                ):
+            with _pa_guard():
+                with self._standby_lock:
+                    existing = self._standby_stream
+                    meta = self._standby_meta
+                    if (
+                        existing is not None
+                        and meta is not None
+                        and not force_refresh
+                        and meta[0] == target
+                        and (target is not None or meta[4] == curr_sig)
+                    ):
+                        return
+
+                if existing is not None:
+                    self.close_standby_stream()
+
+                dev_idx, rate, ch = self._resolve_device_parameters(
+                    target, force_refresh=force_refresh, update_disconnected=False
+                )
+                if self.is_recording:
+                    return
+                # Avoid holding a standby WASAPI handle open on Wireless/Bluetooth mics while idle
+                # (prevents forcing Bluetooth headphones into HFP voice-call profile).
+                if target is None and self._last_selected_conn_type == "Wireless":
                     return
 
-            if existing is not None:
-                self.close_standby_stream()
+                stream = self._open_input_stream(dev_idx, rate, ch)
+                should_discard = False
+                with self._standby_lock:
+                    if self.is_recording or not self._standby_armed or self._standby_stream is not None:
+                        should_discard = True
+                    else:
+                        self._standby_stream = stream
+                        self._standby_meta = (target, dev_idx, rate, ch, curr_sig, self._last_selected_conn_type)
 
-            dev_idx, rate, ch = self._resolve_device_parameters(
-                target, force_refresh=force_refresh, update_disconnected=False
-            )
-            if self.is_recording:
-                return
-            # Avoid holding a standby WASAPI handle open on Wireless/Bluetooth mics while idle
-            # (prevents forcing Bluetooth headphones into HFP voice-call profile).
-            if target is None and self._last_selected_conn_type == "Wireless":
-                return
-
-            stream = self._open_input_stream(dev_idx, rate, ch)
-            should_discard = False
-            with self._standby_lock:
-                if self.is_recording or not self._standby_armed or self._standby_stream is not None:
-                    should_discard = True
+                if should_discard:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
                 else:
-                    self._standby_stream = stream
-                    self._standby_meta = (target, dev_idx, rate, ch, curr_sig, self._last_selected_conn_type)
-
-            if should_discard:
-                try:
-                    stream.close()
-                except Exception:
-                    pass
-            else:
-                logger.info(f"Audio standby stream armed: device={dev_idx}, native_sr={rate}, ch={ch}")
+                    logger.info(f"Audio standby stream armed: device={dev_idx}, native_sr={rate}, ch={ch}")
         except Exception as e:
             logger.debug(f"Standby audio stream arming note: {e}")
         finally:
@@ -1138,105 +1153,8 @@ class AudioRecorder:
 
         target_cfg = self._configured_device_index if self._configured_device_index is not None else self.device_index
 
-        # Safely dispose of any leaked or residual stream from an earlier session
-        if self.stream is not None:
-            try:
-                self.stream.stop()
-            except Exception:
-                pass
-            try:
-                self.stream.close()
-            except Exception:
-                pass
-            self.stream = None
-
-        # Fast-start path: promote pre-opened standby InputStream (~2-15ms instead of 600-1400ms cold open)
-        promoted_stream = None
-        promoted_meta = None
-        stale_standby = None
-        if not self.monitor_only:
-            with self._standby_lock:
-                if self._standby_stream is not None and self._standby_meta is not None:
-                    s_target, s_dev, s_rate, s_ch, s_sig, _ = self._standby_meta
-                    if s_target == target_cfg:
-                        sig_ok = True
-                        if target_cfg is None:
-                            sig_ok = (self._get_capture_standby_signature() == s_sig)
-                        if sig_ok:
-                            promoted_stream = self._standby_stream
-                            promoted_meta = (s_dev, s_rate, s_ch)
-                        else:
-                            stale_standby = self._standby_stream
-                    else:
-                        stale_standby = self._standby_stream
-                    self._standby_stream = None
-                    self._standby_meta = None
-
-        if stale_standby is not None:
-            try:
-                stale_standby.close()
-            except Exception:
-                pass
-
-        if promoted_stream is not None and promoted_meta is not None:
-            self.device_index, self.device_sample_rate, self.device_channels = promoted_meta
-            self._writer_thread = threading.Thread(target=self._writer_worker, daemon=True, name="AudioCaptureWorker")
-            self._writer_thread.start()
-            try:
-                self.stream = promoted_stream
-                self.stream.start()
-                if not getattr(self.stream, "active", True):
-                    raise RuntimeError("Standby stream inactive after start")
-                logger.info(
-                    f"Audio capture started (standby fast-path): device={self.device_index}, "
-                    f"native_sr={self.device_sample_rate}, ch={self.device_channels}"
-                )
-                return True
-            except Exception as fast_err:
-                logger.warning(f"Standby stream start failed ({fast_err}); falling back to fresh InputStream.")
-                try:
-                    promoted_stream.stop()
-                except Exception:
-                    pass
-                try:
-                    promoted_stream.close()
-                except Exception:
-                    pass
-                self.stream = None
-                self._stop_event.set()
-                if self._writer_thread and self._writer_thread.is_alive():
-                    self._writer_thread.join(timeout=0.5)
-                self._stop_event.clear()
-
-        dev_idx, native_rate, channels = self._resolve_device_parameters(target_cfg)
-        self.device_index = dev_idx
-        self.device_sample_rate = native_rate
-        self.device_channels = channels
-
-        if not self.monitor_only:
-            self._writer_thread = threading.Thread(target=self._writer_worker, daemon=True, name="AudioCaptureWorker")
-            self._writer_thread.start()
-
-        try:
-            self.stream = self._open_input_stream(
-                self.device_index, self.device_sample_rate, self.device_channels
-            )
-            self.stream.start()
-            logger.info(f"Audio capture started: device={self.device_index}, native_sr={self.device_sample_rate}, ch={self.device_channels}")
-            return True
-        except Exception as e:
-            try:
-                from app.audio.device_detector import set_audio_stream_active
-                if self._stream_active_registered:
-                    set_audio_stream_active(False)
-                    self._stream_active_registered = False
-            except Exception:
-                pass
-            logger.warning(
-                f"Failed to start audio stream on selected device {self.device_index}: {e}. "
-                f"Safe disconnection guard active: NOT silently redirecting to unintended microphone."
-            )
-            self.device_disconnected = True
+        with _pa_guard():
+            # Safely dispose of any leaked or residual stream from an earlier session
             if self.stream is not None:
                 try:
                     self.stream.stop()
@@ -1247,10 +1165,108 @@ class AudioRecorder:
                 except Exception:
                     pass
                 self.stream = None
-            with self._buffer_lock:
-                self.is_recording = False
-                self._stop_event.set()
-            return False
+
+            # Fast-start path: promote pre-opened standby InputStream (~2-15ms instead of 600-1400ms cold open)
+            promoted_stream = None
+            promoted_meta = None
+            stale_standby = None
+            if not self.monitor_only:
+                with self._standby_lock:
+                    if self._standby_stream is not None and self._standby_meta is not None:
+                        s_target, s_dev, s_rate, s_ch, s_sig, _ = self._standby_meta
+                        if s_target == target_cfg:
+                            sig_ok = True
+                            if target_cfg is None:
+                                sig_ok = (self._get_capture_standby_signature() == s_sig)
+                            if sig_ok:
+                                promoted_stream = self._standby_stream
+                                promoted_meta = (s_dev, s_rate, s_ch)
+                            else:
+                                stale_standby = self._standby_stream
+                        else:
+                            stale_standby = self._standby_stream
+                        self._standby_stream = None
+                        self._standby_meta = None
+
+            if stale_standby is not None:
+                try:
+                    stale_standby.close()
+                except Exception:
+                    pass
+
+            if promoted_stream is not None and promoted_meta is not None:
+                self.device_index, self.device_sample_rate, self.device_channels = promoted_meta
+                self._writer_thread = threading.Thread(target=self._writer_worker, daemon=True, name="AudioCaptureWorker")
+                self._writer_thread.start()
+                try:
+                    self.stream = promoted_stream
+                    self.stream.start()
+                    if not getattr(self.stream, "active", True):
+                        raise RuntimeError("Standby stream inactive after start")
+                    logger.info(
+                        f"Audio capture started (standby fast-path): device={self.device_index}, "
+                        f"native_sr={self.device_sample_rate}, ch={self.device_channels}"
+                    )
+                    return True
+                except Exception as fast_err:
+                    logger.warning(f"Standby stream start failed ({fast_err}); falling back to fresh InputStream.")
+                    try:
+                        promoted_stream.stop()
+                    except Exception:
+                        pass
+                    try:
+                        promoted_stream.close()
+                    except Exception:
+                        pass
+                    self.stream = None
+                    self._stop_event.set()
+                    if self._writer_thread and self._writer_thread.is_alive():
+                        self._writer_thread.join(timeout=0.5)
+                    self._stop_event.clear()
+
+            dev_idx, native_rate, channels = self._resolve_device_parameters(target_cfg)
+            self.device_index = dev_idx
+            self.device_sample_rate = native_rate
+            self.device_channels = channels
+
+            if not self.monitor_only:
+                self._writer_thread = threading.Thread(target=self._writer_worker, daemon=True, name="AudioCaptureWorker")
+                self._writer_thread.start()
+
+            try:
+                self.stream = self._open_input_stream(
+                    self.device_index, self.device_sample_rate, self.device_channels
+                )
+                self.stream.start()
+                logger.info(f"Audio capture started: device={self.device_index}, native_sr={self.device_sample_rate}, ch={self.device_channels}")
+                return True
+            except Exception as e:
+                try:
+                    from app.audio.device_detector import set_audio_stream_active
+                    if self._stream_active_registered:
+                        set_audio_stream_active(False)
+                        self._stream_active_registered = False
+                except Exception:
+                    pass
+                logger.warning(
+                    f"Failed to start audio stream on selected device {self.device_index}: {e}. "
+                    f"Safe disconnection guard active: NOT silently redirecting to unintended microphone."
+                )
+                self.device_disconnected = True
+                if self.stream is not None:
+                    try:
+                        self.stream.stop()
+                    except Exception:
+                        pass
+                    try:
+                        self.stream.close()
+                    except Exception:
+                        pass
+                    self.stream = None
+                with self._buffer_lock:
+                    self.is_recording = False
+                    self._stop_event.set()
+                return False
 
     def recover_stalled_stream(self) -> bool:
         """
@@ -1273,61 +1289,81 @@ class AudioRecorder:
             logger.warning(
                 "Detected stalled or flat-zero audio stream; refreshing devices and recovering active microphone..."
             )
-            old_stream = self.stream
-            self.stream = None
-            if old_stream is not None:
-                try:
-                    old_stream.stop()
-                except Exception:
-                    pass
-                try:
-                    old_stream.close()
-                except Exception:
-                    pass
-            try:
-                from app.audio.device_detector import refresh_portaudio_devices
-                refresh_portaudio_devices(force=True)
-            except Exception:
-                pass
-            target_cfg = None if is_dead_flat else self._configured_device_index
-            dev_idx, native_rate, channels = self._resolve_device_parameters(target_cfg, force_refresh=True)
-            if is_dead_flat and dev_idx == self.device_index:
-                # Explicitly pick next non-failing input device (e.g. Built-in Laptop Array)
-                try:
-                    for cand in self.get_input_devices():
-                        if cand.get("index") != self.device_index:
-                            dev_idx, native_rate, channels = self._resolve_device_parameters(cand["index"])
-                            break
-                except Exception:
-                    pass
-            self.device_index = dev_idx
-            self.device_sample_rate = native_rate
-            self.device_channels = channels
-            try:
-                self.stream = self._open_input_stream(
-                    self.device_index, self.device_sample_rate, self.device_channels
-                )
-                self.stream.start()
-                self.device_disconnected = False
-                logger.info(
-                    f"Recovered stalled audio stream: device={self.device_index}, "
-                    f"native_sr={self.device_sample_rate}, ch={self.device_channels}"
-                )
-                return True
-            except Exception as rec_err:
-                logger.warning(f"Audio stream recovery failed: {rec_err}")
-                self.device_disconnected = True
-                if self.stream is not None:
+            with _pa_guard():
+                old_stream = self.stream
+                self.stream = None
+                if old_stream is not None:
                     try:
-                        self.stream.stop()
+                        old_stream.stop()
                     except Exception:
                         pass
                     try:
-                        self.stream.close()
+                        old_stream.close()
                     except Exception:
                         pass
-                    self.stream = None
-                return False
+                was_active_reg = self._stream_active_registered
+                if was_active_reg:
+                    try:
+                        from app.audio.device_detector import set_audio_stream_active
+                        set_audio_stream_active(False)
+                        self._stream_active_registered = False
+                    except Exception:
+                        pass
+                try:
+                    from app.audio.device_detector import refresh_portaudio_devices
+                    refresh_portaudio_devices(force=True)
+                except Exception:
+                    pass
+                target_cfg = None if is_dead_flat else self._configured_device_index
+                dev_idx, native_rate, channels = self._resolve_device_parameters(target_cfg, force_refresh=True)
+                if is_dead_flat and dev_idx == self.device_index:
+                    # Explicitly pick next non-failing input device (e.g. Built-in Laptop Array)
+                    try:
+                        for cand in self.get_input_devices():
+                            if cand.get("index") != self.device_index:
+                                dev_idx, native_rate, channels = self._resolve_device_parameters(cand["index"])
+                                break
+                    except Exception:
+                        pass
+                self.device_index = dev_idx
+                self.device_sample_rate = native_rate
+                self.device_channels = channels
+                try:
+                    if was_active_reg and not self._stream_active_registered:
+                        from app.audio.device_detector import set_audio_stream_active
+                        set_audio_stream_active(True)
+                        self._stream_active_registered = True
+                    self.stream = self._open_input_stream(
+                        self.device_index, self.device_sample_rate, self.device_channels
+                    )
+                    self.stream.start()
+                    self.device_disconnected = False
+                    logger.info(
+                        f"Recovered stalled audio stream: device={self.device_index}, "
+                        f"native_sr={self.device_sample_rate}, ch={self.device_channels}"
+                    )
+                    return True
+                except Exception as rec_err:
+                    logger.warning(f"Audio stream recovery failed: {rec_err}")
+                    self.device_disconnected = True
+                    try:
+                        from app.audio.device_detector import set_audio_stream_active
+                        if self._stream_active_registered:
+                            set_audio_stream_active(False)
+                            self._stream_active_registered = False
+                    except Exception:
+                        pass
+                    if self.stream is not None:
+                        try:
+                            self.stream.stop()
+                        except Exception:
+                            pass
+                        try:
+                            self.stream.close()
+                        except Exception:
+                            pass
+                        self.stream = None
+                    return False
 
     def stop_recording(self, fast_streaming: bool = False) -> Tuple[str, bytes, float, int, float]:
         """
@@ -1354,23 +1390,24 @@ class AudioRecorder:
         self._last_wall_duration = wall_duration
         self._last_buffers_delivered = buffers_delivered
 
-        try:
-            if stream_to_close:
-                stream_to_close.stop()
-                stream_to_close.close()
-        except Exception as e:
-            logger.error(f"Error stopping audio stream: {e}")
-        finally:
-            if should_release_active:
-                try:
-                    from app.audio.device_detector import set_audio_stream_active
-                    set_audio_stream_active(False)
-                except Exception:
-                    pass
-            # Restore configured Auto-Detect state (None) after capture completes so the
-            # next recording dynamically picks up any newly connected headset/earbuds/phone mic.
-            if self._configured_device_index is None:
-                self.device_index = None
+        with _pa_guard():
+            try:
+                if stream_to_close:
+                    stream_to_close.stop()
+                    stream_to_close.close()
+            except Exception as e:
+                logger.error(f"Error stopping audio stream: {e}")
+            finally:
+                if should_release_active:
+                    try:
+                        from app.audio.device_detector import set_audio_stream_active
+                        set_audio_stream_active(False)
+                    except Exception:
+                        pass
+                # Restore configured Auto-Detect state (None) after capture completes so the
+                # next recording dynamically picks up any newly connected headset/earbuds/phone mic.
+                if self._configured_device_index is None:
+                    self.device_index = None
 
         if was_recording and self._standby_armed and not self.monitor_only:
             self._rearm_standby_async()
@@ -1886,14 +1923,16 @@ class AudioRecorder:
         dev_name = "Unknown"
         if sd is not None and self.device_index is not None:
             try:
-                info = sd.query_devices(self.device_index)
+                with _pa_guard():
+                    info = sd.query_devices(self.device_index)
                 dev_name = info.get("name", f"Device {self.device_index}")
             except Exception:
                 self.device_disconnected = True
                 dev_name = f"Disconnected Device {self.device_index}"
         elif sd is not None:
             try:
-                info = sd.query_devices(kind="input")
+                with _pa_guard():
+                    info = sd.query_devices(kind="input")
                 dev_name = f"Default: {info.get('name', 'Default Mic')}"
             except Exception:
                 dev_name = "Default Microphone"

@@ -25,6 +25,63 @@ except ImportError:
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
 
+
+def _configure_win32_ctypes():
+    """Configures 64-bit Win32 ctypes argtypes and restypes to prevent pointer/handle truncation."""
+    try:
+        from ctypes import wintypes
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        user32.GetClassNameW.argtypes = [ctypes.c_void_p, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetClassNameW.restype = ctypes.c_int
+        user32.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [ctypes.c_void_p, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.BringWindowToTop.argtypes = [ctypes.c_void_p]
+        user32.BringWindowToTop.restype = wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        user32.SetForegroundWindow.restype = wintypes.BOOL
+        user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+        user32.OpenClipboard.restype = wintypes.BOOL
+        user32.EmptyClipboard.argtypes = []
+        user32.EmptyClipboard.restype = wintypes.BOOL
+        user32.CloseClipboard.argtypes = []
+        user32.CloseClipboard.restype = wintypes.BOOL
+        user32.SetClipboardData.argtypes = [wintypes.UINT, ctypes.c_void_p]
+        user32.SetClipboardData.restype = ctypes.c_void_p
+        user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+        user32.RegisterClipboardFormatW.restype = wintypes.UINT
+        user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        user32.GetAsyncKeyState.restype = ctypes.c_short
+        user32.SendInput.argtypes = [wintypes.UINT, ctypes.c_void_p, ctypes.c_int]
+        user32.SendInput.restype = wintypes.UINT
+
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+        kernel32.GlobalAlloc.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalUnlock.restype = wintypes.BOOL
+    except Exception:
+        pass
+
+
+_configure_win32_ctypes()
+
 VK_SHIFT = 0x10
 VK_CONTROL = 0x11
 VK_MENU = 0x12  # Alt key
@@ -315,7 +372,8 @@ class TextInjector:
         self,
         text: str,
         context: Optional[Dict[str, str]] = None,
-        writing_style: str = "auto"
+        writing_style: str = "auto",
+        cleanup_level: Optional[str] = None,
     ) -> str:
         """
         Applies application-specific formatting and writing styles based on active window context.
@@ -327,6 +385,20 @@ class TextInjector:
         - Excited: Strips trailing period on <= 2 sentences in chat apps; keeps ! and ?.
         """
         if not text or not text.strip():
+            return text
+
+        eff_cleanup = str(cleanup_level or "").strip().lower()
+        cfg_style = ""
+        try:
+            from app.config import ConfigManager
+            cfg_inst = ConfigManager.get_instance()
+            if not eff_cleanup:
+                eff_cleanup = str(cfg_inst.get_cleanup_level() or "auto").strip().lower()
+            cfg_style = str(cfg_inst.get_writing_style() or "").strip().lower()
+        except Exception:
+            pass
+
+        if eff_cleanup == "none":
             return text
 
         ctx = context or self.get_foreground_context()
@@ -341,15 +413,9 @@ class TextInjector:
                 .replace("’", "'")
             )
 
-        # Determine effective style
-        if not writing_style or writing_style == "auto":
-            try:
-                from app.config import ConfigManager
-                cfg_style = ConfigManager.get_instance().get_writing_style()
-                if cfg_style and cfg_style != "auto":
-                    writing_style = cfg_style
-            except Exception:
-                pass
+        # Determine effective style from explicit override or config
+        if (not writing_style or writing_style == "auto") and cfg_style and cfg_style != "auto":
+            writing_style = cfg_style
 
         effective_style = writing_style.lower().strip() if writing_style and writing_style != "auto" else ""
         if not effective_style:
@@ -423,21 +489,13 @@ class TextInjector:
         return "General"
 
     def focus_target_window(self):
-        """Restores focus to the window that was active when speech started with zero lag."""
+        """Restores focus to the window that was active when speech started without blocking Qt's message queue."""
         if self.last_target_hwnd:
             try:
                 fore_hwnd = user32.GetForegroundWindow()
                 if fore_hwnd != self.last_target_hwnd:
-                    cur_thread = kernel32.GetCurrentThreadId()
-                    target_thread = user32.GetWindowThreadProcessId(self.last_target_hwnd, None)
-                    if target_thread != 0 and target_thread != cur_thread:
-                        user32.AttachThreadInput(cur_thread, target_thread, True)
-                        user32.BringWindowToTop(self.last_target_hwnd)
-                        user32.SetForegroundWindow(self.last_target_hwnd)
-                        user32.AttachThreadInput(cur_thread, target_thread, False)
-                    else:
-                        user32.BringWindowToTop(self.last_target_hwnd)
-                        user32.SetForegroundWindow(self.last_target_hwnd)
+                    user32.BringWindowToTop(self.last_target_hwnd)
+                    user32.SetForegroundWindow(self.last_target_hwnd)
             except Exception as e:
                 logger.warning(f"Could not restore foreground window: {e}")
 
@@ -475,7 +533,14 @@ class TextInjector:
             logger.debug(f"Direct Win32 clipboard note: {e}")
         return False
 
-    def paste_text(self, text: str, restore_clipboard: bool = False, leave_in_clipboard: Optional[str] = None) -> bool:
+    def paste_text(
+        self,
+        text: str,
+        restore_clipboard: bool = False,
+        leave_in_clipboard: Optional[str] = None,
+        writing_style: Optional[str] = None,
+        cleanup_level: Optional[str] = None,
+    ) -> bool:
         """
         High-Speed OpenWhispr-Grade Atomic Injection:
         1. Identifies if destination is a terminal (switches to Ctrl+Shift+V).
@@ -503,7 +568,11 @@ class TextInjector:
             is_terminal = self.is_terminal_target()
 
             # 3. Contextual formatting
-            formatted_text = self.apply_contextual_formatting(text)
+            formatted_text = self.apply_contextual_formatting(
+                text,
+                writing_style=writing_style or "auto",
+                cleanup_level=cleanup_level,
+            )
 
             # If formatted text contains rich markdown or HTML markup and destination is not a terminal,
             # route through paste_rich_text to inject both CF_HTML and CF_UNICODETEXT

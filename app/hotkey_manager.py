@@ -162,6 +162,9 @@ class HotkeyManager:
         self._listener: Optional[keyboard.Listener] = None
         self._current_keys: Set[Any] = set()
         self._lock = threading.RLock()
+        self._restart_state_lock = threading.Lock()
+        self._restart_exec_lock = threading.Lock()
+        self._restarting = False
 
         # Engine 1: Win32 RegisterHotKey Thread State
         self._win32_thread: Optional[threading.Thread] = None
@@ -617,7 +620,9 @@ class HotkeyManager:
 
     def reset_keys(self):
         """Clears stuck phantom keys in _current_keys using Win32 physical key checks without disrupting active recording."""
-        with self._lock:
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
             if not self.is_recording and not self.is_processing:
                 self._main_hotkey_active = False
                 self._prompt_hotkey_active = False
@@ -639,12 +644,14 @@ class HotkeyManager:
             except Exception:
                 if not self.is_recording and not self.is_processing:
                     self._current_keys.clear()
+        finally:
+            self._lock.release()
 
     def check_health(self) -> bool:
         """
         Health-check watchdog called periodically.
         Verifies both Win32 RegisterHotKey thread and pynput listener.
-        Restarts keyboard listener if Windows unhooked or dropped it during sleep/standby.
+        Restarts keyboard listener asynchronously if Windows unhooked or dropped it during sleep/standby.
         """
         if not self.is_recording and not self.is_processing:
             self.reset_keys()
@@ -656,14 +663,34 @@ class HotkeyManager:
 
         if not listener_healthy or not win32_healthy:
             logger.warning(f"Dual-Engine health check: listener={listener_healthy}, win32={win32_healthy}. Restoring hotkeys...")
-            self.restart()
+            self.restart_async()
             return False
         return True
 
     def restart(self):
         """Cleanly restarts both hotkey engines."""
-        self.stop()
-        self.start()
+        with self._restart_exec_lock:
+            self.stop()
+            self.start()
+
+    def restart_async(self) -> bool:
+        """Restarts both hotkey engines on a daemon thread without blocking the Qt GUI thread."""
+        with self._restart_state_lock:
+            if self._restarting:
+                return False
+            self._restarting = True
+
+        def _worker():
+            try:
+                self.restart()
+            except Exception as e:
+                logger.warning(f"Async hotkey restart note: {e}")
+            finally:
+                with self._restart_state_lock:
+                    self._restarting = False
+
+        threading.Thread(target=_worker, daemon=True, name="HotkeyRestartWorker").start()
+        return True
 
     def start(self):
         """Starts both hotkey engines in the background."""

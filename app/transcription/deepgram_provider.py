@@ -66,9 +66,14 @@ class DeepgramProvider(ASRProvider):
         }
 
         if language and language != "auto":
-            lang_code = language.lower().split("-")[0].strip()
-            if len(lang_code) == 2:
-                params["language"] = lang_code
+            raw_lang = language.strip()
+            low_lang = raw_lang.lower()
+            if low_lang in ("zh-cn", "zh-tw"):
+                params["language"] = "zh-CN" if low_lang == "zh-cn" else "zh-TW"
+            else:
+                lang_code = low_lang.split("-")[0].strip()
+                if len(lang_code) == 2:
+                    params["language"] = lang_code
         else:
             params["detect_language"] = "true"
 
