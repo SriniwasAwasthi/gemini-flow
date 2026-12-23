@@ -35,10 +35,19 @@ Built with an **Obsidian Dark & Alabaster Light Luxury UI** (`Ctrl+K` Command Pa
 ---
 
 <div align="center">
-  <a href="Gemini%20Flow%20AI%20Workspace%20Poster.png">
-    <img src="Gemini%20Flow%20AI%20Workspace%20Poster.png" alt="Gemini Flow AI Workspace Poster" width="100%" />
+  <a href="Poster/Gemini%20Flow%20AI%20Workspace%20Banner.png">
+    <img src="Poster/Gemini%20Flow%20AI%20Workspace%20Banner.png" alt="Gemini Flow AI Workspace Banner" width="100%" />
   </a>
-  <p><i>Gemini Flow System Overview &amp; Multi-Engine Hybrid Dictation Architecture</i></p>
+  <p><b>Gemini Flow AI Workspace Architecture Banner</b> — <i>Full 10-pillar overview surrounding the Obsidian Dark Control Center: 16 kHz acoustic DSP &amp; Silero VAD, Groq LPU (&lt;250ms), Gemini 2.5 Flash &amp; offline Faster-Whisper/Ollama routing, 8-stage post-processing, 16 voice commands, DPAPI encryption, cost analytics across 29 milestones, and 101+ languages.</i></p>
+</div>
+
+<br />
+
+<div align="center">
+  <a href="Poster/Gemini_Flow_%20AI_Voice_Productivity_Suite.png">
+    <img src="Poster/Gemini_Flow_%20AI_Voice_Productivity_Suite.png" alt="Gemini Flow AI Voice Productivity Suite" width="100%" />
+  </a>
+  <p><b>Gemini Flow Desktop Suite Spotlight</b> — <i>Live Obsidian <code>API General</code> workspace showcasing verified Google Gemini &amp; Groq Whisper Large V3 Turbo DPAPI credentials, offline <code>small.en</code> selection, real-time Cost &amp; Productivity metrics, and the five core PyQt6 desktop capabilities.</i></p>
 </div>
 
 ---
