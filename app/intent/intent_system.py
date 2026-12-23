@@ -6,6 +6,7 @@ supporting all 18 standard intent categories.
 import re
 import logging
 from enum import Enum
+from typing import Dict
 from dataclasses import dataclass
 
 from app.transformation.transform_engine import TransformType

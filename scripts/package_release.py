@@ -78,6 +78,8 @@ def create_release_archive():
             if part.startswith(".probe_"):
                 return True
         name = full_p.name
+        if root_name == "app" and rel_p.as_posix() == "benchmark/wer_suite.py":
+            return True
         if name in SENSITIVE_FILENAMES:
             # Whisper models contain a model config.json which is required for offline inference
             if root_name == "models" and name == "config.json":
