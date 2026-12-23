@@ -506,8 +506,6 @@ python -m unittest tests/test_cleanup_style_vision_caret_languages.py tests/test
 python tests/test_multilingual_languages_catalog.py
 ```
 
-*Note: All UI screenshots in `docs/screenshots/` are generated reproducibly with `python scripts/capture_live_showcase.py` inside an isolated temporary `%APPDATA%` directory with zero user data or live API keys.*
-
 ---
 
 ## 🤝 Contributing
