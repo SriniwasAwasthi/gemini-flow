@@ -291,20 +291,17 @@ copy .env.example .env
 
 ---
 
-### Step 5: Run Automated 1-Click Windows Setup
+### Step 5: Run Automated 1-Click Windows Setup *(Or Simply Double-Click `run.bat`)*
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1
 ```
-This script automatically:
-- Verifies Python `3.10+` and creates an isolated `.venv` virtual environment
-- Installs all required packages from `requirements.txt` (`PyQt6`, `sounddevice`, `soundfile`, `scipy`, `faster-whisper`, `ctranslate2`, `moonshine-voice`, `onnxruntime`, `Pillow`, `pywin32`, `pynput`, etc.)
-- Downloads the default `small.en` Faster-Whisper neural model into `models/`
-- Checks local Ollama availability and probes your microphone hardware
+*(Or skip straight to Step 6 and double-click `run.bat` — it automatically triggers this setup on first launch if `.venv` is not present.)*
 
-*(Optional)* Download the GTCRN neural speech denoiser ONNX model (`models/rnnoise/gtcrn_simple.onnx`):
-```powershell
-.\.venv\Scripts\python.exe scripts\download_rnnoise_model.py
-```
+This script automatically:
+- Verifies Python `3.10+` (`3.10–3.12` recommended) and creates an isolated `.venv` virtual environment
+- Installs all required packages from `requirements.txt` (`PyQt6`, `sounddevice`, `soundfile`, `scipy`, `faster-whisper`, `ctranslate2`, `moonshine-voice`, `onnxruntime`, `sherpa-onnx`, `Pillow`, `pywin32`, `pynput`, etc.)
+- Downloads the default `small.en` Faster-Whisper model, **Moonshine TINY ONNX** weights (`models/moonshine/`), and the **GTCRN ONNX** neural speech denoiser (`models/rnnoise/gtcrn_simple.onnx`)
+- Initializes `%APPDATA%\GeminiFlow\config.json` from `settings.example.json`, checks local Ollama (`qwen3:1.7b`), and probes your microphone hardware
 
 *(Optional)* Enable local **Ollama Qwen 3 1.7B** offline text polish:
 ```powershell

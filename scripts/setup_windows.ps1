@@ -47,6 +47,9 @@ if ($major -lt 3 -or ($major -eq 3 -and $minor -lt 10)) {
     Write-Host "[ERROR] Python $pyVerStr detected. Gemini Flow requires Python 3.10 or newer." -ForegroundColor Red
     exit 1
 }
+if ($major -eq 3 -and $minor -gt 12) {
+    Write-Host "[INFO] Python $pyVerStr detected. Python 3.10-3.12 is recommended if any binary wheels fail to install." -ForegroundColor Yellow
+}
 Write-Host "Found Python $pyVerStr ($pythonCmd) - Supported!" -ForegroundColor Green
 
 # -----------------------------------------------------------------------------
@@ -83,15 +86,23 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "All Python dependencies installed successfully!" -ForegroundColor Green
 
 # -----------------------------------------------------------------------------
-# 4. Download Faster-Whisper Offline Model Weights
+# 4. Download Offline Speech & Neural Denoiser Models
 # -----------------------------------------------------------------------------
-Write-Host "`n[4/6] Verifying Faster-Whisper Neural Speech Model ($WhisperModel)..." -ForegroundColor Yellow
+Write-Host "`n[4/6] Verifying Offline Speech & Neural Denoiser Models ($WhisperModel + Moonshine + GTCRN)..." -ForegroundColor Yellow
 if (-not $SkipModelDownload) {
     $downloadScript = Join-Path $ProjectRoot "scripts\download_models.py"
-    & $VenvPython "$downloadScript" --model "$WhisperModel"
+    & $VenvPython "$downloadScript" --model "$WhisperModel" --moonshine
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "[WARNING] Model download failed or was interrupted. You can re-run later with:" -ForegroundColor Yellow
-        Write-Host "python scripts/download_models.py --model $WhisperModel" -ForegroundColor White
+        Write-Host "[WARNING] Speech model download had warnings. You can re-run later with:" -ForegroundColor Yellow
+        Write-Host "python scripts/download_models.py --model $WhisperModel --moonshine" -ForegroundColor White
+    }
+
+    $denoiserScript = Join-Path $ProjectRoot "scripts\download_rnnoise_model.py"
+    if (Test-Path $denoiserScript) {
+        & $VenvPython "$denoiserScript"
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[WARNING] GTCRN neural denoiser download skipped; SNR-aware Wiener denoiser remains active." -ForegroundColor Yellow
+        }
     }
 } else {
     Write-Host "Skipping model download (-SkipModelDownload enabled)." -ForegroundColor DarkGray
@@ -112,17 +123,17 @@ try {
     $ollamaRunning = $true
     Write-Host "Ollama server is active on localhost:11434" -ForegroundColor Green
     $models = $res.models | ForEach-Object { $_.name }
-    if ($models -contains "gemma:2b" -or ($models -like "*gemma*").Count -gt 0) {
-        Write-Host "Gemma model detected in Ollama! Offline AI editing ready." -ForegroundColor Green
+    if (($models -like "*qwen3*").Count -gt 0 -or ($models -like "*gemma*").Count -gt 0) {
+        Write-Host "Local Ollama polish model detected! Offline AI editing ready." -ForegroundColor Green
     } else {
-        Write-Host "[INFO] Gemma model not yet pulled in Ollama. Run: 'ollama pull gemma:2b'" -ForegroundColor Cyan
+        Write-Host "[INFO] Recommended Ollama model not yet pulled. Run: 'ollama pull qwen3:1.7b'" -ForegroundColor Cyan
     }
 } catch {
     if ($ollamaInstalled) {
         Write-Host "[INFO] Ollama is installed but not running. Start it with: 'ollama serve'" -ForegroundColor Cyan
     } else {
         Write-Host "[INFO] Ollama is optional for 100% offline local AI polish." -ForegroundColor DarkGray
-        Write-Host "To enable it: Download from https://ollama.ai/ and run: ollama pull gemma:2b" -ForegroundColor DarkGray
+        Write-Host "To enable it: Download from https://ollama.com/ and run: ollama pull qwen3:1.7b" -ForegroundColor DarkGray
     }
 }
 
@@ -144,20 +155,22 @@ if (-not (Test-Path $userConfig) -and (Test-Path $exampleConfig)) {
 }
 
 # Check microphone devices
-& $VenvPython -c "
+$micProbePy = @'
 import sounddevice as sd
 try:
     devs = sd.query_devices()
-    inputs = [d for d in devs if d.get('max_input_channels', 0) > 0]
+    inputs = [d for d in devs if d.get("max_input_channels", 0) > 0]
     if inputs:
-        default_in = sd.query_devices(kind='input')
-        print(f'Detected {len(inputs)} recording device(s).')
-        print(f'Default microphone: \"{default_in.get(\"name\", \"Unknown\")}\"')
+        default_in = sd.query_devices(kind="input")
+        name = default_in.get("name", "Unknown")
+        print(f"Detected {len(inputs)} recording device(s).")
+        print(f'Default microphone: "{name}"')
     else:
-        print('[WARNING] No microphone input devices detected!')
+        print("[WARNING] No microphone input devices detected!")
 except Exception as e:
-    print(f'[WARNING] Unable to probe audio devices: {e}')
-"
+    print(f"[WARNING] Unable to probe audio devices: {e}")
+'@
+& $VenvPython -c $micProbePy
 
 Write-Host "`n=====================================================================" -ForegroundColor Green
 Write-Host "             Gemini Flow Setup Completed Successfully!               " -ForegroundColor Green

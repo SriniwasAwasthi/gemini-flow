@@ -30,7 +30,7 @@
   "vision_guided_enabled": false,
   "vision_privacy_blocklist": [],
   "caret_context_enabled": true,
-  "dsp_fan_filter_enabled": false,
+  "dsp_fan_filter_enabled": true,
   "dsp_noise_gate_enabled": false,
   "dsp_noise_gate_threshold_db": -52.0,
   "offline_fallback_enabled": true,
