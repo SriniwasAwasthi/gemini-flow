@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Updated Audio Device language labels to match the curated `101+` languages catalog, widened History `Application` header column, and resolved Qt keycap and action-button layout overlaps cleanly.
 - Removed unused `soundfile` dependency from `requirements.txt`, outdated duplicate posters, legacy video-generation scripts, and obsolete point-in-time reports.
-- Refreshed all live UI screenshots in `docs/screenshots/`, updated `Poster/` banners (`Gemini Flow AI Workspace Banner.png` & `Gemini Flow_ AI Voice Productivity Suite.png`), and modernized `README.md` & `docs/ARCHITECTURE.md`.
+- Refreshed all live UI screenshots in `docs/screenshots/`, updated `Poster/Gemini Flow AI Workspace Banner.png`, and modernized `README.md` & `docs/ARCHITECTURE.md`.
 
 ---
 
