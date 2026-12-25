@@ -35,10 +35,19 @@ Built with an **Obsidian Dark & Alabaster Light Luxury UI** (`Ctrl+K` Command Pa
 ---
 
 <div align="center">
-  <a href="Poster/Gemini%20Flow%20Obsidian%20Workspace%20Poster.png">
-    <img src="Poster/Gemini%20Flow%20Obsidian%20Workspace%20Poster.png" alt="Gemini Flow Obsidian Workspace Poster" width="100%" />
+  <a href="Poster/Gemini%20Flow%20AI%20Workspace%20Banner.png">
+    <img src="Poster/Gemini%20Flow%20AI%20Workspace%20Banner.png" alt="Gemini Flow AI Workspace Banner" width="100%" />
   </a>
-  <p><b>Gemini Flow Obsidian Workspace Poster</b> — <i>10-pillar technical overview surrounding the Obsidian Dark Control Center: 16 kHz polyphase DSP &amp; Silero VAD, Groq LPU (&lt;250ms), Gemini 2.5 Flash &amp; offline Faster-Whisper/Moonshine/Ollama routing, 8-stage smart pipeline, Vision &amp; Win32 Caret guardrails, 101+ languages, 16 voice commands, DPAPI encryption, cost analytics across 29 milestones, and Clean-PC C# packaging.</i></p>
+  <p><b>Gemini Flow AI Workspace Banner</b> — <i>10-pillar architecture overview surrounding the Obsidian Dark Control Center: zero-truncation 16 kHz acoustic DSP &amp; Silero VAD, Groq LPU (&lt;250ms), Gemini 2.5 Flash, Faster-Whisper, Moonshine, Sherpa-ONNX &amp; Ollama routing, 8-stage post-processing, <code>Alt+T</code>/<code>Alt+P</code> XML prompt engineering, 16 voice commands, DPAPI security, 29-milestone cost analytics, 35ms hotkey watchdog, Clean-PC C# packaging, and 208 verified tests across 101+ languages.</i></p>
+</div>
+
+<br />
+
+<div align="center">
+  <a href="Poster/Gemini%20Flow_%20AI%20Voice%20Productivity%20Suite.png">
+    <img src="Poster/Gemini%20Flow_%20AI%20Voice%20Productivity%20Suite.png" alt="Gemini Flow AI Voice Productivity Suite" width="100%" />
+  </a>
+  <p><b>Gemini Flow AI Voice Productivity Suite</b> — <i>Spotlight on the five core desktop capabilities—Real-Time Voice Dictation, Google Gemini acceleration, Advanced DSP Audio Filtering, Customizable Hotkeys &amp; Workflows, and Python + Qt Integration—paired with the live Obsidian <code>API General</code> workspace showing DPAPI-encrypted Gemini &amp; Groq credentials, offline <code>small.en</code> selection, Smart Economizer cost analytics, and 101+ languages across 7 global regions.</i></p>
 </div>
 
 ---
@@ -465,7 +474,8 @@ gemini-flow/
 ├── installer/
 │   └── Gemini_Flow_Setup.cs        # C# Windows Setup Wizard source
 ├── Poster/
-│   └── Gemini Flow Obsidian Workspace Poster.png # High-resolution workspace architecture poster
+│   ├── Gemini Flow AI Workspace Banner.png          # 10-pillar workspace architecture banner
+│   └── Gemini Flow_ AI Voice Productivity Suite.png # 5-pillar desktop suite spotlight poster
 ├── scripts/
 │   ├── setup_windows.ps1           # 1-Click automated Windows environment bootstrap
 │   ├── download_models.py          # Faster-Whisper & Moonshine downloader with integrity checks
