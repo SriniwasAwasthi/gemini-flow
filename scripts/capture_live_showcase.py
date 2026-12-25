@@ -223,11 +223,20 @@ def capture_all():
                 scroll_w = dlg.tabs.widget(6)
                 if hasattr(scroll_w, "verticalScrollBar"):
                     sb = scroll_w.verticalScrollBar()
+                    sb.setValue(int(sb.maximum() * 0.45))
+                    for _ in range(10):
+                        app.processEvents()
+                        time.sleep(0.02)
+                    dsp_p = out_dir / "02b-audio-dsp-offline.png"
+                    dsp_pix = dlg.grab()
+                    dsp_pix.save(str(dsp_p), "PNG")
+                    print(f"Captured Tab {idx} (DSP & Offline Fallback) -> {dsp_p.name} [{dsp_pix.width()}x{dsp_pix.height()}]")
+
                     sb.setValue(sb.maximum())
                     for _ in range(10):
                         app.processEvents()
                         time.sleep(0.02)
-                    lang_p = out_dir / "02b-audio-languages.png"
+                    lang_p = out_dir / "02c-audio-languages.png"
                     lang_pix = dlg.grab()
                     lang_pix.save(str(lang_p), "PNG")
                     print(f"Captured Tab {idx} (Languages) -> {lang_p.name} [{lang_pix.width()}x{lang_pix.height()}]")

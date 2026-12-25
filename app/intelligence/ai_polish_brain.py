@@ -787,6 +787,20 @@ class AIPolishBrain:
             ("has ", _c(r'(?<!of\s)\b([iI]|we|they|you)\s+has\b'), r'\1 have'),
             ("was you", _c(r'\b([iI]f)\s+([iI]|he|she)\s+was\s+you\b'), r'\1 \2 were you'),
             ("to office", _c(r'\b(went|go|going|came|come|heading|headed)\s+to\s+office\b'), r'\1 to the office'),
+            # Demonstrative + singular countable noun agreement ('these application' -> 'this application')
+            (("these ", "those "), _c(r'(?<!\bof\s)\b(these|those)\s+(application|app|pipeline|feature|change|function|file|model|system|script|code|button|page|screen|window|setting|option|error|issue|bug|problem|task|step|method|process|procedure|workflow|session|version|release|update|fix|sentence|word|phrase|message|question|output|input|test|rule|mode|provider|engine|service|server|client|browser|editor|terminal|repository|repo|branch|commit|folder|directory|path|link|url|key|token|account|profile|user|device|microphone|speaker|voice|audio|chunk|buffer|cache|database|table|column|row|query|request|response|endpoint|interface|layout|component|module|package|library|tool|command|shortcut|hotkey|trigger|snippet|dictionary|vocabulary|category|entry|history|log|report|example|case|way|thing|part|point|place|area|situation)\b(?!\s+(?:are|were|have|do|will|can|may|might|must)\b)'),
+             lambda m: f"{('This' if m.group(1)[0].isupper() else 'this') if m.group(1).lower() == 'these' else ('That' if m.group(1)[0].isupper() else 'that')} {m.group(2)}"),
+            # Passive 'should be worked' -> active 'should work' with manner adverbs
+            ("be worked ", _c(r'\b(should|would|could|can|will|must|might)\s+be\s+worked\s+(correctly|properly|well|fine|fast|smoothly|reliably|accurately)\b'),
+             r'\1 work \2'),
+            # Incorrect adjective ordering/inflection 'correct grammatical' -> 'grammatically correct'
+            ("correct grammatical", _c(r'\bcorrect\s+grammatical\b(?!\s+(?:error|errors|mistake|mistakes|rule|rules|structure|accuracy|form))'),
+             lambda m: 'Grammatically correct' if m.group(0)[0].isupper() else 'grammatically correct'),
+            ("grammatical correct", _c(r'\bgrammatical\s+correct\b'),
+             lambda m: 'Grammatically correct' if m.group(0)[0].isupper() else 'grammatically correct'),
+            # Subjectless modal fragment split by ASR pause ('speech. Should be ...' -> 'speech should be ...')
+            (". should be", _c(r'(?<!\bok)(?<!\byes)(?<!\bno)(?<!\bsure)(?<!\bright)(?<!\bfine)(?<!\bgood)\b([a-z0-9])\.\s+(Should|Would|Could)\s+be\b(?![^.?!]*\?)'),
+             lambda m: f"{m.group(1)} {m.group(2).lower()} be"),
             (("why ", "where ", "when ", "how "), _c(r'^(why|where|when|how)\s+(you|they|we)\s+(?:are\s+not|aren\'?t)\b([^?!.]*\?)'), lambda m: f"{m.group(1)} aren't {m.group(2).lower()}{m.group(3)}"),
             (("why ", "where ", "when ", "how "), _c(r'^(why|where|when|how)\s+(he|she|it)\s+(?:is\s+not|isn\'?t)\b([^?!.]*\?)'), lambda m: f"{m.group(1)} isn't {m.group(2).lower()}{m.group(3)}"),
             (" was", _c(r'\b(they|we|you)\s+was\b'), r'\1 were'),

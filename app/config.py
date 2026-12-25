@@ -781,6 +781,44 @@ class ConfigManager:
                 except Exception:
                     pass
 
+                # Sanitize auto-learned stopword / fragment / sensitive poison from dictionary & pending queue
+                try:
+                    from app.vocabulary.auto_learner import AutoLearner
+                    raw_dict = self.config.get("dictionary")
+                    if isinstance(raw_dict, list):
+                        clean_dict = []
+                        removed_count = 0
+                        for item in raw_dict:
+                            if isinstance(item, dict) and item.get("auto_learned"):
+                                sp = str(item.get("spoken", "") or "")
+                                rep = str(item.get("replacement", "") or "")
+                                if AutoLearner.is_sensitive_correction(sp, rep) or not AutoLearner.is_valid_learning_candidate(sp, rep):
+                                    removed_count += 1
+                                    continue
+                            clean_dict.append(item)
+                        if removed_count:
+                            self.config["dictionary"] = clean_dict
+                            needs_save = True
+                            logger.warning(f"[CONFIG SANITIZE] Pruned {removed_count} poisoned auto-learned dictionary entry(ies).")
+                    raw_pending = self.config.get("auto_learn_pending")
+                    if isinstance(raw_pending, dict):
+                        clean_pending = {}
+                        pruned_p = 0
+                        for k, v in raw_pending.items():
+                            if isinstance(v, dict):
+                                sp = str(v.get("spoken", "") or "")
+                                rep = str(v.get("replacement", "") or "")
+                                if AutoLearner.is_sensitive_correction(sp, rep) or not AutoLearner.is_valid_learning_candidate(sp, rep):
+                                    pruned_p += 1
+                                    continue
+                            clean_pending[k] = v
+                        if pruned_p:
+                            self.config["auto_learn_pending"] = clean_pending
+                            needs_save = True
+                            logger.info(f"[CONFIG SANITIZE] Pruned {pruned_p} invalid auto_learn_pending candidate(s).")
+                except Exception as san_err:
+                    logger.debug(f"Auto-learned config sanitization note: {san_err}")
+
                 # Enforce valid Gemini API Key (retain config key or load from Windows Registry / DPAPI)
                 curr_key = self.config.get("api_key", "").strip()
                 if not curr_key or any(bad in curr_key for bad in ["KLd4Prd", "ISb0Ozd", "mock_working_key", "KKjYK0n", "mock_revoked_key"]):

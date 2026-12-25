@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.5.0] - 2026-12-25
+
+### Added
+- **Streamlined 7-Tab Obsidian Dark & Alabaster Light Control Center**:
+  - Consolidated navigation into **API General** (with integrated Cost & Productivity & Auto Cost Mode), **Hotkeys Mode**, **History**, **Vocabulary Engine**, **Custom Dictionary**, **Quick Text**, and **Audio Device** (with Vision-Guided Voice, Caret Password Guard, Auto-Learner, Acoustic DSP, Local Offline Fallback, and 101+ Spoken Languages).
+  - Added global `Ctrl + K` Command Palette, `NavigableTableWidget` Up/Down/Home/End keyboard traversal across lists, and compact `36×36` / `156×40` Liquid Glass Floating HUD.
+- **Resilient Pipeline & Grammar Safeguards**:
+  - Added Groq `429` RPD cooldown tracking and `pre_vad_trimmed` context forwarding during fallback.
+  - Added `cloud_polished` gating on speculative tail caches so local caches never bypass Cloud Tier-2 polish when valid cloud keys are active.
+  - Added `AutoLearner.is_valid_learning_candidate` and startup `ConfigManager` / `VocabEngine` sanitization to prevent stopword and keystroke-fragment poisoning.
+  - Added connector-joined restart collapse, demonstrative-noun agreement rules, run-on interrogative detection, proper-noun phonetic rescue, and mid-sentence Quick Text URL/multiline flow preservation.
+
+### Changed
+- Updated Audio Device language labels to match the curated `101+` languages catalog, widened History `Application` header column, and resolved Qt keycap and action-button layout overlaps cleanly.
+- Removed unused `soundfile` dependency from `requirements.txt`, outdated duplicate posters, legacy video-generation scripts, and obsolete point-in-time reports.
+- Refreshed all live UI screenshots in `docs/screenshots/`, updated `Poster/Gemini Flow Obsidian Workspace Poster.png`, and modernized `README.md` & `docs/ARCHITECTURE.md`.
+
+---
+
 ## [2.0.0] - 2026-10-28
 
 ### 🚀 Major Breakthrough: Zero-Truncation & Clean-PC Architecture

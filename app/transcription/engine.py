@@ -58,6 +58,7 @@ WHISPER_INITIAL_PROMPT = (
 class UnifiedTranscriptionEngine:
     _groq_invalid_keys: set = set()
     _gemini_invalid_keys: set = set()
+    _groq_rate_limited_until: Dict[str, float] = {}
     _moonshine_cache: Dict[str, Any] = {}
 
     @classmethod
@@ -65,6 +66,7 @@ class UnifiedTranscriptionEngine:
         """Clears cached rejected cloud credentials when user updates settings."""
         cls._groq_invalid_keys.clear()
         cls._gemini_invalid_keys.clear()
+        cls._groq_rate_limited_until.clear()
 
     def __init__(self, api_key: str = "", config_manager: Optional[Any] = None):
         self.api_key = api_key
@@ -124,19 +126,27 @@ class UnifiedTranscriptionEngine:
         def _extract_to(items: Any, dest: List[str]) -> None:
             if not isinstance(items, (list, tuple)):
                 return
+            _u_toks = {
+                w.lower()
+                for raw_u in (os.environ.get("USERNAME", ""), Path.home().name)
+                for w in re.findall(r"[A-Za-z0-9]{3,}", str(raw_u or ""))
+            }
             for item in items:
                 if isinstance(item, dict):
-                    if str(item.get("category", "") or "").strip().lower() == "personal":
-                        continue
-                    term = (item.get("replacement") or item.get("word") or item.get("term") or item.get("spoken") or "").strip()
-                    if item.get("auto_learned"):
-                        _u_toks = {
-                            w.lower()
-                            for raw_u in (os.environ.get("USERNAME", ""), Path.home().name)
-                            for w in re.findall(r"[A-Za-z0-9]{3,}", str(raw_u or ""))
-                        }
+                    spoken_raw = (item.get("spoken") or "").strip()
+                    term = (item.get("replacement") or item.get("word") or item.get("term") or spoken_raw).strip()
+                    is_auto_item = bool(item.get("auto_learned"))
+                    if is_auto_item:
                         if _u_toks and any(w in _u_toks for w in re.findall(r"[A-Za-z0-9]+", term.lower())):
                             continue
+                        try:
+                            from app.vocabulary.auto_learner import AutoLearner as _AL
+                            if _AL.is_sensitive_correction(spoken_raw or term, term):
+                                continue
+                            if spoken_raw and spoken_raw.lower() != term.lower() and not _AL.is_valid_learning_candidate(spoken_raw, term):
+                                continue
+                        except Exception:
+                            pass
                 elif isinstance(item, str):
                     term = item.strip()
                 else:
@@ -177,8 +187,8 @@ class UnifiedTranscriptionEngine:
 
         # 2. Auto-learned & User VocabEngine entries prioritized strictly ahead of static defaults,
         #    with app_scope-matched entries ranked at the very top.
-        #    Exclude Personal-category entries and OS username tokens from passive acoustic biasing
-        #    to prevent unsolicited personal name hallucinations on pauses/noise.
+        #    Keep explicit user Personal entries (e.g. speaker name), while blocking auto-learned
+        #    OS username tokens and stopwords to prevent unsolicited poison.
         os_user_tokens = {
             w.lower()
             for raw_u in (os.environ.get("USERNAME", ""), Path.home().name)
@@ -188,16 +198,28 @@ class UnifiedTranscriptionEngine:
         try:
             if VocabEngine is not None:
                 ve = VocabEngine.get_instance()
+                try:
+                    from app.vocabulary.auto_learner import AutoLearner as _AL, _UNLEARNABLE_STOPWORDS as _AL_STOP
+                except Exception:
+                    _AL = None
+                    _AL_STOP = set()
                 for entry in getattr(ve, "entries", []):
                     if getattr(entry, "enabled", True):
                         ct = (getattr(entry, "canonical_term", "") or "").strip()
                         if len(ct) > 1:
-                            entry_cat = str(getattr(entry, "category", "") or "").strip().lower()
                             is_auto = bool(getattr(entry, "auto_learned", False))
-                            if entry_cat == "personal":
-                                continue
-                            if is_auto and os_user_tokens and any(t in os_user_tokens for t in re.findall(r"[A-Za-z0-9]+", ct.lower())):
-                                continue
+                            if is_auto:
+                                if os_user_tokens and any(t in os_user_tokens for t in re.findall(r"[A-Za-z0-9]+", ct.lower())):
+                                    continue
+                                if ct.lower() in _AL_STOP:
+                                    continue
+                                if _AL is not None:
+                                    aliases = getattr(entry, "aliases", None) or []
+                                    sample_alias = str(aliases[0]) if aliases else ct
+                                    if _AL.is_sensitive_correction(sample_alias, ct):
+                                        continue
+                                    if sample_alias.lower() != ct.lower() and not _AL.is_valid_learning_candidate(sample_alias, ct):
+                                        continue
                             entry_scope = str(getattr(entry, "app_scope", "global") or "global").strip().lower()
                             scope_hit = bool(
                                 active_scopes
@@ -220,7 +242,7 @@ class UnifiedTranscriptionEngine:
         if scoped_terms:
             priority_terms = scoped_terms + priority_terms
 
-        # 3. Config dictionary (user entries prioritized ahead of built-in DEFAULT_DICTIONARY entries)
+        # 3. Config dictionary (user entity/proper-noun terms ranked before multi-word prose & defaults)
         try:
             if self.config is not None:
                 dict_entries: List[Any] = []
@@ -230,11 +252,28 @@ class UnifiedTranscriptionEngine:
                     dict_entries = self.config.get("dictionary", []) or []
                 tmp_dict: List[str] = []
                 _extract_to(dict_entries, tmp_dict)
+                dict_proper_terms: List[str] = []
+                dict_short_terms: List[str] = []
                 for t in tmp_dict:
                     if t.lower() in builtin_dict_terms:
                         builtin_terms.append(t)
                     else:
-                        secondary_terms.append(t)
+                        words_t = t.split()
+                        has_entity_shape = any(c.isupper() or c.isdigit() or c in "_-./" for c in t)
+                        if len(words_t) <= 2 and has_entity_shape:
+                            dict_proper_terms.append(t)
+                        elif len(words_t) <= 2:
+                            dict_short_terms.append(t)
+                        else:
+                            secondary_terms.append(t)
+                if dict_proper_terms:
+                    keep_head = len(scoped_terms) + len(auto_learned_terms)
+                    priority_terms = (
+                        priority_terms[:keep_head]
+                        + dict_proper_terms
+                        + priority_terms[keep_head:]
+                    )
+                secondary_terms = dict_short_terms + secondary_terms
         except Exception:
             pass
 
@@ -979,7 +1018,7 @@ class UnifiedTranscriptionEngine:
         if "groq" in model_clean or "turbo" in model_clean or "whisper-large" in model_clean:
             return self._transcribe_groq(
                 wav_bytes, duration, language=language, previous_context=previous_context, decode_mode=decode_mode,
-                app_category=app_category, app_name=app_name,
+                pre_vad_trimmed=pre_vad_trimmed, app_category=app_category, app_name=app_name,
             )
 
         # -------------------------------------------------------------
@@ -1748,6 +1787,7 @@ class UnifiedTranscriptionEngine:
         language: str = "en",
         previous_context: str = "",
         decode_mode: str = "auto",
+        pre_vad_trimmed: bool = False,
         app_category: str = "",
         app_name: str = "",
     ) -> Transcript:
@@ -1792,7 +1832,8 @@ class UnifiedTranscriptionEngine:
             else:
                 logger.warning("GROQ_API_KEY not configured. Falling back gracefully to Offline Whisper AI...")
             t = self._transcribe_faster_whisper(
-                wav_bytes, audio_seconds, language=language, previous_context=previous_context, decode_mode=decode_mode
+                wav_bytes, audio_seconds, language=language, previous_context=previous_context, decode_mode=decode_mode,
+                pre_vad_trimmed=pre_vad_trimmed, app_category=app_category, app_name=app_name,
             )
             if is_known_invalid:
                 t.warnings.append("Invalid API key: Current Groq API key is not recognized; rescued by Offline Whisper AI.")
@@ -1801,6 +1842,19 @@ class UnifiedTranscriptionEngine:
                 t.warnings.append("GROQ_API_KEY unavailable or unauthorized; rescued by Offline Whisper AI.")
             t.metadata["fallback_occurred"] = True
             t.metadata["requested_model"] = "groq-whisper-turbo"
+            return t
+
+        rl_until = self._groq_rate_limited_until.get(groq_key, 0.0)
+        if rl_until > time.time() and self._is_offline_fallback_enabled():
+            logger.info("Groq Whisper API daily rate-limit cooldown active; bypassing directly to Offline Whisper AI.")
+            t = self._transcribe_faster_whisper(
+                wav_bytes, audio_seconds, language=language, previous_context=previous_context, decode_mode=decode_mode,
+                pre_vad_trimmed=pre_vad_trimmed, app_category=app_category, app_name=app_name,
+            )
+            t.warnings.append("Groq API rate-limit cooldown active; rescued by Offline Whisper AI.")
+            t.metadata["fallback_occurred"] = True
+            t.metadata["requested_model"] = "groq-whisper-turbo"
+            t.metadata["rate_limited"] = True
             return t
 
         # 2. Audio Transmission Setup (16kHz WAV multipart payload)
@@ -1871,15 +1925,38 @@ class UnifiedTranscriptionEngine:
                         model="groq-whisper-turbo", success=False,
                         error_message=f"Invalid API key: Current Groq API key is not recognized (HTTP {resp.status_code})."
                     )
-                t = self._transcribe_faster_whisper(wav_bytes, audio_seconds, language=language, previous_context=previous_context, decode_mode=decode_mode)
+                t = self._transcribe_faster_whisper(
+                    wav_bytes, audio_seconds, language=language, previous_context=previous_context, decode_mode=decode_mode,
+                    pre_vad_trimmed=pre_vad_trimmed, app_category=app_category, app_name=app_name,
+                )
                 t.warnings.append(f"Invalid API key: Current Groq API key is not recognized (HTTP {resp.status_code}); rescued by Offline Whisper AI.")
                 t.metadata["fallback_occurred"] = True
                 t.metadata["requested_model"] = "groq-whisper-turbo"
                 t.metadata["auth_error"] = f"Invalid API key: Current Groq API key is not recognized (HTTP {resp.status_code})."
                 return t
 
-            # 4. Handle non-200 responses
+            # 4. Handle non-200 responses (including 429 RPD exhaustion cooldown)
             if resp.status_code != 200:
+                if resp.status_code == 429:
+                    resp_body = str(getattr(resp, "text", "") or "")
+                    if any(tok in resp_body.lower() for tok in ("rate_limit_exceeded", "requests per day", "try again in")) or (
+                        hasattr(resp, "headers") and resp.headers.get("retry-after")
+                    ):
+                        cooldown_sec = 600.0
+                        m_retry = re.search(r'try again in\s+(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?', resp_body, re.I)
+                        if m_retry and any(m_retry.groups()):
+                            hrs = float(m_retry.group(1) or 0.0)
+                            mins = float(m_retry.group(2) or 0.0)
+                            secs = float(m_retry.group(3) or 0.0)
+                            parsed_cd = hrs * 3600.0 + mins * 60.0 + secs
+                            if parsed_cd > 0:
+                                cooldown_sec = min(max(parsed_cd, 60.0), 1800.0)
+                        elif hasattr(resp, "headers") and resp.headers.get("retry-after"):
+                            try:
+                                cooldown_sec = min(max(float(resp.headers.get("retry-after")), 30.0), 1800.0)
+                            except Exception:
+                                pass
+                        self._groq_rate_limited_until[groq_key] = time.time() + cooldown_sec
                 logger.warning(f"Groq API error ({resp.status_code}): {resp.text}. Rescuing with Offline Whisper AI...")
                 if not self._is_offline_fallback_enabled():
                     return Transcript(
@@ -1887,7 +1964,10 @@ class UnifiedTranscriptionEngine:
                         model="groq-whisper-turbo", success=False,
                         error_message=f"Groq API error ({resp.status_code}): {resp.text[:200]}"
                     )
-                t = self._transcribe_faster_whisper(wav_bytes, audio_seconds, language=language, previous_context=previous_context, decode_mode=decode_mode)
+                t = self._transcribe_faster_whisper(
+                    wav_bytes, audio_seconds, language=language, previous_context=previous_context, decode_mode=decode_mode,
+                    pre_vad_trimmed=pre_vad_trimmed, app_category=app_category, app_name=app_name,
+                )
                 t.warnings.append(f"Groq API error ({resp.status_code}); rescued by Offline Whisper AI.")
                 t.metadata["fallback_occurred"] = True
                 t.metadata["requested_model"] = "groq-whisper-turbo"
@@ -1982,7 +2062,10 @@ class UnifiedTranscriptionEngine:
                     text="", segments=[], audio_seconds=audio_seconds, covered_seconds=0.0,
                     model="groq-whisper-turbo", success=False, error_message=f"Groq API request timed out ({to_ex})."
                 )
-            t = self._transcribe_faster_whisper(wav_bytes, audio_seconds, language=language, previous_context=previous_context, decode_mode=decode_mode)
+            t = self._transcribe_faster_whisper(
+                wav_bytes, audio_seconds, language=language, previous_context=previous_context, decode_mode=decode_mode,
+                pre_vad_trimmed=pre_vad_trimmed, app_category=app_category, app_name=app_name,
+            )
             t.warnings.append("Groq API request timed out; rescued by Offline Whisper AI.")
             t.metadata["fallback_occurred"] = True
             t.metadata["requested_model"] = "groq-whisper-turbo"
@@ -1994,7 +2077,10 @@ class UnifiedTranscriptionEngine:
                     text="", segments=[], audio_seconds=audio_seconds, covered_seconds=0.0,
                     model="groq-whisper-turbo", success=False, error_message=f"Groq connection failed ({ex})."
                 )
-            t = self._transcribe_faster_whisper(wav_bytes, audio_seconds, language=language, previous_context=previous_context, decode_mode=decode_mode)
+            t = self._transcribe_faster_whisper(
+                wav_bytes, audio_seconds, language=language, previous_context=previous_context, decode_mode=decode_mode,
+                pre_vad_trimmed=pre_vad_trimmed, app_category=app_category, app_name=app_name,
+            )
             t.warnings.append("Groq connection failed; rescued by Offline Whisper AI.")
             t.metadata["fallback_occurred"] = True
             t.metadata["requested_model"] = "groq-whisper-turbo"

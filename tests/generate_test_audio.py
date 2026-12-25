@@ -115,8 +115,9 @@ def generate_all_test_audio():
         synthesize_speech_wav(text, wav_path)
         with wave.open(str(wav_path), 'rb') as wf:
             actual_dur = wf.getnframes() / float(wf.getframerate())
+        root_dir = AUDIO_DIR.parent.parent
         metadata[key] = {
-            "path": str(wav_path),
+            "path": wav_path.relative_to(root_dir).as_posix(),
             "text": text,
             "duration": actual_dur
         }
@@ -125,11 +126,11 @@ def generate_all_test_audio():
     # Silence & Noise
     silence_path = AUDIO_DIR / "silence_10s.wav"
     generate_silence_wav(silence_path, 10.0)
-    metadata["silence_10s"] = {"path": str(silence_path), "text": "", "duration": 10.0}
+    metadata["silence_10s"] = {"path": silence_path.relative_to(AUDIO_DIR.parent.parent).as_posix(), "text": "", "duration": 10.0}
 
     noise_path = AUDIO_DIR / "noise_10s.wav"
     generate_noise_wav(noise_path, 10.0)
-    metadata["noise_10s"] = {"path": str(noise_path), "text": "", "duration": 10.0}
+    metadata["noise_10s"] = {"path": noise_path.relative_to(AUDIO_DIR.parent.parent).as_posix(), "text": "", "duration": 10.0}
 
     meta_path = AUDIO_DIR / "metadata.json"
     with open(meta_path, "w", encoding="utf-8") as f:

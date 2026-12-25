@@ -192,6 +192,10 @@ class UniversalDuplicateEliminator:
     while strictly preserving meaningful repetition and emphasis.
     """
     _OR_REPEAT_PAT = re.compile(r'\b(.{10,120}?)\s+or\s+\1\b', flags=re.IGNORECASE)
+    _CONN_REPEAT_PAT = re.compile(
+        r'\b(\w+(?:\s+\w+){1,6})(?:\s*,\s*|\s+)(?:and|or)\s+\1\b',
+        flags=re.IGNORECASE,
+    )
     _SENT_SPLIT_PAT = re.compile(r'(?<=[.!?])\s+')
     _NON_WORD_SPACE_PAT = re.compile(r'[^\w\s]')
 
@@ -202,11 +206,13 @@ class UniversalDuplicateEliminator:
 
         result = text.strip()
 
-        # 1. Repeated question with 'or' bridge:
-        # "Can you tell me why these three skills are inactive or why these three skills are inactive?"
-        # -> "Can you tell me why these three skills are inactive?"
-        if " or " in result.lower():
+        # 1. Repeated question/clause restart with 'and'/'or' bridge:
+        # "I was just and I was just thinking" -> "I was just thinking"
+        # "Can you tell me why... or why...?" -> "Can you tell me why...?"
+        low_r = result.lower()
+        if " or " in low_r or " and " in low_r:
             result = UniversalDuplicateEliminator._OR_REPEAT_PAT.sub(r'\1', result)
+            result = UniversalDuplicateEliminator._CONN_REPEAT_PAT.sub(r'\1', result)
 
         # 2. Sentence-level deduplication
         sentences = [s.strip() for s in UniversalDuplicateEliminator._SENT_SPLIT_PAT.split(result) if s.strip()]
@@ -611,13 +617,21 @@ class VoiceTriggerExpander:
 
     @staticmethod
     def restore_snippets(text: str, shielded_pairs: List[Tuple[str, str]]) -> str:
-        """Restores original Quick Text snippet bodies from sentinel placeholders."""
+        """Restores original Quick Text snippet bodies from sentinel placeholders without gluing stray dots onto URLs or punctuated blocks."""
         if not text or not shielded_pairs:
             return text
         restored = text
         for placeholder, body in shielded_pairs:
+            body_s = body.strip()
+            strip_glued_dot = bool(
+                "\n" in body_s
+                or body_s.endswith((".", "!", "?", ":", ";", "/"))
+                or re.match(r'^(?:https?://|www\.)', body_s, re.I)
+                or ("@" in body_s and " " not in body_s)
+            )
+            dot_pat = r'\.?' if strip_glued_dot else ''
             restored = re.sub(
-                r'(?:(?:\bplease\s+)?\b(?:insert|paste|type)\s+)?' + re.escape(placeholder),
+                r'(?:(?:\bplease\s+)?\b(?:insert|paste|type)\s+)?' + re.escape(placeholder) + dot_pat,
                 lambda _m, b=body: b,
                 restored,
                 flags=re.IGNORECASE,
@@ -725,28 +739,52 @@ class VoiceTriggerExpander:
 
                 mid_sentence_connectors = {
                     "to", "at", "for", "with", "in", "on", "from", "of", "by", "as", "into",
-                    "via", "add", "then", "and", "or", "the", "a", "an", "my", "your", "this", "that"
+                    "via", "about", "using", "add", "then", "and", "or", "the", "a", "an",
+                    "my", "your", "this", "that"
                 }
-                last_prefix_word = prefix.split()[-1].rstrip(".,!?:;").lower() if prefix.split() else ""
+                prefix_tokens_clean = [w.rstrip(".,!?:;").lower() for w in prefix.split() if w.rstrip(".,!?:;")]
+                while prefix_tokens_clean and prefix_tokens_clean[-1] in {"uh", "um", "er", "ah", "eh"}:
+                    prefix_tokens_clean.pop()
+                last_prefix_word = prefix_tokens_clean[-1] if prefix_tokens_clean else ""
                 if prefix and not prefix.endswith((".", "!", "?", ":", ";", ",")) and last_prefix_word not in mid_sentence_connectors:
                     prefix = prefix + "."
 
-                if suffix and suffix[0].islower() and prefix.endswith((".", "!", "?")):
+                inserted = content
+                is_structured_or_url = bool(
+                    "\n" in inserted
+                    or re.match(r'^(?:https?://|www\.)', inserted.strip(), re.I)
+                    or inserted.strip().endswith(("/", "@", "=", "-"))
+                    or ("@" in inserted.strip() and " " not in inserted.strip())
+                )
+                first_suffix_word = suffix.split()[0].rstrip(".,!?:;").lower() if suffix.split() else ""
+                continuation_suffix_words = {
+                    "and", "or", "with", "for", "to", "in", "on", "at", "from", "before", "after",
+                    "while", "when", "then", "itself", "himself", "herself", "themselves", "is",
+                    "are", "was", "were", "will", "would", "can", "could", "should", "has", "have",
+                    "directly", "here", "there", "now", "today", "too", "also", "please"
+                }
+                # Only capitalize suffix when prefix ended a sentence AND inserted isn't mid-sentence URL/path
+                if (
+                    suffix
+                    and suffix[0].islower()
+                    and prefix.endswith((".", "!", "?"))
+                    and last_prefix_word not in mid_sentence_connectors
+                    and first_suffix_word not in continuation_suffix_words
+                ):
                     suffix = suffix[0].upper() + suffix[1:]
 
-                inserted = content
-                first_suffix_word = suffix.split()[0].rstrip(".,!?:;").lower() if suffix.split() else ""
                 mid_sentence_suffix = (
                     bool(prefix)
-                    and not prefix.endswith((".", "!", "?", ":", ";"))
+                    and (not prefix.endswith((".", "!", "?", ":", ";")) or last_prefix_word in mid_sentence_connectors)
                     and bool(suffix)
                     and suffix[0].islower()
                 )
                 if (
                     suffix
+                    and not is_structured_or_url
                     and not mid_sentence_suffix
                     and not inserted.endswith((".", "!", "?", ":", ";"))
-                    and first_suffix_word not in {"and", "or", "with", "for", "to", "in", "on", "at", "from", "before", "after", "while", "when", "then"}
+                    and first_suffix_word not in continuation_suffix_words
                 ):
                     inserted = inserted + "."
 
@@ -932,10 +970,16 @@ _AUX_QUESTION_RE = re.compile(
     re.IGNORECASE,
 )
 _WH_DIRECT_Q_RE = re.compile(
-    r'^(?:what|where|why|how|when|who|which|whose)\s+'
+    r'^(?:(?:what|where|why|how|when|who|whose)\s+'
     r'(?:is|are|was|were|am|do|does|did|can|could|will|would|shall|should|may|might|have|has|had|'
     r'isn\'?t|aren\'?t|wasn\'?t|weren\'?t|don\'?t|doesn\'?t|didn\'?t|haven\'?t|hasn\'?t|won\'?t|wouldn\'?t|can\'?t|couldn\'?t|shouldn\'?t|'
-    r'time|about|else|if)\b',
+    r'time|about|else|if)|'
+    r'which\s+(?:(?:do|does|did|can|could|will|would|shall|should|have|has)\s+(?:you|we|they|i|he|she|it|this|that|one)|'
+    r'(?:is|are|was|were)\s+(?:better|best|worse|worst|easier|faster|cheaper|harder|yours|mine|ours|theirs|it|this|that|right|correct)))\b',
+    re.IGNORECASE,
+)
+_CONNECTIVE_REL_WHICH_RE = re.compile(
+    r'^(?:so|and|but|plus)[,:\s]+which\s+(?:is|are|was|were|can|could|will|would|should|may|might|has|have|makes|means)\b(?!.*\b(?:you|we)\s+(?:prefer|want|need|think)\b)',
     re.IGNORECASE,
 )
 _WH_NP_Q_RE = re.compile(
@@ -971,13 +1015,15 @@ _COORD_CLAUSE_COMMA_RE = re.compile(
 
 def is_interrogative_sentence(sentence: str) -> bool:
     """
-    Distinguishes true questions from declarative WH-clauses (e.g. 'What I need is...')
-    and handles leading conversational greetings ('Hey Alex, can you...').
+    Distinguishes true questions from declarative WH-clauses (e.g. 'What I need is...',
+    'So, which can be easy...') while catching greeting-prefixed and comma-appended questions.
     """
     if not sentence:
         return False
     s = sentence.strip().rstrip('.!?')
     if not s:
+        return False
+    if _CONNECTIVE_REL_WHICH_RE.match(s):
         return False
     # Strip up to two leading greeting/interjection prefixes
     for _ in range(2):
@@ -987,12 +1033,22 @@ def is_interrogative_sentence(sentence: str) -> bool:
         s = stripped
     if _WH_DECLARATIVE_RE.match(s):
         return False
-    return bool(
+    if (
         _AUX_QUESTION_RE.match(s)
         or _WH_DIRECT_Q_RE.match(s)
         or _WH_NP_Q_RE.match(s)
         or _HOW_DEG_Q_RE.match(s)
-    )
+    ):
+        return True
+    # Catch natural run-on spoken questions ending with an auxiliary/WH clause after a comma:
+    # e.g. "Hey, hello, ..., with respect to some procedures, can you just make sure it works correctly"
+    if "," in s:
+        tail_clause = s.rsplit(",", 1)[-1].strip()
+        tail_clause = re.sub(r'^(?:and|or|so)\s+', '', tail_clause, flags=re.IGNORECASE).strip()
+        if tail_clause and not _WH_DECLARATIVE_RE.match(tail_clause):
+            if _AUX_QUESTION_RE.match(tail_clause) or _WH_DIRECT_Q_RE.match(tail_clause) or _WH_NP_Q_RE.match(tail_clause):
+                return True
+    return False
 
 
 def apply_clause_boundary_punctuation(text: str) -> str:
@@ -1029,6 +1085,8 @@ def apply_clause_boundary_punctuation(text: str) -> str:
                         seg_s = _COORD_CLAUSE_COMMA_RE.sub(r'\1, \2 ', seg_s)
                 if sep.startswith(".") and not sep.startswith("..") and is_interrogative_sentence(seg_s):
                     sep = "?" + sep[1:]
+                elif not sep and seg_s.endswith(".") and not seg_s.endswith("..") and is_interrogative_sentence(seg_s):
+                    seg_s = seg_s[:-1].rstrip() + "?"
             rebuilt.append((seg_s if seg_s else seg) + sep)
         out_lines.append("".join(rebuilt))
     return "\n".join(out_lines)
@@ -1289,7 +1347,17 @@ class UniversalPipeline:
                     text = v_eng.normalize(text)
             elif hasattr(v_eng, "apply_replacements"):
                 text = v_eng.apply_replacements(text)
-            text = phonetic_repair_uncertain_terms(text, vocab_engine=v_eng, app_scope=active_scope)
+            dict_extra_terms = [
+                str(d.get("replacement", "") or "").strip()
+                for d in (dictionary or [])
+                if isinstance(d, dict) and not d.get("auto_learned") and d.get("replacement")
+            ]
+            text = phonetic_repair_uncertain_terms(
+                text,
+                vocab_engine=v_eng,
+                app_scope=active_scope,
+                extra_terms=dict_extra_terms,
+            )
         except Exception as ve_err:
             logger.debug(f"VocabEngine pipeline integration note: {ve_err}")
 
@@ -1342,9 +1410,16 @@ class UniversalPipeline:
                 w_style in ("very_casual", "casual")
                 or (is_messaging and w_style not in ("formal", "excited"))
             )
-            if is_dev or _ends_with_snip:
-                # Never append or strip terminal punctuation on developer commands or trailing Quick Text snippets
+            if _ends_with_snip:
+                # Never append or strip terminal punctuation on trailing Quick Text snippets
                 pass
+            elif is_dev:
+                # In IDE/terminal dev apps, keep commands unpunctuated unless the speaker asked a natural question
+                if ends_with_question and is_en_lang and not re.search(r'[)\]}\/;=]$', t_strip):
+                    if t_strip.endswith(".") and not t_strip.endswith(".."):
+                        text = t_strip[:-1].rstrip() + "?"
+                    elif not t_strip.endswith(("!", "?", ":", ";", ",", "।", "。", "？")):
+                        text = t_strip + "?"
             elif w_style == "excited" and t_strip:
                 if t_strip.endswith("!"):
                     text = t_strip
@@ -1365,6 +1440,8 @@ class UniversalPipeline:
                         text = t_strip[:-1].rstrip() + "?"
                     elif w_style == "very_casual" or (w_style == "casual" and sentence_count <= 10) or sentence_count <= 1 or is_messaging:
                         text = t_strip[:-1].rstrip()
+            elif is_en_lang and t_strip and ends_with_question and t_strip.endswith(".") and not t_strip.endswith("..") and not re.search(r'(?:https?://\S+|\.[a-z]{1,4})$', t_strip, re.I):
+                text = t_strip[:-1].rstrip() + "?"
             elif is_en_lang and t_strip and not t_strip.startswith("•") and "\n" not in t_strip and not t_strip.endswith((".", "!", "?", ":", ";", ",")) and "@" not in t_strip and not t_strip.startswith("http"):
                 if ends_with_question:
                     text = t_strip + "?"
@@ -1464,16 +1541,32 @@ def get_phonetic_suggestions(
     return suggestions
 
 
+_COMMON_CAPITALIZED_EN_STOPWORDS: Set[str] = {
+    "about", "above", "actually", "after", "again", "against", "almost", "already", "also",
+    "although", "always", "another", "anything", "application", "april", "august", "because",
+    "before", "below", "between", "could", "december", "during", "english", "every", "february",
+    "first", "friday", "google", "hello", "however", "january", "july", "june", "march",
+    "maybe", "monday", "morning", "never", "november", "october", "other", "please",
+    "procedure", "procedures", "python", "question", "really", "respect", "right", "saturday",
+    "september", "should", "since", "something", "sorry", "sunday", "thank", "thanks",
+    "their", "there", "these", "thing", "think", "those", "though", "three", "thursday",
+    "today", "tomorrow", "tuesday", "under", "until", "wednesday", "where", "whether",
+    "which", "while", "windows", "without", "would", "yesterday",
+}
+
+
 def phonetic_repair_uncertain_terms(
     text: str,
     vocab_engine: Any = None,
     app_scope: str = "global",
     target_terms: Optional[List[str]] = None,
+    extra_terms: Optional[List[str]] = None,
 ) -> str:
     """
     Deterministic phonetic_key repair pass:
     Replaces unambiguous single-token ASR homophones/misspellings with their unique
-    in-scope VocabEngine canonical_term when phonetic skeletons match identically.
+    in-scope VocabEngine/dictionary canonical_term when phonetic skeletons or
+    proper-noun phonetic variants match unambiguously.
     """
     if not text or not text.strip():
         return text
@@ -1482,29 +1575,51 @@ def phonetic_repair_uncertain_terms(
         v_eng = vocab_engine or VocabEngine.get_instance()
         entries = getattr(v_eng, "entries", []) or []
     except Exception:
-        return text
+        entries = []
+        phonetic_key = None
 
-    if not entries:
+    if (not entries and not extra_terms) or phonetic_key is None:
         return text
 
     scope_low = (app_scope or "global").strip().lower()
     canonical_lows: Set[str] = set()
     pk_to_terms: Dict[str, List[str]] = {}
-    for entry in entries:
-        if not getattr(entry, "enabled", True):
-            continue
-        ct = (getattr(entry, "canonical_term", "") or "").strip()
-        if len(ct) < 4 or " " in ct:
-            continue
-        e_scope = str(getattr(entry, "app_scope", "global") or "global").strip().lower()
-        if e_scope not in ("global", "", scope_low):
-            continue
+    proper_terms: List[str] = []
+    seen_proper: Set[str] = set()
+
+    def _index_candidate(cand_term: str, multi_word_split: bool = False) -> None:
+        ct = (cand_term or "").strip()
+        if len(ct) < 4:
+            return
+        if " " in ct:
+            if multi_word_split and len(ct.split()) <= 3:
+                for sub_tok in ct.split():
+                    if len(sub_tok) >= 5 and sub_tok[0].isupper() and sub_tok.lower() not in _PHONETIC_SAFE_STOPWORDS and sub_tok.lower() not in _COMMON_CAPITALIZED_EN_STOPWORDS:
+                        _index_candidate(sub_tok, multi_word_split=False)
+            return
         canonical_lows.add(ct.lower())
         pk = phonetic_key(ct)
         if pk and len(pk) >= 3:
             pk_to_terms.setdefault(pk, [])
             if ct not in pk_to_terms[pk]:
                 pk_to_terms[pk].append(ct)
+        if ct[0].isupper() and len(ct) >= 5 and ct.lower() not in _PHONETIC_SAFE_STOPWORDS and ct.lower() not in _COMMON_CAPITALIZED_EN_STOPWORDS:
+            if ct.lower() not in seen_proper:
+                seen_proper.add(ct.lower())
+                proper_terms.append(ct)
+
+    for entry in entries:
+        if not getattr(entry, "enabled", True):
+            continue
+        ct = (getattr(entry, "canonical_term", "") or "").strip()
+        e_scope = str(getattr(entry, "app_scope", "global") or "global").strip().lower()
+        if e_scope not in ("global", "", scope_low):
+            continue
+        is_personal = str(getattr(entry, "category", "") or "").strip().lower() == "personal"
+        _index_candidate(ct, multi_word_split=is_personal)
+
+    for ex in (extra_terms or []):
+        _index_candidate(ex, multi_word_split=True)
 
     # Keep only unique phonetic keys (1-to-1 unambiguous repair)
     unique_pk: Dict[str, str] = {
@@ -1512,7 +1627,7 @@ def phonetic_repair_uncertain_terms(
         for pk, terms in pk_to_terms.items()
         if len(terms) == 1
     }
-    if not unique_pk:
+    if not unique_pk and not proper_terms:
         return text
 
     target_set = {
@@ -1526,22 +1641,43 @@ def phonetic_repair_uncertain_terms(
     def _replace_tok(match: re.Match) -> str:
         tok = match.group(0)
         low = tok.lower()
-        if low in canonical_lows or low in _PHONETIC_SAFE_STOPWORDS:
+        if low in canonical_lows or low in _PHONETIC_SAFE_STOPWORDS or low in _COMMON_CAPITALIZED_EN_STOPWORDS:
             return tok
         if target_set and low not in target_set:
             return tok
         pk = phonetic_key(tok)
         cand = unique_pk.get(pk)
-        if not cand:
-            return tok
-        cand_low = cand.lower()
-        # Require same initial letter (or c/k, f/ph equivalents), close length, and high lexical similarity
-        same_initial = (low[0] == cand_low[0]) or ({low[0], cand_low[0]} in ({"c", "k"}, {"f", "p"}))
-        if not same_initial or abs(len(cand_low) - len(low)) > 2:
-            return tok
-        min_ratio = 0.62 if target_set else 0.70
-        if difflib.SequenceMatcher(None, low, cand_low).ratio() >= min_ratio:
-            return cand
+        if cand:
+            cand_low = cand.lower()
+            same_initial = (low[0] == cand_low[0]) or ({low[0], cand_low[0]} in ({"c", "k"}, {"f", "p"}))
+            if same_initial and abs(len(cand_low) - len(low)) <= 2:
+                min_ratio = 0.62 if target_set else 0.70
+                if difflib.SequenceMatcher(None, low, cand_low).ratio() >= min_ratio:
+                    return cand
+
+        # Capitalized proper-noun (or explicit name-introducer) rescue for ASR initial-cluster substitution
+        pre_ctx = text[:match.start()]
+        is_name_slot = bool(re.search(r'(?:\b(?:i[\'’]?m|i\s+am|name\s+is|this\s+is)\s+)$', pre_ctx, re.IGNORECASE))
+        if (tok[0].isupper() or is_name_slot) and len(tok) >= 5 and proper_terms:
+            tok_norm = low.replace("v", "w").replace("sh", "s")
+            best_c = None
+            best_score = 0.0
+            tie_count = 0
+            for pt in proper_terms:
+                pt_low = pt.lower()
+                if abs(len(pt_low) - len(low)) > 2:
+                    continue
+                pt_norm = pt_low.replace("v", "w").replace("sh", "s")
+                sc = difflib.SequenceMatcher(None, tok_norm, pt_norm).ratio()
+                if sc >= 0.74:
+                    if sc > best_score + 0.01:
+                        best_score = sc
+                        best_c = pt
+                        tie_count = 1
+                    elif abs(sc - best_score) <= 0.01:
+                        tie_count += 1
+            if best_c and tie_count == 1:
+                return best_c
         return tok
 
     return re.sub(r'\b[A-Za-z][A-Za-z0-9]{3,}\b', _replace_tok, text)

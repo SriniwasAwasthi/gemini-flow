@@ -365,13 +365,14 @@ def build_dataset():
 
         format_item = FORMATS[idx - 1]
 
+        root_dir = BASE_DIR.parent.parent
         manifest_item = {
             "sample_id": idx,
             "sample_str_id": sample_id,
             "audio_file": wav_filename,
-            "audio_path": str(wav_path),
+            "audio_path": wav_path.relative_to(root_dir).as_posix(),
             "ground_truth_file": gt_filename,
-            "ground_truth_path": str(gt_path),
+            "ground_truth_path": gt_path.relative_to(root_dir).as_posix(),
             "duration_sec": actual_duration,
             "duration_class": dur_class,
             "speech_type": speech_type,

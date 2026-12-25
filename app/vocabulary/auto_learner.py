@@ -74,6 +74,38 @@ _PROSE_APP_HINTS = (
     "telegram", "notion", "docs", "google docs", "word", "notepad", "obsidian", "linkedin",
 )
 
+# Common English function words, determiners, pronouns, auxiliaries, and greetings
+# that must NEVER be auto-learned as global replacement rules (e.g. 'this' -> 'these').
+_UNLEARNABLE_STOPWORDS: Set[str] = {
+    "a", "an", "the", "this", "that", "these", "those",
+    "my", "your", "his", "her", "its", "our", "their",
+    "some", "any", "no", "every", "each", "either", "neither",
+    "many", "much", "more", "most", "few", "little", "less", "least",
+    "all", "both", "half", "several", "such", "other", "another",
+    "i", "me", "mine", "you", "yours", "he", "him", "she", "hers", "it",
+    "we", "us", "ours", "they", "them", "theirs",
+    "myself", "yourself", "himself", "herself", "itself", "ourselves", "themselves",
+    "who", "whom", "whose", "which", "what", "whoever", "whichever", "whatever",
+    "someone", "somebody", "something", "anyone", "anybody", "anything",
+    "everyone", "everybody", "everything", "nothing", "nobody", "none",
+    "be", "am", "is", "are", "was", "were", "been", "being",
+    "have", "has", "had", "having", "do", "does", "did", "doing", "done",
+    "can", "could", "will", "would", "shall", "should", "may", "might", "must",
+    "not", "don't", "doesn't", "didn't", "won't", "wouldn't", "can't", "couldn't",
+    "isn't", "aren't", "wasn't", "weren't",
+    "in", "on", "at", "to", "for", "of", "with", "by", "from",
+    "up", "down", "out", "off", "over", "under", "above", "below",
+    "into", "onto", "upon", "about", "after", "before", "during", "through",
+    "between", "among", "against", "without", "within", "around", "near",
+    "since", "until", "till", "while", "when", "where", "why", "how",
+    "if", "unless", "although", "though", "because", "as", "than",
+    "and", "or", "but", "nor", "so", "yet",
+    "just", "only", "very", "too", "also", "even", "still", "already",
+    "now", "then", "here", "there", "always", "never", "often", "sometimes",
+    "well", "yes", "yeah", "yep", "nope", "ok", "okay",
+    "hey", "hi", "hello", "bye", "thanks", "please", "sorry",
+}
+
 
 def _get_foreground_hwnd() -> Optional[int]:
     try:
@@ -183,7 +215,50 @@ class AutoLearner:
         return "global"
 
     @staticmethod
-    def score_correction(spoken: str, replacement: str) -> Tuple[float, int]:
+    def is_valid_learning_candidate(spoken: str, replacement: str) -> bool:
+        """
+        Guards AutoLearner against poisoning the dictionary/vocabulary with:
+        - Single-word common English function words / stopwords (e.g. 'this' -> 'these', 'the' -> 'text')
+        - Truncated lowercase partial-edit keystroke fragments (e.g. 'does' -> 'ose', 'office' -> 'off')
+        - Multi-word phrases composed solely of stopwords
+        """
+        sp = (spoken or "").strip(_PUNCT_STRIP + " \t\r\n")
+        rep = (replacement or "").strip(_PUNCT_STRIP + " \t\r\n")
+        if not sp or not rep or sp == rep:
+            return False
+        if not any(c.isalnum() for c in rep) or len(rep) < 2:
+            return False
+
+        sp_low = sp.lower()
+        rep_low = rep.lower()
+        is_multi = (" " in sp or " " in rep)
+
+        if not is_multi:
+            if len(sp) < 2:
+                return False
+            if sp_low in _UNLEARNABLE_STOPWORDS or rep_low in _UNLEARNABLE_STOPWORDS:
+                return False
+            # Reject lowercase partial-deletion keystroke fragments (e.g. 'does'->'ose', 'office'->'off')
+            if (
+                rep.islower()
+                and not any(c in rep for c in ("_", "-", ".", "/"))
+                and len(rep) <= 4
+                and len(sp) >= len(rep) + 2
+                and (sp_low.startswith(rep_low) or sp_low.endswith(rep_low) or len(rep) <= 3)
+            ):
+                return False
+            return True
+
+        sp_words = [w.strip(_PUNCT_STRIP).lower() for w in sp.split() if w.strip(_PUNCT_STRIP)]
+        rep_words = [w.strip(_PUNCT_STRIP).lower() for w in rep.split() if w.strip(_PUNCT_STRIP)]
+        if not sp_words or not rep_words:
+            return False
+        if all(w in _UNLEARNABLE_STOPWORDS for w in sp_words) and all(w in _UNLEARNABLE_STOPWORDS for w in rep_words):
+            return False
+        return True
+
+    @classmethod
+    def score_correction(cls_or_self, spoken: str, replacement: str) -> Tuple[float, int]:
         """
         Scores a correction pair and determines required confirmations:
         - Exact case fix or high-similarity/phonetic single-word spelling fix (score >= 0.72) -> 1 confirmation (instant)
@@ -192,7 +267,7 @@ class AutoLearner:
         """
         sp = (spoken or "").strip()
         rep = (replacement or "").strip()
-        if not sp or not rep:
+        if not sp or not rep or not AutoLearner.is_valid_learning_candidate(sp, rep):
             return 0.0, 99
 
         is_multi_word = (" " in sp or " " in rep)
@@ -448,6 +523,9 @@ class AutoLearner:
         - Low-similarity or multi-word phrase/grammar edits require >= 2 confirmations.
         Returns (promoted_to_dictionary, current_count).
         """
+        if not cls.is_valid_learning_candidate(spoken, replacement):
+            return False, 0
+
         _, req_confs = cls.score_correction(spoken, replacement)
         if req_confs <= 1:
             return True, 1
@@ -763,6 +841,11 @@ class AutoLearner:
                     # Security & Privacy Reject Filter
                     if cls.is_sensitive_correction(target_word, new_word):
                         logger.info("[AUTO-LEARNER] Skipped sensitive/credential-like correction.")
+                        return
+
+                    # Linguistic Stopword / Keystroke-Fragment Guard
+                    if not cls.is_valid_learning_candidate(target_word, new_word):
+                        logger.info(f"[AUTO-LEARNER] Skipped stopword/fragment candidate: '{target_word}' -> '{new_word}'")
                         return
 
                     app_scope = cls.resolve_app_scope(

@@ -221,7 +221,9 @@ class TestRunner:
             if clip_id not in metadata:
                 continue
             item = metadata[clip_id]
-            wav_path = item["path"]
+            wav_path = Path(item["path"])
+            if not wav_path.is_absolute():
+                wav_path = PROJECT_ROOT / wav_path
             ground_truth = item["text"]
 
             with open(wav_path, "rb") as f:

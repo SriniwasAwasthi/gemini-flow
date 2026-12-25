@@ -1737,6 +1737,7 @@ class FlowLayout(QLayout):
             item = self._items.pop()
             w = item.widget()
             if w is not None:
+                w.hide()
                 w.setParent(None)
                 w.deleteLater()
 
@@ -4022,6 +4023,8 @@ class SettingsDialog(QDialog):
                     item = keycap_lay.takeAt(0)
                     w = item.widget()
                     if w is not None:
+                        w.hide()
+                        w.setParent(None)
                         w.deleteLater()
                 parts = [p.strip() for p in (disp_str or "").split("+") if p.strip()]
                 if not parts:
@@ -4501,6 +4504,7 @@ class SettingsDialog(QDialog):
                 # Column 3: ToggleSwitch + subtle inline Edit/Delete actions (spaced cleanly without overlap/clipping)
                 act_host = QWidget(self.vocab_table)
                 act_host.setObjectName("vocabActHost")
+                act_host.setMinimumWidth(160)
                 act_host.setStyleSheet("QWidget#vocabActHost { background: transparent; border: none; }")
                 act_lay = QHBoxLayout(act_host)
                 act_lay.setContentsMargins(10, 4, 20, 4)
@@ -5258,7 +5262,7 @@ class SettingsDialog(QDialog):
         lang_card_layout.setContentsMargins(16, 14, 16, 14)
 
         lang_hdr_top = QHBoxLayout()
-        lang_header = QLabel("Spoken Language Selection (200+ Languages)", lang_card)
+        lang_header = QLabel("Spoken Language Selection (101+ Languages)", lang_card)
         lang_header.setObjectName("blueSectionHeader")
         lang_hdr_top.addWidget(lang_header)
         lang_hdr_top.addStretch()
@@ -5301,7 +5305,7 @@ class SettingsDialog(QDialog):
         self.lang_search = QLineEdit()
         self.lang_search.setMinimumHeight(36)
         self.lang_search.addAction(svg_icon("search", "#64748B", 14), QLineEdit.ActionPosition.LeadingPosition)
-        self.lang_search.setPlaceholderText("Search 200+ languages by name, native script, country, or code (e.g. Marathi, हिन्दी, mr, es, fr)...")
+        self.lang_search.setPlaceholderText("Search 101+ languages by name, native script, country, or code (e.g. Marathi, हिन्दी, mr, es, fr)...")
         self.lang_search.textChanged.connect(self._filter_languages_table)
         search_box.addWidget(self.lang_search)
         lang_card_layout.addLayout(search_box)
@@ -5471,7 +5475,7 @@ class SettingsDialog(QDialog):
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
-        self.history_tree.setColumnWidth(1, 100)
+        self.history_tree.setColumnWidth(1, 116)
         self.history_tree.setColumnWidth(2, 148)
         self.history_tree.setColumnWidth(3, 96)
         header.sectionHandleDoubleClicked.connect(self.history_tree.resizeColumnToContents)
@@ -5742,7 +5746,7 @@ class SettingsDialog(QDialog):
 
         ac_desc = QLabel(
             "Dynamically routes everyday speech to ultra-low-cost gemini-3.5-flash-lite (<1.5s latency, ~85% cheaper) "
-            "while automatically reserving heavier models (gemini-3.7-flash and gemini-2.5-pro) for long transformations and code.",
+            "while automatically reserving heavier models (gemini-2.5-flash and gemini-2.5-pro) for long transformations and code.",
             auto_cost_card
         )
         ac_desc.setWordWrap(True)
@@ -5826,7 +5830,7 @@ class SettingsDialog(QDialog):
         except Exception as e:
             logger.error(f"Error refreshing cost statistics: {e}", exc_info=True)
 
-    # --- Multilingual Recognition & Language Selection (200+ Languages) ---
+    # --- Multilingual Recognition & Language Selection (101+ Languages) ---
     def _populate_languages_table(self):
         if not hasattr(self, 'lang_table') or not self.lang_table:
             return
@@ -5987,7 +5991,7 @@ class SettingsDialog(QDialog):
         query = self.lang_search.text().strip() if hasattr(self, 'lang_search') else ""
         active_region = getattr(self, '_active_lang_region', REGION_ALL)
 
-        # 1. Compute Fuzzy & Typo Matches across 200+ languages
+        # 1. Compute Fuzzy & Typo Matches across 101+ languages
         matched_items, suggestions = fuzzy_search_languages(query, active_region)
         matched_names_set = {item.name.lower() for item in matched_items}
         matched_natives_set = {item.native_name.lower() for item in matched_items}
@@ -5997,7 +6001,10 @@ class SettingsDialog(QDialog):
             while self.lang_suggestion_layout.count():
                 child = self.lang_suggestion_layout.takeAt(0)
                 if child.widget():
-                    child.widget().deleteLater()
+                    w = child.widget()
+                    w.hide()
+                    w.setParent(None)
+                    w.deleteLater()
 
             if query and suggestions:
                 is_light = (self.theme_mode == "light")
@@ -6807,6 +6814,7 @@ class SettingsDialog(QDialog):
             # Column 3: Inline Edit & Remove Buttons (spaced cleanly with scrollbar clearance)
             act_host = QWidget(self.dict_table)
             act_host.setObjectName("dictActHost")
+            act_host.setMinimumWidth(168)
             act_host.setStyleSheet("QWidget#dictActHost { background: transparent; border: none; }")
             act_lay = QHBoxLayout(act_host)
             act_lay.setContentsMargins(6, 4, 12, 4)
@@ -6983,6 +6991,8 @@ class SettingsDialog(QDialog):
             if item is not None:
                 w = item.widget()
                 if w is not None:
+                    w.hide()
+                    w.setParent(None)
                     w.deleteLater()
 
     def _refresh_snippets(self, select_content: Optional[str] = None):

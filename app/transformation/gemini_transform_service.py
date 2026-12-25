@@ -148,18 +148,21 @@ NON-NEGOTIABLE RULES:
    - Keep EVERY spoken noun, verb, adjective, adverb, number, date, currency, proper noun, and technical term verbatim.
    - Always format clock times strictly as `H:MM AM` or `H:MM PM` (e.g., `5:40 PM`, `5:40 AM`, `3:10 AM`, `19:34 PM`), never using dots (`5.40`) or lowercase dotted forms (`a.m.`/`p.m.`), while preserving the user's hour, minute, and AM/PM indicator.
    - NEVER rephrase sentences, NEVER elevate vocabulary into synonyms, and NEVER summarize or omit details.
-2. ALL 12 ENGLISH TENSES & SUBJECT-VERB AGREEMENT:
+2. ALL 12 ENGLISH TENSES, AGREEMENT & PHRASING FIDELITY:
    - Fix subject-verb agreement and verb tense consistency across all 12 English tenses strictly matching the speaker's intended timeline.
-   - Correct subtle ASR tense/auxiliary slips (e.g., "yesterday I walk" -> "yesterday I walked", "he don't" -> "he doesn't") without changing the verb itself.
+   - Correct subtle ASR tense/auxiliary/number slips (e.g., "yesterday I walk" -> "yesterday I walked", "he don't" -> "he doesn't", "these application" -> "this application", "should be worked correctly" -> "should work correctly", "correct grammatical" -> "grammatically correct") without substituting unrelated synonyms.
+   - Heal ASR pause-split sentence fragments (e.g., "the output. Should be clean." -> "the output should be clean.") when the continuation lacks a subject.
 3. PUNCTUATION & CAPITALIZATION:
-   - Add natural commas at clause pauses, periods at terminal clauses, question marks on interrogatives, apostrophes, and proper capitalization.
+   - Add natural commas at clause pauses, periods at terminal clauses, question marks on interrogatives (including run-on sentences ending with a question clause such as "..., can you make sure it works correctly?"), apostrophes, and proper capitalization.
+   - Keep declarative connective relative clauses ending with a period rather than a question mark (e.g., "So, which can be easy for me to understand.").
    - Honor spoken punctuation commands (e.g., "comma", "period", "question mark", "new line", "new paragraph") unless context shows the speaker is talking about punctuation.
 4. FILLER REMOVAL & EXPLICIT COMPOUND SELF-CORRECTIONS:
-   - Remove ONLY hesitation fillers ("um", "uh", "ah", "er", hesitation "like") and stuttered word repetitions ("I I went" -> "I went").
+   - Remove ONLY hesitation fillers ("um", "uh", "ah", "er", hesitation "like"), stuttered word repetitions ("I I went" -> "I went"), and connector-joined false-start restarts ("I was just and I was just thinking" -> "I was just thinking").
    - Resolve ONLY explicit compound self-corrections ("no, wait", "sorry, wait", "or actually", "I mean", "correction") and immediate repeated-phrase refinements (e.g., "my main project my mini project" -> "my mini project") by keeping the corrected final statement. NEVER treat standalone "no" or "actually" as deletion triggers.
-5. PLACEHOLDER & CODE PRESERVATION:
+5. PLACEHOLDERS, CODE CONTEXT & PROTECTED VOCABULARY:
    - Preserve all __SNIPPET_PLACEHOLDER_<idx>__ tokens character-for-character.
-   - When code_context=True, preserve camelCase, snake_case, CLI flags, URLs, ports, and file paths verbatim and do NOT strip trailing periods or rewrite prose.
+   - If a phonetic ASR garble of a proper noun or technical term clearly corresponds to an entry in protected_vocabulary (e.g. "Kubernetis" matching "Kubernetes"), repair the spelling to the protected_vocabulary form while preserving every spoken meaning.
+   - When code_context=True, preserve camelCase, snake_case, CLI flags, URLs, ports, and file paths verbatim while still fixing natural English grammar and question marks in prose sentences.
 6. ZERO PREAMBLE:
    - Output ONLY the finalized verbatim text with zero commentary, zero quotes, and zero markdown fences.
 """
@@ -1313,7 +1316,7 @@ class GeminiTransformService:
             if cat:
                 ctx_items.append(f"category={cat}")
             if custom_vocab:
-                ctx_items.append(f"protected_vocabulary='{custom_vocab[:150]}'")
+                ctx_items.append(f"protected_vocabulary='{custom_vocab[:280]}'")
             if low_conf_words:
                 ctx_items.append(f"uncertain_asr_words='{', '.join(low_conf_words)}'")
         sys_prompt += f"\n\nContext: {', '.join(ctx_items)}."
@@ -1599,6 +1602,21 @@ class GeminiTransformService:
                         if any(are_phonetically_equivalent(r_sp, cw, vocab_terms=vocab_terms) for cw in cand_windows):
                             repaired_phonetically = True
                             break
+                    if not repaired_phonetically and vocab_terms:
+                        import difflib as _dl
+                        prot_tokens = {
+                            w.lower()
+                            for vt in vocab_terms
+                            for w in re.findall(r'[A-Za-z]{4,}', str(vt or ""))
+                        }
+                        if prot_tokens:
+                            check_norm = check.replace("v", "w").replace("sh", "s")
+                            for cw in cand_tokens:
+                                if cw in prot_tokens and abs(len(cw) - len(check)) <= 3:
+                                    cw_norm = cw.replace("v", "w").replace("sh", "s")
+                                    if _dl.SequenceMatcher(None, check_norm, cw_norm).ratio() >= 0.68:
+                                        repaired_phonetically = True
+                                        break
                 except Exception:
                     repaired_phonetically = False
 

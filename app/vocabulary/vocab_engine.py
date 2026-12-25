@@ -291,7 +291,7 @@ _V_MID_GREET_RE = re.compile(r'(?<=[.!?])\s+(?:hello|hi|hey|testing|mic check)[.
 _V_ORG_RE = re.compile(r'\b(?:the\s+)?many\s+living\s+organisms\s*,\s*(?:many\s+)?wild\s+living\s+organisms\b', re.IGNORECASE)
 _V_REFINE_RE = re.compile(r'\b(\w+)\s+(\w+)\s*,\s*\1\s+(\w+)\s+\2\b', re.IGNORECASE)
 _V_ITS_ALSO_RE = re.compile(r'\b(it\'?s\s+also)\s+(?:the|a|an)\s+\1\b', re.IGNORECASE)
-_V_TWO_WORD_ART_RE = re.compile(r'\b(\w+\s+\w+)\s+(?:the|a|an|and)\s+\1\b', re.IGNORECASE)
+_V_TWO_WORD_ART_RE = re.compile(r'\b(\w+(?:\s+\w+){1,4})\s+(?:the|a|an|and|or)\s+\1\b', re.IGNORECASE)
 _V_RESTART_CUES = r'(?:uh|um|ah|er|eh|or rather|I mean|mean|no wait|wait|sorry)'
 _V_RESTART1_RE = re.compile(r'\b((?:[A-Za-z0-9_\'-]+\s+){1,6}[A-Za-z0-9_\'-]+)[\s,]+' + _V_RESTART_CUES + r'[\s,]+\1\b', re.IGNORECASE)
 _V_RESTART2_RE = re.compile(r'\b((?:[A-Za-z0-9_\'-]+\s+){1,3})?((?:[A-Za-z0-9_\'-]+\s+){1,4}[A-Za-z0-9_\'-]+)[\s,]+' + _V_RESTART_CUES + r'[\s,]+\2\b', re.IGNORECASE)
@@ -397,9 +397,36 @@ class VocabularyEngine:
                     with open(self.file_path, "r", encoding="utf-8") as f:
                         data = json.load(f)
                     self.entries = [VocabularyEntry.from_dict(d) for d in data if d.get("canonical_term")]
+                    changed = False
+                    # Prune any poisoned auto-learned stopwords, fragments, or sensitive tokens
+                    try:
+                        from app.vocabulary.auto_learner import AutoLearner as _AL, _UNLEARNABLE_STOPWORDS as _AL_STOP
+                        clean_entries = []
+                        for entry in self.entries:
+                            if getattr(entry, "auto_learned", False):
+                                ct_clean = (entry.canonical_term or "").strip()
+                                first_alias = (entry.aliases[0] if getattr(entry, "aliases", None) else "")
+                                bad_stop = ct_clean.lower() in _AL_STOP or (
+                                    bool(first_alias) and first_alias.strip().lower() in _AL_STOP
+                                )
+                                bad_sens = _AL.is_sensitive_correction(first_alias or ct_clean, ct_clean)
+                                bad_cand = bool(
+                                    first_alias
+                                    and first_alias.strip().lower() != ct_clean.lower()
+                                    and not _AL.is_valid_learning_candidate(first_alias, ct_clean)
+                                )
+                                if bad_stop or bad_sens or bad_cand:
+                                    changed = True
+                                    logger.warning(
+                                        f"[VOCAB SANITIZE] Removed poisoned auto-learned entry: '{ct_clean}' (aliases={entry.aliases})"
+                                    )
+                                    continue
+                            clean_entries.append(entry)
+                        self.entries = clean_entries
+                    except Exception:
+                        pass
                     # Auto-sync default terms and acoustic aliases into existing vocabulary
                     existing_map = {e.canonical_term.lower(): e for e in self.entries}
-                    changed = False
                     for d in DEFAULT_VOCABULARY:
                         term = d["canonical_term"]
                         if term.lower() not in existing_map:
@@ -740,21 +767,43 @@ class VocabularyEngine:
             auto_learned_terms: List[str] = []
             user_terms: List[str] = []
             builtin_terms: List[str] = []
+            import os as _os
+            from pathlib import Path as _Path
+            try:
+                from app.vocabulary.auto_learner import AutoLearner as _AL, _UNLEARNABLE_STOPWORDS as _AL_STOPWORDS
+            except Exception:
+                _AL = None
+                _AL_STOPWORDS = set()
+            os_user_tokens = {
+                w.lower()
+                for raw_u in (_os.environ.get("USERNAME", ""), _Path.home().name)
+                for w in re.findall(r"[A-Za-z0-9]{3,}", str(raw_u or ""))
+            }
+            auto_terms = []
             for e in self.entries:
                 if not e.enabled:
                     continue
-                if str(getattr(e, "category", "") or "").strip().lower() == "personal":
-                    continue
                 ct = (e.canonical_term or "").strip()
-                if not ct or " " in ct and len(ct.split()) > 3:
+                if not ct or (" " in ct and len(ct.split()) > 3):
                     continue
+                ct_words = [w.lower() for w in re.findall(r"[A-Za-z0-9]+", ct)]
                 if getattr(e, "auto_learned", False):
-                    continue
+                    if os_user_tokens and ct_words and all(w in os_user_tokens for w in ct_words):
+                        continue
+                    if ct.lower() in _AL_STOPWORDS:
+                        continue
+                    if _AL is not None:
+                        sample_alias = (e.aliases[0] if getattr(e, "aliases", None) else ct)
+                        if _AL.is_sensitive_correction(sample_alias, ct):
+                            continue
+                        if ct.lower() != sample_alias.lower() and not _AL.is_valid_learning_candidate(sample_alias, ct):
+                            continue
+                    auto_terms.append(ct)
                 elif ct.lower() in _BUILTIN_VOCAB_TERMS_SET:
                     builtin_terms.append(ct)
                 else:
                     user_terms.append(ct)
-            ordered = user_terms + builtin_terms
+            ordered = auto_terms + user_terms + builtin_terms
             if ordered:
                 return "Vocabulary: " + ", ".join(ordered[:max_terms]) + "."
             return "Clean speech dictation, proper grammar, accurate punctuation."

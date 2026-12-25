@@ -1870,6 +1870,13 @@ class GeminiFlowApp:
                                                     ) or sh_in
                                                 pol = VoiceTriggerExpander.restore_snippets(pol_sh, sh_pairs)
                                                 self._incremental_polished_prefix = (preview_raw, pol, active_mode, primary_lang, session_id, cfg_cleanup, cfg_style)
+                                                has_cloud_streaming_polish = bool(
+                                                    self.config
+                                                    and (
+                                                        (hasattr(self.config, "get_api_key") and self.config.get_api_key())
+                                                        or (hasattr(self.config, "get") and self.config.get("groq_api_key"))
+                                                    )
+                                                )
                                                 pipe = getattr(self, "_universal_pipeline_instance", None)
                                                 if pipe is None:
                                                     pipe = UniversalPipeline(self.config)
@@ -1886,7 +1893,7 @@ class GeminiFlowApp:
                                                     auto_routed=is_auto_rt,
                                                     writing_style=resolved_style,
                                                 )
-                                                self._pre_polished_cache = (preview_raw, fin, active_mode, primary_lang, session_id, cfg_cleanup, cfg_style)
+                                                self._pre_polished_cache = (preview_raw, fin, active_mode, primary_lang, session_id, cfg_cleanup, cfg_style, not has_cloud_streaming_polish)
 
                                                 # Option #4: Non-blocking background cloud OR local Ollama clause polish
                                                 has_cloud_polish = bool(
@@ -2140,6 +2147,13 @@ class GeminiFlowApp:
                                                         language=primary_lang,
                                                     ) or sh_in
                                                 pol = VoiceTriggerExpander.restore_snippets(pol_sh, sh_pairs)
+                                                has_cloud_streaming_polish = bool(
+                                                    self.config
+                                                    and (
+                                                        (hasattr(self.config, "get_api_key") and self.config.get_api_key())
+                                                        or (hasattr(self.config, "get") and self.config.get("groq_api_key"))
+                                                    )
+                                                )
                                                 pipe = getattr(self, "_universal_pipeline_instance", None)
                                                 if pipe is None:
                                                     pipe = UniversalPipeline(self.config)
@@ -2156,7 +2170,7 @@ class GeminiFlowApp:
                                                     auto_routed=is_auto_rt,
                                                     writing_style=resolved_style,
                                                 )
-                                                self._pre_polished_cache = (preview_raw, fin, active_mode, primary_lang, session_id, cfg_cleanup, cfg_style)
+                                                self._pre_polished_cache = (preview_raw, fin, active_mode, primary_lang, session_id, cfg_cleanup, cfg_style, not has_cloud_streaming_polish)
                                         except Exception:
                                             pass
                                     logger.debug(f"[INSTANT DELIVERY] Speculative tail cached ({t_dur:.2f}s @ {t_end_sample}): '{s_txt[:50]}...'")
@@ -3291,10 +3305,33 @@ class GeminiFlowApp:
             # Check pre-polished cache first (0ms when speculative tail already pre-polished during pause)
             configured_cleanup = self.config.get_cleanup_level() if hasattr(self.config, 'get_cleanup_level') else self.config.get("cleanup_level", "auto")
             configured_style = self.config.get("writing_style", "auto") if hasattr(self.config, "get") else "auto"
+            has_cloud_polish_cfg = bool(
+                self.config
+                and (
+                    (hasattr(self.config, "get_api_key") and self.config.get_api_key())
+                    or (hasattr(self.config, "get") and self.config.get("groq_api_key"))
+                )
+            )
+            try:
+                _svc_chk = getattr(self, "gemini_transform_service", None)
+                if _svc_chk is not None and has_cloud_polish_cfg:
+                    _g_key = _svc_chk.get_api_key() if hasattr(_svc_chk, "get_api_key") else ""
+                    _q_key = _svc_chk.get_groq_api_key() if hasattr(_svc_chk, "get_groq_api_key") else ""
+                    _g_ok = bool(_g_key and _g_key not in getattr(_svc_chk, "_gemini_invalid_keys", set()))
+                    _q_ok = bool(_q_key and _q_key not in getattr(_svc_chk, "_groq_invalid_keys", set()))
+                    has_cloud_polish_cfg = (_g_ok or _q_ok)
+            except Exception:
+                pass
             pre_cache = getattr(self, "_pre_polished_cache", None)
+            _cache_cloud_ok = bool(pre_cache) and (
+                (not has_cloud_polish_cfg)
+                or (len(pre_cache) >= 8 and bool(pre_cache[7]))
+                or ("gemini" in str(getattr(transcript, "model", "") or "").lower())
+            )
             if (
                 pre_cache
                 and len(pre_cache) >= 5
+                and _cache_cloud_ok
                 and pre_cache[0] == raw_result
                 and pre_cache[2] == active_mode
                 and pre_cache[3] == primary_lang
@@ -3420,10 +3457,15 @@ class GeminiFlowApp:
                             "surrounding_text": caret_snippet if (share_caret and 'caret_snippet' in locals() and caret_snippet) else "",
                             "low_confidence_words": list(tr_meta_ctx.get("low_confidence_words") or []) if isinstance(tr_meta_ctx, dict) else [],
                         }
+                        AutoCleanupRouter._ensure_patterns()
+                        has_code_syntax_in_raw = bool(raw_result and AutoCleanupRouter._CODE_SYNTAX_RE.search(raw_result))
                         is_code_ctx = (
-                            auto_writing_style == "code"
-                            or str(category or "").lower() in ("code", "ide", "terminal", "developer")
+                            cleanup_lvl == "none"
                             or str(active_mode).lower() == "code_dev"
+                            or (
+                                (auto_writing_style == "code" or str(category or "").lower() in ("code", "ide", "terminal", "developer"))
+                                and has_code_syntax_in_raw
+                            )
                         )
                         writing_style = auto_writing_style or "Formal"
 
@@ -3723,7 +3765,7 @@ class GeminiFlowApp:
                 f"asr_ms={stage_timings.get('asr_stage_ms', 0)} tier2_ms={stage_timings.get('tier2_polish_ms', 0)} "
                 f"pipeline_ms={pipeline_timings.get('pipeline_total_ms', 0)} total_ms={total_ms} rtf={rtf}"
             )
-            logger.info(f"[DIAGNOSTIC] Capture={duration:.2f}s, Raw='{raw_result}', Final='{final_text}' (Model={transcript.model})")
+            logger.info(f"[DIAGNOSTIC] Capture={duration:.2f}s, Raw='{pre_tier2_raw}', Final='{final_text}' (Model={transcript.model})")
 
             if final_text and cleanup_lvl != "none":
                 try:

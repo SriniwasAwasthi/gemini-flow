@@ -217,13 +217,20 @@ def run_benchmark():
     print(f"[{time.strftime('%H:%M:%S')}] Pre-caching 100 16kHz audio arrays into memory...")
     audio_arrays = {}
     gt_cache = {}
+    project_root = BENCHMARK_DIR.parent.parent
     for item in manifest:
         s_id = item["sample_id"]
-        data, _ = sf.read(item["audio_path"])
+        audio_path = Path(item["audio_path"])
+        if not audio_path.is_absolute():
+            audio_path = project_root / audio_path
+        data, _ = sf.read(audio_path)
         if data.ndim > 1:
             data = data.mean(axis=1)
         audio_arrays[s_id] = data.astype(np.float32)
-        with open(item["ground_truth_path"], "r", encoding="utf-8") as f:
+        gt_path = Path(item["ground_truth_path"])
+        if not gt_path.is_absolute():
+            gt_path = project_root / gt_path
+        with open(gt_path, "r", encoding="utf-8") as f:
             gt_cache[s_id] = f.read().strip()
     print("Audio arrays pre-cached.\n")
 
